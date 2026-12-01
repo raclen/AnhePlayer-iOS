@@ -16,10 +16,14 @@ private final class AppState: ObservableObject {
 @MainActor
 struct AnhePlayerApp: App {
     @StateObject private var state = AppState()
+    @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {
         WindowGroup {
             LibraryView().environmentObject(state.sources).environmentObject(state.player).environmentObject(state.listening)
                 .task { await state.sources.restore() }
+                .onChange(of: scenePhase) { phase in
+                    if phase != .active { state.player.savePlaybackPosition() }
+                }
         }
     }
 }

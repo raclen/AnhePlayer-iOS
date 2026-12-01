@@ -47,6 +47,8 @@ final class Player: ObservableObject {
     private var resumeAfterInterruption = false
     private var pendingSeek: (id: UUID, item: ObjectIdentifier, seconds: Double)?
     private weak var recordedItem: AVPlayerItem?
+    private var lastSavedQueue: ListeningLibrary.QueueSnapshot?
+    private var resumePoint: (entry: UUID, seconds: Double, inFlight: Bool)?
 
     init(sources: SourceLibrary, listening: ListeningLibrary) {
         self.sources = sources
@@ -79,7 +81,13 @@ final class Player: ObservableObject {
             return .success
         }
         commands.append((changePosition, seekToken))
-        updateStatus()
+        if let saved = listening.queue, !saved.tracks.isEmpty {
+            lastSavedQueue = saved
+            loadQueue(saved.tracks.map { QueueEntry(track: $0) }, at: saved.index, autoplay: false, resumeAt: saved.seconds)
+        } else {
+            lastSavedQueue = listening.queue
+            updateStatus()
+        }
     }
 
     private func observe(_ name: Notification.Name, _ action: @escaping @MainActor (Player, Notification) -> Void) {
@@ -99,10 +107,11 @@ final class Player: ObservableObject {
         loadQueue(list.map { QueueEntry(track: $0) }, at: position, autoplay: true)
     }
 
-    private func loadQueue(_ entries: [QueueEntry], at position: Int, autoplay: Bool) {
+    private func loadQueue(_ entries: [QueueEntry], at position: Int, autoplay: Bool, resumeAt seconds: Double = 0) {
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
         audio.pause(); audio.removeAllItems(); queue = entries; index = position; nextToLoad = position
-        pendingSeek = nil; elapsed = 0; finished = false; problem = nil; deferredError = nil; resumeAfterInterruption = false
+        pendingSeek = nil; elapsed = seconds; finished = false; problem = nil; deferredError = nil; resumeAfterInterruption = false
+        resumePoint = currentEntry.flatMap { entry in seconds > 0 ? (entry.id, seconds, false) : nil }
         wantsPlay = autoplay; loading = autoplay
         if autoplay {
             do { try activate(); fill() } catch { stopWithError("无法启用系统音频会话。") }
@@ -110,6 +119,7 @@ final class Player: ObservableObject {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
         updateStatus()
+        savePlaybackPosition()
     }
 
     private func position(of id: UUID) -> Int? { queue.firstIndex { $0.id == id } }
@@ -163,7 +173,7 @@ final class Player: ObservableObject {
             generation = UUID(); fetch?.cancel(); fetch = nil; deferredError = nil
         }
         nextToLoad = next
-        fill(); updateStatus()
+        fill(); updateStatus(); savePlaybackPosition()
     }
 
     func selectQueueEntry(_ id: UUID) {
@@ -186,14 +196,16 @@ final class Player: ObservableObject {
         loadQueue(queue, at: target, autoplay: true)
     }
     func toggle() { wantsPlay ? pause() : resume() }
-    func pause() { resumeAfterInterruption = false; wantsPlay = false; audio.pause(); updateStatus() }
+    func pause() { resumeAfterInterruption = false; wantsPlay = false; audio.pause(); updateStatus(); savePlaybackPosition() }
     func resume() {
         guard current != nil else { return }
         if finished || problem != nil {
             let target = finished && queue.indices.contains(index + 1) ? index + 1 : index
-            loadQueue(queue, at: target, autoplay: true); return
+            let point = resumePoint
+            let seconds = point?.entry == queue[target].id ? (point?.seconds ?? 0) : 0
+            loadQueue(queue, at: target, autoplay: true, resumeAt: seconds); return
         }
-        do { try activate(); wantsPlay = true; if audio.currentItem != nil { audio.play() }; fill(); updateStatus() }
+        do { try activate(); wantsPlay = true; startCurrentItem(); fill(); updateStatus(); savePlaybackPosition() }
         catch { stopWithError("无法恢复音频会话。") }
     }
     private func activate() throws {
@@ -202,7 +214,7 @@ final class Player: ObservableObject {
     }
 
     private func seekableRanges(for item: AVPlayerItem) -> [ClosedRange<Double>] {
-        guard item.status == .readyToPlay, !finished, problem == nil else { return [] }
+        guard item.status == .readyToPlay, resumePoint == nil, !finished, problem == nil else { return [] }
         let endOfItem = item.duration.seconds
         guard endOfItem.isFinite, endOfItem > 0 else { return [] }
         return item.seekableTimeRanges.compactMap { value in
@@ -227,10 +239,44 @@ final class Player: ObservableObject {
         item.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.pendingSeek?.id == stamp else { return }
-                self.pendingSeek = nil; self.updateStatus()
+                self.pendingSeek = nil; self.updateStatus(); self.savePlaybackPosition()
             }
         }
         updateStatus()
+    }
+
+    private func startCurrentItem() {
+        guard wantsPlay, let item = audio.currentItem else { return }
+        guard let point = resumePoint else { audio.play(); return }
+        guard resolved[ObjectIdentifier(item)]?.entryID == point.entry else {
+            resumePoint = nil; audio.play(); return
+        }
+        guard item.status == .readyToPlay, !point.inFlight else { return }
+        resumePoint?.inFlight = true
+        let duration = item.duration.seconds
+        let target = duration.isFinite && duration > 0 ? min(point.seconds, max(0, duration - 0.25)) : point.seconds
+        let time = CMTime(seconds: target, preferredTimescale: 600)
+        let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
+        item.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self, weak item] _ in
+            Task { @MainActor in
+                guard let self, let item, self.audio.currentItem === item, self.resumePoint?.entry == point.entry else { return }
+                self.resumePoint = nil
+                self.startCurrentItem(); self.updateStatus(); self.savePlaybackPosition()
+            }
+        }
+    }
+
+    func savePlaybackPosition() { persistQueue(force: true) }
+
+    private func persistQueue(force: Bool = false) {
+        if queue.isEmpty, lastSavedQueue == nil { return }
+        let seconds = finished ? 0 : (resumePoint?.seconds ?? (pendingSeek == nil ? elapsed : (lastSavedQueue?.seconds ?? 0)))
+        let snapshot = ListeningLibrary.QueueSnapshot(tracks: queue.map(\.track), index: index, seconds: seconds)
+        if let saved = lastSavedQueue, snapshot.tracks == saved.tracks, snapshot.index == saved.index {
+            let delta = abs(snapshot.seconds - saved.seconds)
+            guard delta >= (force ? 0.25 : 5) || finished && saved.seconds != 0 else { return }
+        }
+        if listening.storeQueue(snapshot) { lastSavedQueue = snapshot }
     }
 
     // 提前向系统播放器排入下一首。正常切歌不依赖锁屏后主界面重新获得执行时间。
@@ -252,7 +298,7 @@ final class Player: ObservableObject {
                 self.resolved[ObjectIdentifier(item)] = ResolvedItem(entryID: entry.id, upgradedToHTTPS: address.upgradedToHTTPS)
                 self.nextToLoad = position + 1
                 self.audio.insert(item, after: tail)
-                if self.wantsPlay { self.audio.play() }
+                self.startCurrentItem()
                 self.fill()
             } catch {
                 guard self.generation == token, !Task.isCancelled else { return }
@@ -276,7 +322,10 @@ final class Player: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.audio.currentItem === item else { return }
                     if item.status == .failed { self.stopWithError(entry.failureMessage("系统无法播放此音频，请检查格式、网络或音源。")) }
-                    else { self.updateStatus() }
+                    else {
+                        if self.resumePoint != nil { self.startCurrentItem() }
+                        self.updateStatus()
+                    }
                 }
             }
         } else if let error = deferredError, problem == nil {
@@ -296,7 +345,7 @@ final class Player: ObservableObject {
     }
     private func stopWithError(_ message: String) {
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
-        pendingSeek = nil
+        pendingSeek = nil; resumePoint?.inFlight = false
         audio.pause(); audio.removeAllItems(); problem = message; wantsPlay = false; loading = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         updateStatus()
@@ -328,7 +377,8 @@ final class Player: ObservableObject {
         if duration != shownDuration { duration = shownDuration }
         loading = wantsPlay && audio.timeControlStatus != .playing
         let actualTime = item?.currentTime().seconds ?? 0
-        if let seek = pendingSeek { elapsed = seek.seconds }
+        if let point = resumePoint { elapsed = point.seconds }
+        else if let seek = pendingSeek { elapsed = seek.seconds }
         else if item != nil, actualTime.isFinite { elapsed = max(0, actualTime) }
         if let item, audio.timeControlStatus == .playing, pendingSeek == nil, actualTime.isFinite, actualTime > 0,
            item !== recordedItem, let active = resolved[ObjectIdentifier(item)], active.entryID == currentEntry?.id {
@@ -340,5 +390,6 @@ final class Player: ObservableObject {
             MPNowPlayingInfoPropertyPlaybackQueueIndex: index, MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        persistQueue()
     }
 }

@@ -9,15 +9,28 @@ final class ListeningLibrary: ObservableObject {
         var id: String { track.id }
     }
 
+    struct QueueSnapshot: Codable, Equatable {
+        let tracks: [Track]
+        let index: Int
+        let seconds: Double
+
+        var isValid: Bool {
+            seconds.isFinite && seconds >= 0 && seconds <= Double(Int32.max)
+                && (tracks.isEmpty ? index == 0 && seconds == 0 : tracks.indices.contains(index))
+        }
+    }
+
     private struct Contents: Codable {
         var favorites: [Track] = []
         var recent: [RecentTrack] = []
+        var queue: QueueSnapshot?
     }
 
     @Published private var contents = Contents()
     @Published private(set) var problem: String?
     var favorites: [Track] { contents.favorites }
     var recent: [RecentTrack] { contents.recent }
+    var queue: QueueSnapshot? { contents.queue.flatMap { $0.isValid ? $0 : nil } }
     private let storageURL: URL?
     private var loaded = false
 
@@ -41,14 +54,19 @@ final class ListeningLibrary: ObservableObject {
         loaded = true
     }
 
-    private func save(_ edit: (inout Contents) -> Void) {
+    @discardableResult private func save(_ edit: (inout Contents) -> Void) -> Bool {
         do {
             try readIfNeeded()
             var updated = contents
             edit(&updated)
             try JSONEncoder().encode(updated).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             contents = updated; problem = nil
-        } catch { problem = "无法保存本机音乐库，原数据未更改。" }
+            return true
+        } catch {
+            let message = "无法保存本机音乐库，原数据未更改。"
+            if problem != message { problem = message }
+            return false
+        }
     }
 
     func isFavorite(_ track: Track) -> Bool { favorites.contains { $0.id == track.id } }
@@ -72,4 +90,9 @@ final class ListeningLibrary: ObservableObject {
 
     func removeRecent(_ track: Track) { save { $0.recent.removeAll { $0.id == track.id } } }
     func clearRecent() { save { $0.recent.removeAll() } }
+
+    @discardableResult func storeQueue(_ snapshot: QueueSnapshot) -> Bool {
+        guard snapshot.isValid else { return false }
+        return save { $0.queue = snapshot }
+    }
 }
