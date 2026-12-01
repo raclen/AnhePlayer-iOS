@@ -343,7 +343,8 @@ enum ProtocolSmoke {
         try fm.createSymbolicLink(at: subfolder.appendingPathComponent("Morning.lrc"), withDestinationURL: lyricsURL)
         let folderLibrary = LocalMusicFiles(directory: temp.appendingPathComponent("文件夹曲库", isDirectory: true))
         let folderReport = try await folderLibrary.importFolder(folder)
-        precondition(folderReport.added.count == 3 && folderReport.duplicates == 0 && folderReport.lyricsAdded == 1)
+        precondition(folderReport.added.count == 3 && folderReport.duplicates == 0 && folderReport.lyricsAdded == 1,
+                     "文件夹样本：音频 \(folderReport.added.map(\.format))，重复 \(folderReport.duplicates)，歌词 \(folderReport.lyricsAdded)，拒绝 \(folderReport.rejected)")
         precondition(folderReport.rejected.map(\.name) == ["Twilight.lrc"])
         let copiedLyrics = try folderLibrary.lyrics(for: tagged.track)
         guard case .timed(let lines)? = copiedLyrics else { preconditionFailure("应从同目录的 UTF-16 LRC 得到时间轴") }
