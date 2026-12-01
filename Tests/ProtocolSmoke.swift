@@ -5,13 +5,35 @@ private final class FixtureProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let url = request.url, url.absoluteString == "https://fixture.invalid/resolve", request.httpMethod == "POST",
-              request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-www-form-urlencoded") == true else {
+        guard let url = request.url, url.scheme == "https", url.host == "fixture.invalid", url.user == nil else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
         }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let fixture: (status: Int, mime: String, body: Data)
+        switch (request.httpMethod ?? "", url.path) {
+        case ("POST", "/resolve") where request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-www-form-urlencoded") == true:
+            fixture = (200, "application/json", Data(#"{"url":"https://media.invalid/fixture.m4a"}"#.utf8))
+        case ("GET", "/download") where url.query == "version=1":
+            fixture = (200, "text/plain", Data("""
+                // @name 链接音源
+                lx.on('request', () => 'https://media.invalid/link.m4a')
+                lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+                """.utf8))
+        case ("GET", "/page.js"):
+            fixture = (200, "text/html", Data("<!doctype html><title>预览</title>".utf8))
+        case ("GET", "/missing.js"):
+            fixture = (404, "text/plain", Data())
+        case ("GET", "/invalid-encoding"):
+            fixture = (200, "application/octet-stream", Data([0xff]))
+        case ("GET", "/oversize"):
+            fixture = (200, "application/javascript", Data(repeating: 0x41, count: 2 * 1024 * 1024 + 1))
+        case ("GET", "/incompatible"):
+            fixture = (200, "application/javascript", Data("throw Error('private-token')".utf8))
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: fixture.status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": fixture.mime])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(#"{"url":"https://media.invalid/fixture.m4a"}"#.utf8))
+        client?.urlProtocol(self, didLoad: fixture.body)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
@@ -39,11 +61,11 @@ enum ProtocolSmoke {
         let resolved = try await runtime.resolve(info)
         precondition(resolved.absoluteString == "https://media.invalid/fixture.m4a")
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
-        try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
     }
 
     @MainActor
-    private static func checkSourceActivation(bridge: URL, temp: URL) async throws {
+    private static func checkSourceActivation(bridge: URL, temp: URL, track: Track) async throws {
         let fm = FileManager.default
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: temp) }
@@ -65,10 +87,43 @@ enum ProtocolSmoke {
               library.name == "异步音源" else { preconditionFailure("初始化异常没有被识别，或覆盖了原音源") }
         let unchanged = try Data(contentsOf: saved)
         precondition(unchanged == original)
-        let reopened = SourceLibrary(storageURL: saved, bridgeURL: bridge)
-        await reopened.restore()
-        precondition(reopened.name == "异步音源" && reopened.hasSavedScript)
-        print("音源导入 → 异步初始化 → 失败不覆盖 → 重新读取已保存音源：通过")
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: config)
+        let online = SourceLibrary(storageURL: saved, bridgeURL: bridge, downloadSession: session)
+        await online.restore()
+        precondition(online.name == "异步音源" && online.hasSavedScript)
+        print("音源文件导入 → 异步初始化 → 失败不覆盖 → 重新读取已保存音源：通过")
+
+        await online.importLink(" \nhttps://fixture.invalid/download?version=1\t")
+        guard case .imported? = online.feedback, online.name == "链接音源", online.hasSavedScript, !online.busy else {
+            preconditionFailure("无 .js 后缀的脚本直链未启用")
+        }
+        let downloaded = try Data(contentsOf: saved)
+        precondition(downloaded != original)
+        for (address, expected) in [
+            ("http://fixture.invalid/download", "有效的 HTTPS"),
+            ("https://user@fixture.invalid/download", "有效的 HTTPS"),
+            ("https://fixture.invalid/page.js", "直接下载地址"),
+            ("https://fixture.invalid/missing.js", "HTTP 404"),
+            ("https://fixture.invalid/invalid-encoding", "UTF-8"),
+            ("https://fixture.invalid/oversize", "2 MB"),
+            ("https://fixture.invalid/incompatible", "脚本加载时出错"),
+            ("https://fixture.invalid/network-error", "检查链接和网络")
+        ] {
+            await online.importLink(address)
+            guard case .failure(let message)? = online.feedback, message.contains(expected), !message.contains("private-token"),
+                  online.name == "链接音源", !online.busy else { preconditionFailure("链接导入错误未正确处理：\(expected)") }
+            let savedAfterFailure = try Data(contentsOf: saved)
+            precondition(savedAfterFailure == downloaded)
+        }
+        let activeURL = try await online.url(for: track)
+        precondition(activeURL.absoluteString == "https://media.invalid/link.m4a")
+        let offline = SourceLibrary(storageURL: saved, bridgeURL: bridge, downloadSession: session)
+        session.invalidateAndCancel()
+        await offline.restore()
+        let restoredURL = try await offline.url(for: track)
+        precondition(offline.name == "链接音源" && restoredURL == activeURL)
+        print("音源链接下载 → 验证启用 → 失败不覆盖 → 本地恢复：通过")
     }
 
     private static func checkSourceFile(_ fixture: URL, temp: URL) throws -> SourceScript {

@@ -2,6 +2,7 @@ import Foundation
 
 enum Web {
     static let catalog = session()
+    static let sourceDownloads = session()
 
     static func secureURL(_ text: String) -> URL? {
         guard let url = URL(string: text), url.scheme?.lowercased() == "https",
@@ -23,9 +24,11 @@ enum Web {
         return URLSession(configuration: config, delegate: RedirectPolicy(), delegateQueue: nil)
     }
 
-    static func read(_ request: URLRequest, using session: URLSession) async throws -> (Data, HTTPURLResponse) {
+    static func read(_ request: URLRequest, using session: URLSession,
+                     validateResponse: (HTTPURLResponse) throws -> Void = { _ in }) async throws -> (Data, HTTPURLResponse) {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { bytes.task.cancel(); throw PlayerIssue("不是有效的网络响应。") }
+        do { try validateResponse(http) } catch { bytes.task.cancel(); throw error }
         let limit = 2 * 1024 * 1024
         guard response.expectedContentLength <= Int64(limit) else { bytes.task.cancel(); throw PlayerIssue("网络响应超过 2 MB 限制。") }
         var data = Data()

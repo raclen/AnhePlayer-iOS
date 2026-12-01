@@ -147,6 +147,8 @@ private struct SourcesView: View {
     @EnvironmentObject var sources: SourceLibrary
     @Binding var incomingSource: URL?
     @State private var choosing = false
+    @State private var showLinkPrompt = false
+    @State private var linkAddress = ""
     @State private var confirmRemove = false
     var body: some View {
         Form {
@@ -174,8 +176,13 @@ private struct SourcesView: View {
                 } label: {
                     Label(sources.hasSavedScript ? "替换音源 .js" : "从「文件」导入 .js", systemImage: "folder")
                 }
+                Button {
+                    showLinkPrompt = true
+                } label: {
+                    Label("从链接导入", systemImage: "link")
+                }
                 if sources.hasSavedScript { Button("移除音源", role: .destructive) { confirmRemove = true } }
-            } footer: { Text("请选择不超过 2 MB 的 UTF-8 .js 文件。只导入信任的脚本；新音源验证失败不会覆盖原设置。当前支持网易云（wy）musicUrl 和 HTTPS。") }
+            } footer: { Text("请选择 .js 文件或粘贴 HTTPS 脚本直链，脚本须为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；新音源验证失败不会覆盖原设置。当前支持网易云（wy）musicUrl。") }
                 .disabled(sources.busy)
             if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
                let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
@@ -189,12 +196,30 @@ private struct SourcesView: View {
                 if let url { importFile(url) }
             }
         }
+        .alert("从链接导入", isPresented: $showLinkPrompt) {
+            TextField("https://", text: $linkAddress)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("下载并验证", action: importLink)
+            Button("取消", role: .cancel) { linkAddress = "" }
+        } message: {
+            Text("粘贴可信音源脚本的 HTTPS 直链（如 GitHub Raw）。确认后会下载并执行脚本。")
+        }
         .confirmationDialog("移除本机保存的脚本？", isPresented: $confirmRemove) { Button("移除", role: .destructive) { sources.remove() } }
     }
 
     private func importFile(_ url: URL) {
         incomingSource = nil
         Task { await sources.importFile(url) }
+    }
+
+    private func importLink() {
+        let address = linkAddress
+        Task {
+            await sources.importLink(address)
+            if case .imported? = sources.feedback { linkAddress = "" }
+        }
     }
 }
 
