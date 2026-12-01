@@ -33,6 +33,7 @@ final class Player: ObservableObject {
 
     private let audio = AVQueuePlayer()
     private let sources: SourceLibrary
+    private let listening: ListeningLibrary
     private var generation = UUID()
     private var resolved: [ObjectIdentifier: ResolvedItem] = [:]
     private var nextToLoad = 0
@@ -45,9 +46,11 @@ final class Player: ObservableObject {
     private var commands: [(MPRemoteCommand, Any)] = []
     private var resumeAfterInterruption = false
     private var pendingSeek: (id: UUID, item: ObjectIdentifier, seconds: Double)?
+    private weak var recordedItem: AVPlayerItem?
 
-    init(sources: SourceLibrary) {
+    init(sources: SourceLibrary, listening: ListeningLibrary) {
         self.sources = sources
+        self.listening = listening
         audio.actionAtItemEnd = .advance
         observations.append(audio.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.itemChanged() }
@@ -324,9 +327,13 @@ final class Player: ObservableObject {
         let shownDuration = actualDuration.isFinite && actualDuration > 0 ? actualDuration : Double(track.seconds)
         if duration != shownDuration { duration = shownDuration }
         loading = wantsPlay && audio.timeControlStatus != .playing
+        let actualTime = item?.currentTime().seconds ?? 0
         if let seek = pendingSeek { elapsed = seek.seconds }
-        else if item != nil {
-            let time = audio.currentTime().seconds; if time.isFinite { elapsed = max(0, time) }
+        else if item != nil, actualTime.isFinite { elapsed = max(0, actualTime) }
+        if let item, audio.timeControlStatus == .playing, pendingSeek == nil, actualTime.isFinite, actualTime > 0,
+           item !== recordedItem, let active = resolved[ObjectIdentifier(item)], active.entryID == currentEntry?.id {
+            recordedItem = item
+            listening.recordPlayback(track)
         }
         var info: [String: Any] = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed, MPNowPlayingInfoPropertyPlaybackRate: audio.rate,

@@ -23,7 +23,7 @@ jobs:
       - name: 验证原生搜索与 JavaScriptCore 解析
         run: |
           mkdir -p build
-          xcrun --sdk macosx swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" AnhePlayer/Core/{Catalog,Web,LXRuntime,SourceLibrary}.swift Tests/ProtocolSmoke.swift -o build/protocol-smoke
+          xcrun --sdk macosx swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" AnhePlayer/Core/{Catalog,Web,LXRuntime,SourceLibrary,ListeningLibrary}.swift Tests/ProtocolSmoke.swift -o build/protocol-smoke
           build/protocol-smoke
       - name: 构建 iPhone 真机二进制和未签名 IPA
         run: bash scripts/build-ipa.sh

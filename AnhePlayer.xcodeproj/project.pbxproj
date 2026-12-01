@@ -14,6 +14,10 @@
 			isa = PBXBuildFile;
 			fileRef = 17D19EC8C94CD3EB755A2493 /* Catalog.swift */;
 		};
+		BC08E27C24B5412CA0652251 /* ListeningLibrary.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 08D2ECE9DFA04B6A8C4ACB21 /* ListeningLibrary.swift */;
+		};
 		5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */;
@@ -67,6 +71,12 @@
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
 			path = "Catalog.swift";
+			sourceTree = "<group>";
+		};
+		08D2ECE9DFA04B6A8C4ACB21 /* ListeningLibrary.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "ListeningLibrary.swift";
 			sourceTree = "<group>";
 		};
 		32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */ = {
@@ -171,6 +181,7 @@
 			isa = PBXGroup;
 			children = (
 				17D19EC8C94CD3EB755A2493 /* Catalog.swift */,
+				08D2ECE9DFA04B6A8C4ACB21 /* ListeningLibrary.swift */,
 				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
 				1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */,
 				D551694B358909EC3499639B /* Web.swift */,
@@ -291,6 +302,7 @@
 			files = (
 				FA48852C44BBB87C4E439569 /* AnhePlayerApp.swift */,
 				0DC617D57E6E66208F003854 /* Catalog.swift */,
+				BC08E27C24B5412CA0652251 /* ListeningLibrary.swift */,
 				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
 				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,
@@ -335,11 +347,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.3;
+				MARKETING_VERSION = 0.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -353,11 +365,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.3;
+				MARKETING_VERSION = 0.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

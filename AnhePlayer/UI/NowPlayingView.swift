@@ -44,6 +44,7 @@ struct PlayerBar: View {
 
 struct NowPlayingView: View {
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var listening: ListeningLibrary
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -63,6 +64,9 @@ struct NowPlayingView: View {
                             if let error = player.problem {
                                 Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red)
                             }
+                            if let error = listening.problem {
+                                Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary)
+                            }
                         }
                         .frame(maxWidth: 420)
                         .padding(.horizontal, 24)
@@ -81,6 +85,14 @@ struct NowPlayingView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Label("收起播放器", systemImage: "chevron.down") }
+                }
+                ToolbarItem(placement: .automatic) {
+                    if let track = player.current, track.source != "demo" {
+                        let favorite = listening.isFavorite(track)
+                        Button { listening.toggleFavorite(track) } label: {
+                            Label(favorite ? "取消收藏" : "收藏歌曲", systemImage: favorite ? "heart.fill" : "heart")
+                        }
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     NavigationLink { QueueView() } label: { Label("播放队列", systemImage: "list.bullet") }

@@ -2,8 +2,15 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+private enum ListeningCollection: Hashable {
+    case favorites, recent
+
+    var title: String { self == .favorites ? "我的收藏" : "最近播放" }
+    var symbol: String { self == .favorites ? "heart.fill" : "clock" }
+}
+
 struct LibraryView: View {
-    private enum Destination: Hashable { case sources }
+    private enum Destination: Hashable { case sources, collection(ListeningCollection) }
 
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var sources: SourceLibrary
@@ -35,15 +42,16 @@ struct LibraryView: View {
                         Button { player.play(rows, from: 0) } label: { Label("按顺序播放这 \(rows.count) 首", systemImage: "play.fill") }
                         ForEach(rows) { track in
                             Button { if let i = rows.firstIndex(of: track) { player.play(rows, from: i) } } label: { trackLabel(track) }
-                                .contextMenu {
-                                    Button { player.enqueue(track, next: true) } label: {
-                                        Label("接下来播放", systemImage: "text.insert")
-                                    }
-                                    Button { player.enqueue(track, next: false) } label: {
-                                        Label("加入播放队列", systemImage: "text.badge.plus")
-                                    }
-                                }
+                                .contextMenu { TrackActions(track: track) }
                         }
+                    }
+                }
+                Section("我的音乐") {
+                    NavigationLink(value: Destination.collection(.favorites)) {
+                        Label(ListeningCollection.favorites.title, systemImage: ListeningCollection.favorites.symbol)
+                    }
+                    NavigationLink(value: Destination.collection(.recent)) {
+                        Label(ListeningCollection.recent.title, systemImage: ListeningCollection.recent.symbol)
                     }
                 }
                 Section("音源") {
@@ -62,15 +70,16 @@ struct LibraryView: View {
                 } header: { Text("离线试听") } footer: { Text("两段各 12 秒，无需网络或音源。开始播放后即可锁屏试听切歌。") }
             }
             .navigationTitle("AnhePlayer")
-            .navigationDestination(for: Destination.self) { _ in SourcesView(incomingSource: $incomingSource) }
-            .onChange(of: query) { _ in request?.cancel(); rows = []; searching = false; message = nil }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let track = player.current {
-                    miniPlayer(track)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
+            .navigationDestination(for: Destination.self) { destination in
+                switch destination {
+                case .sources: SourcesView(incomingSource: $incomingSource)
+                case .collection(let collection):
+                    ListeningCollectionView(collection: collection)
+                        .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 }
             }
+            .onChange(of: query) { _ in request?.cancel(); rows = []; searching = false; message = nil }
+            .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
         }
         .sheet(isPresented: $showNowPlaying) {
             nowPlaying
@@ -87,8 +96,12 @@ struct LibraryView: View {
                 incomingSource = nil
                 sources.reportFailure("请选择 .js 格式的洛雪音源。")
             }
-            if path.isEmpty { path.append(.sources) }
+            if path.last != .sources { path = [.sources] }
         }
+    }
+
+    @ViewBuilder private var playerInset: some View {
+        if let track = player.current { miniPlayer(track).padding(.horizontal, 14).padding(.vertical, 6) }
     }
 
     @ViewBuilder private func miniPlayer(_ track: Track) -> some View {
@@ -134,6 +147,80 @@ private func trackLabel(_ track: Track) -> some View {
         }
         Spacer(); Text(clockText(Double(track.seconds))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
     }.contentShape(Rectangle())
+}
+
+private struct TrackActions: View {
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var listening: ListeningLibrary
+    let track: Track
+
+    var body: some View {
+        Button { player.enqueue(track, next: true) } label: { Label("接下来播放", systemImage: "text.insert") }
+        Button { player.enqueue(track, next: false) } label: { Label("加入播放队列", systemImage: "text.badge.plus") }
+        if track.source != "demo" {
+            let favorite = listening.isFavorite(track)
+            Button { listening.toggleFavorite(track) } label: {
+                Label(favorite ? "取消收藏" : "收藏歌曲", systemImage: favorite ? "heart.slash" : "heart")
+            }
+        }
+    }
+}
+
+private struct ListeningCollectionView: View {
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var listening: ListeningLibrary
+    @State private var confirmClear = false
+    let collection: ListeningCollection
+
+    private var tracks: [Track] { collection == .favorites ? listening.favorites : listening.recent.map(\.track) }
+
+    var body: some View {
+        let items = tracks
+        List {
+            if let problem = listening.problem {
+                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+            }
+            if items.isEmpty {
+                Label(collection == .favorites ? "还没有收藏的歌曲" : "还没有播放记录", systemImage: collection.symbol)
+                    .foregroundStyle(.secondary)
+            } else {
+                Button { player.play(items, from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
+                ForEach(items) { track in
+                    Button {
+                        if let position = items.firstIndex(where: { $0.id == track.id }) { player.play(items, from: position) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            trackLabel(track)
+                            if collection == .recent, let entry = listening.recent.first(where: { $0.id == track.id }) {
+                                Text(entry.playedAt, format: .dateTime.month().day().hour().minute())
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .contextMenu { TrackActions(track: track) }
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            if collection == .favorites { listening.toggleFavorite(track) }
+                            else { listening.removeRecent(track) }
+                        } label: { Label(collection == .favorites ? "取消收藏" : "移除记录", systemImage: "trash") }
+                    }
+                }
+            }
+        }
+        .navigationTitle(collection.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if collection == .recent, !items.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { confirmClear = true } label: { Label("清空最近播放", systemImage: "trash") }
+                }
+            }
+        }
+        .confirmationDialog("清空最近播放？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("清空", role: .destructive) { listening.clearRecent() }
+            Button("取消", role: .cancel) { }
+        } message: { Text("这不会移除收藏或改变当前播放队列。") }
+    }
 }
 
 struct QueueView: View {

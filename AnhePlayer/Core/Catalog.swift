@@ -6,7 +6,7 @@ struct PlayerIssue: LocalizedError {
     var errorDescription: String? { message }
 }
 
-struct Track: Identifiable, Equatable {
+struct Track: Identifiable, Codable, Equatable {
     let source: String
     let sourceId: String
     let title: String

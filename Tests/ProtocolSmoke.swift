@@ -63,6 +63,40 @@ enum ProtocolSmoke {
         precondition(resolved.url.absoluteString == "https://media.invalid/fixture.m4a" && !resolved.upgradedToHTTPS)
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
+        try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    @MainActor
+    private static func checkListeningLibrary(tracks: [Track], temp: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let url = temp.appendingPathComponent("listening-library.json")
+        let library = ListeningLibrary(storageURL: url)
+        precondition(library.problem == nil && library.favorites.isEmpty && library.recent.isEmpty)
+        library.toggleFavorite(tracks[0])
+        library.recordPlayback(tracks[0], at: Date(timeIntervalSince1970: 1))
+        library.recordPlayback(tracks[1], at: Date(timeIntervalSince1970: 2))
+        library.recordPlayback(tracks[0], at: Date(timeIntervalSince1970: 3))
+        library.toggleFavorite(Track.samples[0])
+        library.recordPlayback(Track.samples[0])
+        let restored = ListeningLibrary(storageURL: url)
+        precondition(restored.favorites == [tracks[0]] && restored.recent.map(\.track) == tracks)
+        precondition(restored.favorites[0].sourceData?.musicId == "9007199254740993")
+        precondition(restored.recent[0].playedAt == Date(timeIntervalSince1970: 3))
+        restored.removeRecent(tracks[0])
+        precondition(restored.recent.map(\.track) == [tracks[1]] && restored.isFavorite(tracks[0]))
+        restored.clearRecent()
+        precondition(ListeningLibrary(storageURL: url).recent.isEmpty)
+        restored.toggleFavorite(tracks[0])
+        precondition(ListeningLibrary(storageURL: url).favorites.isEmpty)
+        let invalid = Data("broken-data".utf8)
+        try invalid.write(to: url)
+        let corrupt = ListeningLibrary(storageURL: url)
+        corrupt.toggleFavorite(tracks[0])
+        let unchanged = try Data(contentsOf: url)
+        precondition(corrupt.problem != nil && unchanged == invalid)
+        print("收藏与最近播放本地持久化、重复播放置顶、保留来源参数及防覆盖：通过")
     }
 
     private static func checkPlaybackAddresses() throws {
