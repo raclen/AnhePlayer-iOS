@@ -167,40 +167,40 @@ struct LocalMusicFiles: Sendable {
     }
 
     private func discoverFolder(_ folder: URL) throws -> (URL, [Input]) {
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isPackageKey]
         let rootInfo = try folder.resourceValues(forKeys: keys)
         guard rootInfo.isDirectory == true, rootInfo.isSymbolicLink != true else { throw PlayerIssue("请选择文件夹，不支持链接。") }
         let root = folder.resolvingSymlinksInPath().standardizedFileURL
-        var enumerationError: Error?
-        guard let iterator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys),
-                                                            options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, error in
-            enumerationError = error; return false
-        }) else { throw PlayerIssue("无法读取所选文件夹。") }
         func matchingKey(_ url: URL) -> String {
             let stem = url.deletingPathExtension().lastPathComponent
                 .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
             return url.deletingLastPathComponent().path + "/" + stem
         }
         var audio: [URL] = [], lyrics: [String: URL] = [:]
-        var visited = 0
-        for case let url as URL in iterator {
+        var pending = [root], visited = 0
+        // 显式逐层遍历，跳过一个链接不能连带跳过它的同级普通文件。
+        while let current = pending.popLast() {
             try Task.checkCancellation()
-            visited += 1
+            let contents = try FileManager.default.contentsOfDirectory(at: current, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
+            visited += contents.count
             guard visited <= 10_000 else { throw PlayerIssue("文件夹项目过多，请分批选择更小的文件夹。") }
-            let info = try url.resourceValues(forKeys: keys)
-            if info.isSymbolicLink == true { iterator.skipDescendants(); continue }
-            guard info.isRegularFile == true else { continue }
-            try Self.checkContained(url, within: root)
-            let ext = url.pathExtension.lowercased()
-            if LocalSong.Format(rawValue: ext) != nil {
-                audio.append(url)
-                guard audio.count <= Self.batchLimit else { throw PlayerIssue("文件夹超过 \(Self.batchLimit) 首，请分批导入。") }
-            } else if ext == "lrc" {
-                let key = matchingKey(url)
-                if lyrics[key].map({ url.path < $0.path }) ?? true { lyrics[key] = url }
+            for url in contents {
+                try Task.checkCancellation()
+                let info = try url.resourceValues(forKeys: keys)
+                if info.isSymbolicLink == true { continue }
+                try Self.checkContained(url, within: root)
+                if info.isDirectory == true, info.isPackage != true { pending.append(url); continue }
+                guard info.isRegularFile == true else { continue }
+                let ext = url.pathExtension.lowercased()
+                if LocalSong.Format(rawValue: ext) != nil {
+                    audio.append(url)
+                    guard audio.count <= Self.batchLimit else { throw PlayerIssue("文件夹超过 \(Self.batchLimit) 首，请分批导入。") }
+                } else if ext == "lrc" {
+                    let key = matchingKey(url)
+                    if lyrics[key].map({ url.path < $0.path }) ?? true { lyrics[key] = url }
+                }
             }
         }
-        if enumerationError != nil { throw PlayerIssue("无法完整读取所选文件夹，请确认文件已下载到本机。") }
         return (root, audio.sorted { $0.path < $1.path }.map { Input(audio: $0, lyrics: lyrics[matchingKey($0)]) })
     }
 
