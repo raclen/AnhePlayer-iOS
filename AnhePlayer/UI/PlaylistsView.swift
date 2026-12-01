@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PlaylistsView: View {
     @EnvironmentObject private var playlists: LocalPlaylists
@@ -38,65 +39,73 @@ struct PlaylistsView: View {
 }
 
 private struct PlaylistImportView: View {
+    private enum Input: String, CaseIterable, Identifiable {
+        case link = "平台链接", file = "洛雪文件"
+        var id: Self { self }
+    }
+
     @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.dismiss) private var dismiss
+    @State private var input: Input = .link
     @State private var address = ""
     @State private var name = ""
     @State private var idPlatform: PublicPlaylistImport.Platform = .netease
     @State private var target: UUID?
-    @State private var preview: PublicPlaylistImport.Preview?
+    @State private var previews: [PlaylistImportPreview] = []
+    @State private var selectedSheet = 0
+    @State private var showFilePicker = false
     @State private var request: Task<Void, Never>?
     @State private var problem: String?
+    private var preview: PlaylistImportPreview? { previews.indices.contains(selectedSheet) ? previews[selectedSheet] : nil }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("歌单完整链接或 ID", text: $address)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    if PublicPlaylistImport.isID(address.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                        Picker("ID 所属平台", selection: $idPlatform) {
-                            ForEach(PublicPlaylistImport.Platform.allCases) { platform in Text(platform.title).tag(platform) }
+                Picker("导入方式", selection: $input) {
+                    ForEach(Input.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                }
+                .pickerStyle(.segmented)
+                inputSection
+                if previews.count > 1 {
+                    Picker("选择歌单", selection: $selectedSheet) {
+                        ForEach(previews.indices, id: \.self) { index in
+                            let item = previews[index]
+                            Text("\(index + 1). \(item.title)（\(item.tracks.count) 首）").tag(index)
                         }
                     }
-                    Button("读取歌单", action: load)
-                        .disabled(request != nil || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if request != nil { ProgressView("正在读取歌单…") }
-                    if preview == nil, let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
-                } footer: { Text("支持网易云、QQ 音乐、酷我和酷狗公开歌单，不支持短链接。最多导入前 200 首，只保存曲目信息，不下载音频。") }
+                }
                 if let preview {
                     Section("预览") {
+                        Text(preview.title).font(.headline)
                         if preview.total > preview.tracks.count {
-                            Text("原歌单 \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。")
+                            Text(input == .file
+                                 ? "可导入 \(preview.tracks.count) 首，跳过 \(preview.total - preview.tracks.count) 条重复、无效或不支持的曲目。"
+                                 : "原歌单 \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。")
                                 .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if preview.tracks.isEmpty {
+                            Text("这张歌单没有可导入的曲目。").foregroundStyle(.secondary)
                         }
                         ForEach(preview.tracks.prefix(5)) { trackLabel($0) }
                     }
-                    Section("导入到") {
-                        if !playlists.lists.isEmpty {
-                            Picker("目标歌单", selection: $target) {
-                                Text("新建歌单").tag(nil as UUID?)
-                                ForEach(playlists.lists) { playlist in Text(playlist.name).tag(Optional(playlist.id)) }
-                            }
-                        }
-                        if target == nil { TextField("本地歌单名称", text: $name) }
-                        let count = additionCount(preview)
-                        if count == 0 { Text("目标歌单已包含这些歌曲。").foregroundStyle(.secondary) }
-                        Button(target == nil ? "导入 \(count) 首" : "追加 \(count) 首") {
-                            let saved = target.map { playlists.add(preview.tracks, to: $0) }
-                                ?? playlists.create(name, tracks: preview.tracks)
-                            if saved { dismiss() } else { problem = playlists.problem }
-                        }
-                        .disabled(count == 0)
-                        if let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
-                    }
+                    if !preview.tracks.isEmpty { destinationSection(preview) }
+                }
+                if request != nil { ProgressView("正在读取歌单…") }
+                if let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+            }
+            .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
+                guard input == .file else { return }
+                switch result {
+                case .success(let url): loadFile(url)
+                case .failure: problem = "无法访问所选文件，请从「文件」中重新选择。"
                 }
             }
+            .onChange(of: input) { _ in resetPreview() }
             .onChange(of: address) { _ in resetPreview() }
             .onChange(of: idPlatform) { _ in resetPreview() }
-            .onChange(of: target) { _ in problem = nil }
+            .onChange(of: selectedSheet) { _ in if previews.count > 1 { resetTarget() } }
             .onDisappear { request?.cancel() }
-            .navigationTitle("导入公开歌单")
+            .navigationTitle("导入歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
@@ -104,7 +113,48 @@ private struct PlaylistImportView: View {
         }
     }
 
-    private func additionCount(_ preview: PublicPlaylistImport.Preview) -> Int {
+    @ViewBuilder private var inputSection: some View {
+        if input == .link {
+            Section {
+                TextField("歌单完整链接或 ID", text: $address)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if PublicPlaylistImport.isID(address.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    Picker("ID 所属平台", selection: $idPlatform) {
+                        ForEach(PublicPlaylistImport.Platform.allCases) { platform in Text(platform.title).tag(platform) }
+                    }
+                }
+                Button("读取歌单", action: loadLink)
+                    .disabled(request != nil || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } footer: { Text("支持网易云、QQ 音乐、酷我和酷狗公开歌单，不支持短链接。最多导入前 200 首，只保存曲目信息，不下载音频。") }
+        } else {
+            Section {
+                Button { showFilePicker = true } label: { Label("选择洛雪歌单文件", systemImage: "doc") }
+                    .disabled(request != nil)
+            } footer: { Text("支持导出的 .lxmc 和 .json（含 gzip），不支持设置或完整备份。文件及解压后内容均不能超过 8 MiB。") }
+        }
+    }
+
+    private func destinationSection(_ preview: PlaylistImportPreview) -> some View {
+        Section("导入到") {
+            if !playlists.lists.isEmpty {
+                Picker("目标歌单", selection: $target) {
+                    Text("新建歌单").tag(nil as UUID?)
+                    ForEach(playlists.lists) { playlist in Text(playlist.name).tag(Optional(playlist.id)) }
+                }
+            }
+            if target == nil { TextField("本地歌单名称", text: $name) }
+            let count = additionCount(preview)
+            if count == 0 { Text("目标歌单已包含这些歌曲。").foregroundStyle(.secondary) }
+            Button(target == nil ? "导入 \(count) 首" : "追加 \(count) 首") {
+                let saved = target.map { playlists.add(preview.tracks, to: $0) }
+                    ?? playlists.create(name, tracks: preview.tracks)
+                if saved { dismiss() } else { problem = playlists.problem }
+            }
+            .disabled(count == 0)
+        }
+    }
+
+    private func additionCount(_ preview: PlaylistImportPreview) -> Int {
         guard let target else { return preview.tracks.count }
         guard let playlist = playlists.lists.first(where: { $0.id == target }) else { return 0 }
         let existing = Set(playlist.tracks.map(\.id))
@@ -112,20 +162,37 @@ private struct PlaylistImportView: View {
     }
 
     private func resetPreview() {
-        request?.cancel(); request = nil; preview = nil; problem = nil
+        request?.cancel(); request = nil; previews = []; selectedSheet = 0; problem = nil
     }
 
-    private func load() {
-        let input = address, platform = idPlatform
-        preview = nil; problem = nil
+    private func resetTarget() {
+        name = String((preview?.title ?? "").prefix(80)); target = nil; problem = nil
+    }
+
+    private func loadLink() {
+        let text = address, platform = idPlatform
+        read(failure: "无法读取歌单，请检查网络后重试。") {
+            [try await PublicPlaylistImport.load(text, idPlatform: platform)]
+        }
+    }
+
+    private func loadFile(_ url: URL) {
+        read(failure: "无法读取所选歌单文件。") {
+            let worker = Task.detached(priority: .userInitiated) { try LXPlaylistFile.read(from: url) }
+            return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        }
+    }
+
+    private func read(failure: String, _ load: @escaping () async throws -> [PlaylistImportPreview]) {
+        resetPreview()
         request = Task { @MainActor in
             do {
-                let result = try await PublicPlaylistImport.load(input, idPlatform: platform)
+                let result = try await load()
                 guard !Task.isCancelled else { return }
-                name = String(result.title.prefix(80)); target = nil; preview = result
+                previews = result; resetTarget()
             } catch {
                 guard !Task.isCancelled else { return }
-                problem = (error as? PlayerIssue)?.message ?? "无法读取歌单，请检查网络后重试。"
+                problem = (error as? PlayerIssue)?.message ?? failure
             }
             request = nil
         }

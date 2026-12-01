@@ -41,7 +41,7 @@ test('先声明能力，后异步注册解析回调，只在两者都就绪时�
 })
 
 test('错误平台或初始化失败不能成为已启用音源', () => {
-  for (const init of [{ sources: { mg: { type: 'music', actions: ['musicUrl'] } } }, { status: false, sources: { wy: { type: 'music', actions: ['musicUrl'] } } }, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } }]) {
+  for (const init of [{ sources: { mg: { type: 'music', actions: ['musicUrl'] } } }, { status: false, sources: { wy: { type: 'music', actions: ['musicUrl'] } } }, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['unknown'] } } }]) {
     const r = runtime(); r.run(`lx.send('inited', ${JSON.stringify(init)})`); assert.equal(r.finished[0][1], false); assert.equal(r.bridge.ready(), false)
   }
   const r = runtime(); r.run("lx.send('inited',{sources:{wy:{type:'music',actions:['musicUrl']}}})"); assert.equal(r.bridge.ready(), false)

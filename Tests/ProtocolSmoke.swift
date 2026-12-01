@@ -173,6 +173,103 @@ enum ProtocolSmoke {
         try await checkNeteasePlaylistImport()
         try await checkQQPlaylistImport(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoPlaylistImport()
+        try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    @MainActor
+    private static func checkLXPlaylistFile(bridge: URL, temp: URL) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let staging = temp.appendingPathComponent("gzip-input")
+        func gzip(_ input: Data) throws -> Data {
+            try input.write(to: staging)
+            let pipe = Pipe(), process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+            process.arguments = ["-n", "-c", staging.path]
+            process.standardOutput = pipe
+            try process.run()
+            let compressed = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            precondition(process.terminationStatus == 0)
+            return compressed
+        }
+        let qq = #"{"id":"not-the-platform-id","source":"tx","name":"<em>首曲</em>","singer":"甲","interval":"01:02:03","meta":{"songId":"001AbC","id":9876543210987654321,"strMediaMid":"Media1","albumMid":"Ab09","albumName":"示例专辑","albumId":7,"qualitys":[{"type":"flac","size":"10.5 MB","url":"https://fixture.invalid/secret"}],"_qualitys":{"flac":{"size":"10.5 MB"}}},"typeUrl":{"flac":"https://fixture.invalid/secret"}}"#
+        let kg = #"{"source":"kg","name":"酷狗歌曲","interval":"03:13","meta":{"songId":42,"hash":"0123456789ABCDEF0123456789ABCDEF","albumAudioId":9007199254740993,"picUrl":"http://imge.kugou.com/stdmusic/{size}/cover.jpg","qualitys":[{"type":"128k"},{"type":"320k","size":"8M"}],"_qualitys":{"320k":{"hash":"0123456789ABCDEF0123456789ABCDE0"}}}}"#
+        let v2 = Data(#"{"type":"playListPart_v2","data":{"name":"混合歌单","list":[\#(qq),\#(kg),\#(qq),null,{"source":"mg","name":"不支持","meta":{"songId":"42"}},{"source":"qs","name":"不支持","meta":{"songId":"100"}}]}}"#.utf8)
+        let archive = try gzip(v2)
+        let file = temp.appendingPathComponent("混合歌单.LXMC")
+        try archive.write(to: file)
+        let imported = try LXPlaylistFile.read(from: file)
+        precondition(imported.count == 1 && imported[0].title == "混合歌单" && imported[0].total == 6)
+        let tracks = imported[0].tracks
+        precondition(tracks.map(\.id) == ["tx_001AbC", "kg_0123456789abcdef0123456789abcdef"])
+        precondition(tracks[0].seconds == 3723 && tracks[1].seconds == 193 && tracks[0].title == "首曲")
+        precondition(tracks[0].sourceData?.lxFile?.numericSongID == "9876543210987654321" && tracks[0].sourceData?.meta.albumId == "7")
+        precondition(tracks[1].sourceData?.songmid == "42" && tracks[1].sourceData?.lxFile?.albumAudioId == "9007199254740993")
+        precondition(tracks[1].sourceData?.meta.picUrl == "https://imge.kugou.com/stdmusic/480/cover.jpg")
+
+        let legacy = Data(("\u{FEFF}" + #"{"type":"playList","data":[{"name":"旧版","list":[{"source":"kw","songmid":"MUSIC_0042","name":"酷我歌曲","interval":"00:63","types":[{"type":"128k"}]},{"source":"wy","songmid":9876543210987654321,"name":"网易云歌曲","img":"https://p1.music.126.net/cover.png?token=not-saved","_types":{"320k":{"size":1234}}}]},{"list":[]}]}"#).utf8)
+        let plainFile = temp.appendingPathComponent("旧版.json")
+        try legacy.write(to: plainFile)
+        let old = try LXPlaylistFile.read(from: plainFile)
+        precondition(old.map(\.title) == ["旧版", "未命名歌单 2"] && old[1].tracks.isEmpty)
+        precondition(old[0].tracks.map(\.id) == ["kw_0042", "wy_9876543210987654321"] && old[0].tracks[0].seconds == 0)
+        precondition(old[0].tracks[1].sourceData?.meta.picUrl == nil && old[0].tracks[1].sourceData?.meta.qualitys.map(\.type) == ["320k"])
+        let midpoint = v2.count / 2
+        let multiMember = try gzip(Data(v2.prefix(midpoint))) + gzip(Data(v2.dropFirst(midpoint)))
+        let combined = try LXPlaylistFile.parse(multiMember)
+        precondition(combined[0].tracks == tracks)
+
+        func rejects(_ data: Data, containing text: String) throws {
+            do { _ = try LXPlaylistFile.parse(data); preconditionFailure("非法文件不应被接受") }
+            catch let issue as PlayerIssue { precondition(issue.message.contains(text)) }
+        }
+        try rejects(Data(#"{"type":"setting","data":{}}"#.utf8), containing: "不是设置或完整备份")
+        try rejects(Data(#"{"type":"playListPart_v2","data":{"list":null}}"#.utf8), containing: "无法识别")
+        try rejects(Data([31, 139, 8]), containing: "无法解压")
+        var damaged = archive
+        damaged[damaged.count - 8] ^= 1
+        try rejects(damaged, containing: "无法解压")
+        try rejects(archive + Data([0xff]), containing: "无法解压")
+        let oversize = Data(repeating: 0, count: 8 * 1024 * 1024 + 1)
+        try rejects(oversize, containing: "超过 8 MiB")
+        try rejects(try gzip(oversize), containing: "超过 8 MiB")
+        let rows = String(repeating: "null,", count: 20_000) + "null"
+        try rejects(Data(#"{"type":"playListPart","data":{"list":[\#(rows)]}}"#.utf8), containing: "20,000")
+
+        let storage = temp.appendingPathComponent("歌单.json")
+        let playlists = LocalPlaylists(storageURL: storage)
+        precondition(playlists.lists.isEmpty)
+        precondition(playlists.create(imported[0].title, tracks: tracks))
+        let id = playlists.lists[0].id
+        precondition(playlists.add(tracks + old[0].tracks, to: id) && playlists.add(old[0].tracks, to: id))
+        let restored = LocalPlaylists(storageURL: storage).lists[0].tracks
+        precondition(restored == tracks + old[0].tracks)
+        let persisted = try String(contentsOf: storage, encoding: .utf8)
+        precondition(!persisted.contains("secret") && !persisted.contains("not-saved") && !persisted.contains("not-the-platform-id"))
+
+        let runtime = LXRuntime(); defer { runtime.close() }
+        let script = """
+            lx.on('request', ({ source, action, info: { type, musicInfo: m } }) => {
+                if (action !== 'musicUrl' || m.lxFile || !m.typeUrl || Object.keys(m.typeUrl).length) throw Error('bad base')
+                if (source === 'tx' && type === 'flac' && m.mid === '001AbC' && m.songmid === m.mid &&
+                    m.songId === '9876543210987654321' && m.meta.id === m.songId && m.strMediaMid === 'Media1' &&
+                    m.meta.albumMid === 'Ab09' && m.albumName === '示例专辑' && m.types[0].size === '10.5 MB') return 'https://media.invalid/tx.flac'
+                if (source === 'kg' && type === '320k' && m.meta.hash === m.hash && m.songmid === '42' &&
+                    m.albumAudioId === '9007199254740993' && m._types['320k'].hash === '0123456789abcdef0123456789abcde0') return 'https://media.invalid/kg.mp3'
+                throw Error('bad row')
+            })
+            lx.send('inited', { sources: {
+                tx: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] },
+                kg: { type: 'music', actions: ['musicUrl'], qualitys: ['320k'] }
+            } })
+            """
+        try await runtime.start(script: script, name: "洛雪歌单参数测试", bootstrap: String(contentsOf: bridge, encoding: .utf8))
+        let txAddress = try await runtime.resolve(restored[0].sourceData!)
+        let kgAddress = try await runtime.resolve(restored[1].sourceData!)
+        precondition(txAddress.url.absoluteString == "https://media.invalid/tx.flac" && kgAddress.url.absoluteString == "https://media.invalid/kg.mp3")
+        print("洛雪文件：旧版/v2、gzip 与大小校验、追加去重及 JavaScriptCore 取流参数通过")
     }
 
     private static func checkQishuiCatalog(bridge: URL, legacy: MusicInfo) async throws {

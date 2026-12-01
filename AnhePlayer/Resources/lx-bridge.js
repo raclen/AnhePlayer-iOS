@@ -6,6 +6,7 @@
     ['wy', '网易云'], ['tx', 'QQ 音乐'], ['kw', '酷我'], ['kg', '酷狗'], ['qs', '汽水音乐'], ['qishui', '汽水音乐']
   ])
   const isQishui = source => source === 'qs' || source === 'qishui'
+  const knownQualities = ['128k', '320k', 'flac', 'flac24bit']
   let serial = 0, handler, capabilities, initialized = false, readySent = false
   const next = () => String(++serial)
   function fail(message) { throw new Error(message) }
@@ -86,11 +87,11 @@
         if (!entry || entry.type !== 'music' || !Array.isArray(entry.actions) || !entry.actions.includes('musicUrl')) continue
         hasPlaybackSource = true
         const declared = Array.isArray(entry.qualitys) ? entry.qualitys.filter(q => typeof q === 'string') : []
-        const catalogueQualities = source === 'kw' ? ['128k', '320k', 'flac', 'flac24bit'] : ['128k']
-        if (isQishui(source) || !declared.length || declared.some(quality => catalogueQualities.includes(quality))) supported.set(source, declared)
+        // 文件歌单也可提供无损音质，具体交集等拿到曲目再判断。
+        if (isQishui(source) || !declared.length || declared.some(quality => knownQualities.includes(quality))) supported.set(source, declared)
       }
       if (!supported.size) {
-        host.finish('init', false, hasPlaybackSource ? '此音源与当前目录没有共同音质。' : '此音源未声明任一受支持平台的 musicUrl 能力。'); return
+        host.finish('init', false, hasPlaybackSource ? '此音源未声明任何受支持的音质。' : '此音源未声明任一受支持平台的 musicUrl 能力。'); return
       }
       capabilities = supported
       finishInitIfReady()
@@ -144,8 +145,25 @@
         } else {
           const available = [...meta.qualitys.map(q => q.type), ...Object.keys(meta._qualitys)]
           type = available.find(q => qualities.length === 0 || qualities.includes(q))
+          if (musicInfo.lxFile) {
+            const { lxFile, ...common } = musicInfo
+            const fields = { albumName: meta.albumName, types: meta.qualitys, _types: meta._qualitys, typeUrl: {} }
+            if (meta.albumId != null) fields.albumId = meta.albumId
+            if (meta.picUrl != null) fields.img = meta.picUrl
+            const extra = { ...meta }
+            if (source === 'tx') {
+              if (lxFile.numericSongID != null) { fields.songId = lxFile.numericSongID; extra.id = fields.songId }
+              for (const key of ['strMediaMid', 'albumMid']) {
+                if (lxFile[key] != null) fields[key] = extra[key] = lxFile[key]
+              }
+            } else if (source === 'kg') {
+              extra.hash = common.hash
+              if (lxFile.albumAudioId != null) fields.albumAudioId = extra.albumAudioId = lxFile.albumAudioId
+            } else if (source === 'kw') fields.rid = common.songmid
+            musicInfo = { ...common, ...fields, meta: extra }
+          }
         }
-        if (!type) fail('没有共同音质')
+        if (!type) { host.finish(id, false, '当前歌曲与音源没有共同音质。'); return }
         const url = await handler.call(lx, { source: scriptSource, action: 'musicUrl', info: { type, musicInfo } })
         // HTTP 播放地址只交给原生端做 HTTPS 升级，不在脚本桥里请求。
         if (typeof url !== 'string' || url.length > 8192 || !/^https?:\/\//i.test(url)) {

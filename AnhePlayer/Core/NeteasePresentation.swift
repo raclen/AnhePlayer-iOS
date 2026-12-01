@@ -114,7 +114,12 @@ enum NeteasePresentation {
         let root = try jsonObject(data)
         guard let song = (root["songs"] as? [[String: Any]])?.first,
               let album = (song["album"] ?? song["al"]) as? [String: Any],
-              let text = album["picUrl"] as? String, var parts = URLComponents(string: text),
+              let text = album["picUrl"] as? String else { return nil }
+        return coverURL(text)
+    }
+
+    static func coverURL(_ text: String) -> URL? {
+        guard var parts = URLComponents(string: text),
               let host = parts.host?.lowercased(), host.hasSuffix(".music.126.net"),
               let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
               parts.port == nil, parts.user == nil, parts.password == nil else { return nil }
@@ -186,17 +191,25 @@ enum QQPresentation {
 enum SongArtwork {
     static func load(for track: Track) async throws -> Data? {
         guard let platform = MusicPlatform(rawValue: track.source) else { return nil }
-        if platform == .netease { return try await NeteasePresentation.artwork(for: track) }
+        if platform == .netease {
+            if let text = track.sourceData?.meta.picUrl, let url = NeteasePresentation.coverURL(text),
+               let data = try? await read(url, platform: platform) { return data }
+            try Task.checkCancellation()
+            return try await NeteasePresentation.artwork(for: track)
+        }
         guard let text = track.sourceData?.meta.picUrl else { return nil }
         let cover: URL?
         switch platform {
-        case .qq:
-            cover = Web.secureURL(text).flatMap { $0.host == "y.gtimg.cn" && $0.port == nil && $0.path.hasPrefix("/music/photo_new/") ? $0 : nil }
+        case .qq: cover = QQCatalog.coverURL(text)
         case .kuwo, .kugou: cover = KugouKuwoCatalog.coverURL(text, platform: platform)
         case .qishui: cover = QishuiCatalog.coverURL(text)
         case .netease: return nil
         }
         guard let url = cover else { return nil }
+        return try await read(url, platform: platform)
+    }
+
+    private static func read(_ url: URL, platform: MusicPlatform) async throws -> Data {
         let (data, _) = try await Web.read(URLRequest(url: url, timeoutInterval: 12), using: Web.catalog) { response in
             guard (200..<300).contains(response.statusCode), response.mimeType?.hasPrefix("image/") == true else {
                 throw PlayerIssue("无法读取\(platform.title)封面。")

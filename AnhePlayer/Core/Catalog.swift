@@ -57,8 +57,18 @@ struct MusicInfo: Codable, Equatable {
     struct Quality: Codable, Equatable {
         let type: String
         var size: String? = nil
+        var hash: String? = nil
     }
-    struct QualityInfo: Codable, Equatable { var size: String? = nil }
+    struct QualityInfo: Codable, Equatable {
+        var size: String? = nil
+        var hash: String? = nil
+    }
+    struct LXFileFields: Codable, Equatable {
+        var numericSongID: String? = nil
+        var strMediaMid: String? = nil
+        var albumMid: String? = nil
+        var albumAudioId: String? = nil
+    }
     struct QishuiFields: Codable, Equatable {
         struct Artist: Codable, Equatable {
             let id, name: String
@@ -80,6 +90,7 @@ struct MusicInfo: Codable, Equatable {
     var mid: String? = nil
     var hash: String? = nil
     var qishui: QishuiFields? = nil
+    var lxFile: LXFileFields? = nil
 }
 
 enum NeteaseCatalog {
@@ -196,6 +207,10 @@ enum QQCatalog {
         (1...32).contains(text.utf8.count) && text.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
         }
+    }
+
+    static func coverURL(_ text: String) -> URL? {
+        Web.secureURL(text).flatMap { $0.host?.lowercased() == "y.gtimg.cn" && $0.port == nil && $0.path.hasPrefix("/music/photo_new/") ? $0 : nil }
     }
 
     static func track(from row: [String: Any]) -> Track? {

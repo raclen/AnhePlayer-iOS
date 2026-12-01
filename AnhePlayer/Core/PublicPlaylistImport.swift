@@ -3,12 +3,6 @@ import Foundation
 enum PublicPlaylistImport {
     static let limit = 200
 
-    struct Preview {
-        let title: String
-        let tracks: [Track]
-        let total: Int
-    }
-
     enum Platform: String, CaseIterable, Identifiable, Hashable {
         case netease, qq, kuwo, kugou
         var id: Self { self }
@@ -26,7 +20,7 @@ enum PublicPlaylistImport {
         !text.isEmpty && text.utf8.count <= 32 && text.utf8.allSatisfy { (48...57).contains($0) } && text.contains { $0 != "0" }
     }
 
-    static func load(_ input: String, idPlatform: Platform, using session: URLSession = Web.catalog) async throws -> Preview {
+    static func load(_ input: String, idPlatform: Platform, using session: URLSession = Web.catalog) async throws -> PlaylistImportPreview {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if isID(text) {
             switch idPlatform {
@@ -81,7 +75,7 @@ enum NeteasePlaylistImport {
         return id
     }
 
-    static func load(_ address: String, using session: URLSession = Web.catalog) async throws -> PublicPlaylistImport.Preview {
+    static func load(_ address: String, using session: URLSession = Web.catalog) async throws -> PlaylistImportPreview {
         guard let id = playlistID(address) else { throw PlayerIssue("请粘贴网易云公开歌单链接或输入歌单 ID。") }
         let detail = try await read("/api/v6/playlist/detail", query: ["id": id, "n": "50"], using: session)
         guard let playlist = detail["playlist"] as? NeteaseCatalog.Object else { throw PlayerIssue("找不到此公开歌单。") }
@@ -98,7 +92,7 @@ enum NeteasePlaylistImport {
         return try await complete(parsed, using: session)
     }
 
-    private static func complete(_ detail: Detail, using session: URLSession) async throws -> PublicPlaylistImport.Preview {
+    private static func complete(_ detail: Detail, using session: URLSession) async throws -> PlaylistImportPreview {
         var byID = Dictionary(detail.embedded.map { ($0.sourceId, $0) }, uniquingKeysWith: { first, _ in first })
         var seen = Set<String>()
         let order = detail.orderedIDs.isEmpty ? detail.embedded.map(\.sourceId).filter { seen.insert($0).inserted } : detail.orderedIDs
@@ -158,7 +152,7 @@ enum QQPlaylistImport {
         return id
     }
 
-    static func load(id: String, using session: URLSession) async throws -> PublicPlaylistImport.Preview {
+    static func load(id: String, using session: URLSession) async throws -> PlaylistImportPreview {
         guard PublicPlaylistImport.isID(id) else { throw PlayerIssue("QQ 音乐歌单 ID 无效。") }
         let canonicalID = String(id.drop(while: { $0 == "0" }))
         var parts = URLComponents()
@@ -178,7 +172,7 @@ enum QQPlaylistImport {
         return try parse(data, id: canonicalID)
     }
 
-    static func parse(_ data: Data, id: String) throws -> PublicPlaylistImport.Preview {
+    static func parse(_ data: Data, id: String) throws -> PlaylistImportPreview {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], root["code"] as? Int == 0,
               let playlists = root["cdlist"] as? [[String: Any]],
               let playlist = playlists.first(where: { NeteaseCatalog.identifier($0["disstid"]) == id }),
@@ -229,7 +223,7 @@ enum KugouKuwoPlaylistImport {
         return id
     }
 
-    static func load(id: String, platform: MusicPlatform, using session: URLSession) async throws -> PublicPlaylistImport.Preview {
+    static func load(id: String, platform: MusicPlatform, using session: URLSession) async throws -> PlaylistImportPreview {
         guard (platform == .kuwo || platform == .kugou), PublicPlaylistImport.isID(id) else { throw PlayerIssue("歌单 ID 无效。") }
         let id = String(id.drop(while: { $0 == "0" }))
         let titleFallback = "\(platform.title)歌单 \(id)"

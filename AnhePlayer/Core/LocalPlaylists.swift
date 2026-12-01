@@ -1,6 +1,12 @@
 import Combine
 import Foundation
 
+struct PlaylistImportPreview {
+    let title: String
+    let tracks: [Track]
+    let total: Int
+}
+
 @MainActor
 final class LocalPlaylists: ObservableObject {
     struct Playlist: Codable, Identifiable, Equatable {
