@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct PlayerBar: View {
     @EnvironmentObject private var player: Player
@@ -46,6 +47,7 @@ struct NowPlayingView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var listening: ListeningLibrary
     @Environment(\.dismiss) private var dismiss
+    @State private var showLyrics = false
 
     var body: some View {
         NavigationStack {
@@ -54,13 +56,25 @@ struct NowPlayingView: View {
                     if let entry = player.currentEntry {
                         let track = entry.track
                         VStack(spacing: 24) {
-                            PlaybackArtwork(track: track, symbolSize: 72, cornerRadius: 28)
-                                .aspectRatio(1, contentMode: .fit)
-                                .frame(maxWidth: 312)
-                                .shadow(color: .black.opacity(0.17), radius: 18, y: 8)
+                            if showLyrics, track.source == "wy" {
+                                PlaybackLyrics(track: track, entryID: entry.id).id(track.id)
+                                    .frame(height: 300)
+                            } else {
+                                PlaybackArtwork(track: track, symbolSize: 72, cornerRadius: 28, loadRemote: true)
+                                    .id(track.id)
+                                    .aspectRatio(1, contentMode: .fit)
+                                    .frame(maxWidth: 312)
+                                    .shadow(color: .black.opacity(0.17), radius: 18, y: 8)
+                            }
                             trackDetails(track)
                             PlaybackTimeline(entryID: entry.id).id(entry.id)
                             transport
+                            if track.source == "wy" {
+                                Button { showLyrics.toggle() } label: {
+                                    Label(showLyrics ? "显示封面" : "显示歌词", systemImage: showLyrics ? "photo" : "quote.bubble")
+                                }
+                                .buttonStyle(.bordered)
+                            }
                             if let error = player.problem {
                                 Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red)
                             }
@@ -190,6 +204,8 @@ private struct PlaybackArtwork: View {
     let track: Track
     let symbolSize: CGFloat
     let cornerRadius: CGFloat
+    var loadRemote = false
+    @State private var cover: UIImage?
 
     var body: some View {
         let dawn = track.source == "demo" && track.sourceId == "dawn"
@@ -199,11 +215,94 @@ private struct PlaybackArtwork: View {
         RoundedRectangle(cornerRadius: cornerRadius)
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
-                Image(systemName: symbol)
-                    .font(.system(size: symbolSize, weight: .semibold))
-                    .foregroundStyle(.white)
+                if let cover {
+                    Color.clear.overlay {
+                        Image(uiImage: cover).resizable().scaledToFill()
+                    }
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: symbolSize, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
             }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .accessibilityHidden(true)
+            .task {
+                guard loadRemote, let data = try? await NeteasePresentation.artwork(for: track), !Task.isCancelled else { return }
+                cover = UIImage(data: data)
+            }
+    }
+}
+
+private struct PlaybackLyrics: View {
+    @EnvironmentObject private var player: Player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let track: Track
+    let entryID: UUID
+    @State private var lyrics: SongLyrics?
+    @State private var loading = true
+    @State private var failed = false
+    @State private var retry = 0
+
+    var body: some View {
+        Group {
+            if loading { ProgressView("正在加载歌词…") }
+            else if failed {
+                VStack(spacing: 10) {
+                    Text("暂时无法加载歌词").foregroundStyle(.secondary)
+                    Button("重试") { loading = true; retry += 1 }
+                }
+            } else if let lyrics {
+                switch lyrics {
+                case .timed(let lines): syncedLines(lines, active: lyrics.activeIndex(at: player.elapsed))
+                case .plain(let text):
+                    ScrollView { Text(text).frame(maxWidth: .infinity, alignment: .leading).padding(18) }
+                }
+            } else {
+                Label("暂无歌词", systemImage: "quote.bubble").foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(PlayerGlass(cornerRadius: 24))
+        .task(id: retry) {
+            do {
+                let result = try await NeteasePresentation.lyrics(for: track)
+                guard !Task.isCancelled else { return }
+                lyrics = result; failed = false; loading = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true; loading = false
+            }
+        }
+    }
+
+    private func syncedLines(_ lines: [SongLyrics.Line], active: Int?) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(lines.indices, id: \.self) { position in
+                        Button { player.seek(to: lines[position].seconds, entryID: entryID) } label: {
+                            Text(lines[position].text)
+                                .font(position == active ? .headline : .body)
+                                .foregroundStyle(position == active ? .primary : .secondary)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!player.canSeek)
+                        .accessibilityAddTraits(position == active ? .isSelected : [])
+                        .id(position)
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+            }
+            .onAppear { if let active { proxy.scrollTo(active, anchor: .center) } }
+            .onChange(of: active) { position in
+                guard let position else { proxy.scrollTo(0, anchor: .top); return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(position, anchor: .center) }
+            }
+        }
     }
 }
 

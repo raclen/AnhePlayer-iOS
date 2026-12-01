@@ -53,6 +53,7 @@ enum ProtocolSmoke {
         precondition(String(decoding: form.httpBody!, as: UTF8.self) == "value=A%2BB%20%26%20%E9%9F%B3%E4%B9%90")
         precondition(Web.secureURL("https://user@fixture.invalid") == nil && Web.secureURL("http://fixture.invalid") == nil)
         try checkPlaybackAddresses()
+        try checkNeteasePresentation(track: rows[0])
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let runtime = LXRuntime(session: URLSession(configuration: config)); defer { runtime.close() }
         let script = try checkSourceFile(file("Tests/fixtures/source.js"), temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
@@ -64,6 +65,27 @@ enum ProtocolSmoke {
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    private static func checkNeteasePresentation(track: Track) throws {
+        let request = NeteasePresentation.request(for: track, resource: .lyrics)
+        precondition(request?.url?.query?.contains("id=9007199254740993") == true)
+        precondition(NeteasePresentation.request(for: Track.samples[0], resource: .songDetail) == nil)
+        let payload = Data(#"{"code":200,"lrc":{"lyric":"[offset:150]\n[ti:测试]\n[00:01.25][00:04.100]重复\n[00:02]第二行\n[00:03.20] "}}"#.utf8)
+        guard let lyrics = try NeteasePresentation.parseLyrics(payload), case .timed(let lines) = lyrics else {
+            preconditionFailure("应解析带偏移量和多个时间标签的 LRC")
+        }
+        precondition(lines.map(\.text) == ["重复", "第二行", "重复"])
+        precondition(abs(lines[0].seconds - 1.4) < 0.001 && abs(lines[1].seconds - 2.15) < 0.001)
+        precondition(lyrics.activeIndex(at: 0) == nil && lyrics.activeIndex(at: 3) == 1 && lyrics.activeIndex(at: 8) == 2)
+        precondition(SongLyrics.parse("[ar:测试]\n普通文本") == .plain("普通文本"))
+        let noLyrics = try NeteasePresentation.parseLyrics(Data(#"{"code":200,"nolyric":true}"#.utf8))
+        precondition(noLyrics == nil)
+        let cover = try NeteasePresentation.parseArtworkURL(Data(#"{"code":200,"songs":[{"album":{"picUrl":"http://p1.music.126.net/a.jpg"}}]}"#.utf8))
+        precondition(cover?.absoluteString == "https://p1.music.126.net/a.jpg?param=640y640")
+        let invalidCover = try NeteasePresentation.parseArtworkURL(Data(#"{"code":200,"songs":[{"album":{"picUrl":"https://p1.music.126.net.example/a.jpg"}}]}"#.utf8))
+        precondition(invalidCover == nil)
+        print("网易云封面 URL 与 LRC 时间、偏移量、无歌词及安全回退：通过")
     }
 
     @MainActor

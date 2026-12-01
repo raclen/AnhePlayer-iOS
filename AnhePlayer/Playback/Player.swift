@@ -60,7 +60,7 @@ final class Player: ObservableObject {
         observations.append(audio.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.updateStatus() }
         })
-        clock = audio.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) { [weak self] _ in
+        clock = audio.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             Task { @MainActor in self?.updateStatus() }
         }
         observe(.AVPlayerItemDidPlayToEndTime) { owner, notification in owner.ended(notification, failed: false) }
