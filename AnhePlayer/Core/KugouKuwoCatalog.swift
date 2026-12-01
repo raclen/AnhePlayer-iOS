@@ -145,8 +145,9 @@ enum KugouKuwoCatalog {
             let separator = filename.range(of: " - ")
             let fallbackTitle = separator.map { String(filename[$0.upperBound...]) } ?? filename
             let fallbackArtist = separator.map { String(filename[..<$0.lowerBound]) } ?? ""
+            let authors = (row["authors"] as? [Object] ?? []).compactMap { text($0, "author_name", "name") }.joined(separator: " / ")
             title = MusicText.display(text(row, "songname", "songname_original", "audio_name") ?? fallbackTitle)
-            artist = MusicText.display(text(row, "singername", "author_name") ?? fallbackArtist)
+            artist = MusicText.display(text(row, "singername", "author_name") ?? (authors.isEmpty ? fallbackArtist : authors))
             album = MusicText.display(text(row, "album_name", "albumname", "remark") ?? "")
             albumID = text(row, "album_id")
             cover = (text(row, "image", "album_sizable_cover", "imgurl", "img") ?? (row["trans_param"] as? Object).flatMap { text($0, "union_cover") })

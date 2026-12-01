@@ -44,6 +44,30 @@ struct PlaylistImportView: View {
         var id: Self { self }
     }
 
+    private enum OnlineItem {
+        case playlist(PlaylistSearch.Item), chart(PublicCharts.Item)
+
+        var title: String {
+            switch self { case .playlist(let item): return item.title; case .chart(let item): return item.title }
+        }
+        var platform: MusicPlatform {
+            switch self { case .playlist(let item): return item.platform; case .chart(let item): return item.platform }
+        }
+        var pageTitle: String {
+            switch self { case .playlist: return "在线歌单"; case .chart: return "榜单详情" }
+        }
+        var collectionName: String {
+            switch self { case .playlist: return "原歌单"; case .chart: return "原榜单" }
+        }
+
+        func load() async throws -> PlaylistImportPreview {
+            switch self {
+            case .playlist(let item): return try await PublicPlaylistImport.load(item)
+            case .chart(let item): return try await PublicCharts.load(item)
+            }
+        }
+    }
+
     @EnvironmentObject private var playlists: LocalPlaylists
     @EnvironmentObject private var player: Player
     @Environment(\.dismiss) private var dismiss
@@ -57,10 +81,11 @@ struct PlaylistImportView: View {
     @State private var showFilePicker = false
     @State private var request: Task<Void, Never>?
     @State private var problem: String?
-    let onlineItem: PlaylistSearch.Item?
+    private let onlineItem: OnlineItem?
     private var preview: PlaylistImportPreview? { previews.indices.contains(selectedSheet) ? previews[selectedSheet] : nil }
 
-    init(onlineItem: PlaylistSearch.Item? = nil) { self.onlineItem = onlineItem }
+    init(onlineItem: PlaylistSearch.Item? = nil) { self.onlineItem = onlineItem.map(OnlineItem.playlist) }
+    init(chart: PublicCharts.Item) { self.onlineItem = .chart(chart) }
 
     var body: some View {
         NavigationStack {
@@ -94,11 +119,11 @@ struct PlaylistImportView: View {
                         if preview.total > preview.tracks.count {
                             Text(input == .file
                                  ? "可导入 \(preview.tracks.count) 首，跳过 \(preview.total - preview.tracks.count) 条重复、无效或不支持的曲目。"
-                                 : "原歌单 \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。")
+                                 : "\(onlineItem?.collectionName ?? "原歌单") \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if preview.tracks.isEmpty {
-                            Text("这张歌单没有可导入的曲目。").foregroundStyle(.secondary)
+                            Text("没有可预览或导入的曲目。").foregroundStyle(.secondary)
                         }
                         if onlineItem != nil {
                             Button { play(preview.tracks, at: 0) } label: {
@@ -130,7 +155,7 @@ struct PlaylistImportView: View {
             .onChange(of: selectedSheet) { _ in if previews.count > 1 { resetTarget() } }
             .onDisappear { request?.cancel() }
             .task { if let onlineItem, preview == nil, request == nil, problem == nil { loadOnline(onlineItem) } }
-            .navigationTitle(onlineItem == nil ? "导入歌单" : "在线歌单")
+            .navigationTitle(onlineItem?.pageTitle ?? "导入歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
@@ -201,9 +226,9 @@ struct PlaylistImportView: View {
         }
     }
 
-    private func loadOnline(_ item: PlaylistSearch.Item) {
-        read(failure: "无法读取在线歌单，请检查网络后重试。") {
-            [try await PublicPlaylistImport.load(item)]
+    private func loadOnline(_ item: OnlineItem) {
+        read(failure: "无法读取\(item.pageTitle)，请检查网络后重试。") {
+            [try await item.load()]
         }
     }
 

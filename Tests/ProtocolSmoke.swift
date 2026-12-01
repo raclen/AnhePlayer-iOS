@@ -22,6 +22,42 @@ private final class FixtureProtocol: URLProtocol {
             fixture = (200, "application/json", Data(#"{"status":200,"content":"\#(content)"}"#.utf8))
         case ("music.163.com", "GET", "/api/v6/playlist/detail") where query?.contains(URLQueryItem(name: "id", value: "713")) == true:
             fixture = (200, "application/json", Data(#"{"code":200,"playlist":{"name":"公开歌单","trackCount":4,"trackIds":[{"id":"002"},{"id":9007199254740993},{"id":"002"},{"id":3}],"tracks":[{"id":9007199254740993,"name":"已有详情","ar":[{"name":"甲"}],"dt":12000}]}}"#.utf8))
+        case ("music.163.com", "GET", "/api/toplist/detail") where query == nil && request.value(forHTTPHeaderField: "Referer") == "https://music.163.com/":
+            fixture = (200, "application/json", Data(#"{"code":200,"list":[{"id":713,"name":"网易云榜单","coverImgUrl":"http://p1.music.126.net/a.jpg","tracks":[{"first":"示例","second":"甲"}]},{"id":"713","name":"重复"},{"id":true,"name":"无效"}]}"#.utf8))
+        case ("c.y.qq.com", "GET", "/v8/fcg-bin/fcg_myqq_toplist.fcg") where query?.contains(.init(name: "format", value: "json")) == true:
+            fixture = (200, "application/json", Data(#"{"code":0,"data":{"topList":[{"id":"04","topTitle":"<em>QQ 榜单</em>","picUrl":"//y.gtimg.cn/top.jpg","songList":[{"songname":"单曲","singername":"乙"}]},{"id":5,"topTitle":"封面回退","picUrl":"https://y.gtimg.cn.example/cover.jpg"}]}}"#.utf8))
+        case ("c.y.qq.com", "GET", "/v8/fcg-bin/fcg_v8_toplist_cp.fcg")
+            where query?.contains(.init(name: "song_num", value: "50")) == true
+               && query?.contains(.init(name: "type", value: "top")) == true:
+            let id = query?.first(where: { $0.name == "topid" })?.value
+            let offset = query?.first(where: { $0.name == "song_begin" })?.value
+            switch (id, offset) {
+            case ("4", "0"):
+                fixture = (200, "application/json", Data(#"{"code":0,"song_begin":0,"topinfo":{"topID":"4"},"total_song_num":52,"songlist":[{"data":{"songmid":"Ab1","songname":"第一曲"}},null,{"data":{"songmid":"Ab2","songname":"第二曲"}}]}"#.utf8))
+            case ("4", "50"):
+                fixture = (200, "application/json", Data(#"{"code":0,"song_begin":50,"topinfo":{"topID":4},"total_song_num":52,"songlist":[{"data":{"songmid":"Ab2","songname":"重复"}},{"data":{"songmid":"Ab3","songname":"第三曲","singer":[{"name":"乙"}]}}]}"#.utf8))
+            case ("5", "0"):
+                fixture = (200, "application/json", Data(#"{"code":0,"song_begin":0,"topinfo":{"topID":4},"total_song_num":0,"songlist":[]}"#.utf8))
+            default: client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+        case ("mobiles.kugou.com", "GET", "/api/v3/rank/list")
+            where query?.contains(.init(name: "version", value: "9108")) == true && request.value(forHTTPHeaderField: "Cookie") == nil:
+            fixture = (200, "application/json", Data(#"{"status":1,"errcode":0,"data":{"info":[{"rankid":9007199254740993,"rankname":"酷狗榜单","update_frequency":"每日更新","imgurl":"http://imge.kugou.com/mcommon/{size}/cover.jpg"}]}}"#.utf8))
+        case ("mobiles.kugou.com", "GET", "/api/v3/rank/song")
+            where query?.contains(.init(name: "rankid", value: "9007199254740993")) == true
+               && query?.contains(.init(name: "pagesize", value: "50")) == true:
+            guard let number = query?.first(where: { $0.name == "page" })?.value.flatMap({ Int($0) }), (1...4).contains(number) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+            let rows = (1...50).map { value in
+                let hash = String(format: "%032x", (number - 1) * 50 + value)
+                return #"{"hash":"\#(hash)","songname":"榜单第 \#(number) 页","authors":[{"author_name":"甲"}],"duration":20}"#
+            }.joined(separator: ",")
+            fixture = (200, "application/json", Data(#"{"status":1,"errcode":0,"data":{"total":500,"info":[\#(rows)]}}"#.utf8))
+        case ("mobiles.kugou.com", "GET", "/api/v3/rank/song") where query?.contains(.init(name: "rankid", value: "6")) == true:
+            fixture = (200, "application/json", Data(#"{"status":1,"data":{"total":0,"info":[]}}"#.utf8))
+        case ("mobiles.kugou.com", "GET", "/api/v3/rank/song") where query?.contains(.init(name: "rankid", value: "7")) == true:
+            fixture = (200, "application/json", Data(#"{"status":1,"data":{"total":3,"info":[]}}"#.utf8))
         case ("music.163.com", "GET", "/api/search/get/web")
             where query?.contains(URLQueryItem(name: "s", value: "A+B & 音乐")) == true
                 && query?.contains(URLQueryItem(name: "type", value: "1000")) == true:
@@ -178,8 +214,59 @@ enum ProtocolSmoke {
         try await checkQQPlaylistImport(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoPlaylistImport()
         try await checkPlaylistSearch()
+        try await checkPublicCharts(bridge: bridgeURL)
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    private static func checkPublicCharts(bridge: URL) async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        precondition(PublicCharts.platforms == [.kugou, .netease, .qq])
+        let wy = try await PublicCharts.list(.netease, using: session)
+        let tx = try await PublicCharts.list(.qq, using: session)
+        let kg = try await PublicCharts.list(.kugou, using: session)
+        precondition(wy.count == 1 && wy[0].id == "wy_rank_713" && wy[0].subtitle == "示例 · 甲")
+        precondition(wy[0].artwork?.absoluteString == "https://p1.music.126.net/a.jpg")
+        precondition(tx.map(\.sourceID) == ["4", "5"] && tx[0].title == "QQ 榜单" && tx[0].subtitle == "单曲 · 乙")
+        precondition(tx[0].artwork?.absoluteString == "https://y.gtimg.cn/top.jpg" && tx[1].artwork == nil)
+        precondition(kg.count == 1 && kg[0].id == "kg_rank_9007199254740993" && kg[0].subtitle == "每日更新")
+        precondition(kg[0].artwork?.absoluteString == "https://imge.kugou.com/mcommon/480/cover.jpg")
+        let wySongs = try await PublicCharts.load(wy[0], using: session)
+        let txSongs = try await PublicCharts.load(tx[0], using: session)
+        let kgSongs = try await PublicCharts.load(kg[0], using: session)
+        precondition(wySongs.tracks.map(\.sourceId) == ["002", "9007199254740993"] && wySongs.tracks.allSatisfy { $0.source == "wy" })
+        precondition(txSongs.title == "QQ 榜单" && txSongs.total == 52 && txSongs.tracks.map(\.id) == ["tx_Ab1", "tx_Ab2", "tx_Ab3"])
+        precondition(txSongs.tracks.last?.sourceData?.mid == "Ab3" && txSongs.tracks.last?.artist == "乙")
+        precondition(kgSongs.total == 500 && kgSongs.tracks.count == 200 && kgSongs.tracks.first?.artist == "甲")
+        precondition(kgSongs.tracks.last?.sourceId == String(format: "%032x", 200) && kgSongs.tracks.last?.sourceData?.source == "kg")
+        let empty = try await PublicCharts.load(.init(platform: .kugou, sourceID: "6", title: "空榜单", subtitle: "", artwork: nil), using: session)
+        precondition(empty.total == 0 && empty.tracks.isEmpty)
+        for item in [tx[1], .init(platform: .kugou, sourceID: "7", title: "异常榜单", subtitle: "", artwork: nil),
+                     .init(platform: .kugou, sourceID: "16&rankid=7", title: "无效 ID", subtitle: "", artwork: nil)] {
+            do { _ = try await PublicCharts.load(item, using: session); preconditionFailure("无效榜单不能返回正常预览") }
+            catch is PlayerIssue { }
+        }
+        do { _ = try await PublicCharts.list(.qishui, using: session); preconditionFailure("汽水不支持公开排行榜") }
+        catch is PlayerIssue { }
+
+        let runtime = LXRuntime(); defer { runtime.close() }
+        let script = """
+            lx.on('request', ({ source, info: { musicInfo } }) => {
+                const id = source === 'tx' ? musicInfo.mid : musicInfo.hash
+                if (source !== musicInfo.source || !id) throw Error('missing catalog identity')
+                return `https://media.invalid/${source}/${id}`
+            })
+            lx.send('inited', { sources: {
+                tx: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] },
+                kg: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] }
+            } })
+            """
+        try await runtime.start(script: script, name: "公开榜单路由测试", bootstrap: String(contentsOf: bridge, encoding: .utf8))
+        let qqAddress = try await runtime.resolve(txSongs.tracks[2].sourceData!)
+        let kgAddress = try await runtime.resolve(kgSongs.tracks[199].sourceData!)
+        precondition(qqAddress.url.path == "/tx/Ab3" && kgAddress.url.path == "/kg/\(String(format: "%032x", 200))")
+        print("公开排行榜：三平台目录、分页、200 首上限与洛雪曲目路由通过")
     }
 
     private static func checkPlaylistSearch() async throws {
