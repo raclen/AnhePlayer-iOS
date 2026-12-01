@@ -29,6 +29,7 @@ struct AnhePlayerApp: App {
                 .environmentObject(state.playlists).environmentObject(state.radioFavorites).environmentObject(state.localMusic)
                 .environmentObject(state.downloads)
                 .onReceive(state.radioFavorites.$stations) { state.player.updateRadioFavorites($0) }
+                .onReceive(state.downloads.$presentationVersions) { state.player.updateDownloadedArtworkVersions($0) }
                 .task { await state.sources.restore() }
                 .task { await state.localMusic.reload() }
                 .task { await state.downloads.reload() }

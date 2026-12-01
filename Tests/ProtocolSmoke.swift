@@ -298,6 +298,7 @@ enum ProtocolSmoke {
     static func main() async throws {
         checkPlaybackOrder()
         checkListOrdering()
+        checkNowPlayingArtworkState()
         func file(_ name: String) -> URL { URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(name) }
         let rows = try NeteaseCatalog.parse(Data(contentsOf: file("Tests/fixtures/catalog.json"))).tracks
         precondition(rows.count == 2 && rows[0].artist == "甲 / 乙" && rows[0].sourceId == "9007199254740993" && rows[1].sourceId == "002")
@@ -336,7 +337,8 @@ enum ProtocolSmoke {
         try await checkPopularPlaylists()
         try await checkRadioCatalog(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalMusic(mp3: file("Tests/fixtures/local/tagged.mp3"), flac: file("Tests/fixtures/local/sample.flac"),
-                                  m4a: file("AnhePlayer/Resources/dawn.m4a"), temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+                                  m4a: file("AnhePlayer/Resources/dawn.m4a"), withArtwork: file("Tests/fixtures/local/embedded-cover.mp3"),
+                                  temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkOfflineDownloads(bridge: bridgeURL, tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
@@ -509,6 +511,9 @@ enum ProtocolSmoke {
         let absentLyrics = try await localPresentation.lyrics(for: retried, offlineOnly: false, using: rejecting)
         let absentCover = try await localPresentation.artwork(for: cancelled, offlineOnly: true, using: rejecting)
         precondition(absentLyrics.isOffline && absentLyrics.lyrics == nil && absentCover == nil)
+        let systemCover = await localPresentation.systemArtwork(for: second)
+        let absentSystemCover = await localPresentation.systemArtwork(for: retried)
+        precondition(systemCover?.width == 640 && systemCover?.height == 640 && absentSystemCover == nil)
         let online = try await localPresentation.lyrics(for: first, offlineOnly: false, using: .init(session: presentationSession))
         precondition(!online.isOffline && online.lyrics == timed)
         let sample = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("AnhePlayer/Resources/dawn.m4a")
@@ -541,12 +546,14 @@ enum ProtocolSmoke {
         precondition(LocalPlaylists(storageURL: playlistURL).lists[1].tracks == mixed)
         try restarted.remove(downloader.item(for: second)!.record)
         precondition(!fm.fileExists(atPath: lyricsFile.path) && !fm.fileExists(atPath: coverFile.path) && restarted.address(for: second) == nil)
+        let removedSystemCover = await localPresentation.systemArtwork(for: second)
+        precondition(removedSystemCover == nil)
         precondition(LocalPlaylists(storageURL: playlistURL).lists[0].tracks == restoredPlaylist)
         print("离线下载：单曲互斥、取消和重试；离线歌单：保序筛选、仅使用本地副本与队列恢复验证通过")
         print("离线歌词与封面：下载时保存、补齐不重下音频、尊重 no-store、无网读取及随副本清理通过")
     }
 
-    @MainActor private static func checkLocalMusic(mp3: URL, flac: URL, m4a: URL, temp: URL) async throws {
+    @MainActor private static func checkLocalMusic(mp3: URL, flac: URL, m4a: URL, withArtwork: URL, temp: URL) async throws {
         let fm = FileManager.default
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: temp) }
@@ -613,6 +620,13 @@ enum ProtocolSmoke {
         precondition(addedAgain.added.first?.track == tagged.track)
         let withoutLyrics = try restarted.lyrics(for: tagged.track)
         precondition(withoutLyrics == nil)
+
+        let artworkLibrary = LocalMusicFiles(directory: temp.appendingPathComponent("带封面曲库", isDirectory: true))
+        let artworkImport = try await artworkLibrary.importFiles([withArtwork])
+        guard let withCover = artworkImport.added.first else { preconditionFailure("带内嵌封面的测试音频未导入") }
+        let presentation = PlaybackSongPresentation(local: artworkLibrary, downloads: .init(directory: temp.appendingPathComponent("空下载库")))
+        let embeddedImage = await presentation.systemArtwork(for: withCover.track)
+        precondition(embeddedImage?.width == 64 && embeddedImage?.height == 64, "系统封面应读到本地 MP3 的内嵌图片")
 
         let folder = temp.appendingPathComponent("选中的文件夹", isDirectory: true)
         let subfolder = folder.appendingPathComponent("子目录", isDirectory: true)
@@ -1211,6 +1225,29 @@ enum ProtocolSmoke {
         let repaired = PlaybackOrder(.shuffle, ids: ids, current: b, savedOrder: [0, 0, 3]).traversal(in: ids)
         precondition(repaired.first == b && Set(repaired) == Set(ids) && repaired.count == ids.count)
         print("播放顺序：列表循环、单曲循环、随机顺序恢复与编辑通过")
+    }
+
+    private static func checkNowPlayingArtworkState() {
+        let first = UUID(), duplicate = UUID(), revised = UUID()
+        var state = NowPlayingArtworkState<String>()
+        let original = state.select(entryID: first)!
+        precondition(state.accept("封面一", for: original))
+        precondition(state.select(entryID: first) == nil && state.artwork == "封面一")
+
+        let next = state.select(entryID: duplicate)!
+        precondition(state.artwork == nil && !state.accept("迟到的封面", for: original))
+        precondition(state.accept(nil, for: next) && state.artwork == nil)
+        let revisited = state.select(entryID: first)!
+        precondition(revisited != original && !state.accept("旧请求", for: original))
+        precondition(state.accept("返回上一首", for: revisited))
+
+        let updated = state.select(entryID: first, revision: revised)!
+        precondition(state.artwork == nil && !state.accept("旧版本", for: revisited))
+        precondition(state.accept("补齐封面", for: updated))
+        precondition(state.select(entryID: nil) == nil && state.request == nil && state.artwork == nil)
+        precondition(!state.accept("清空后迟到", for: updated))
+        precondition(SongArtworkImage.thumbnail(Data("not an image".utf8)) == nil)
+        print("系统封面请求：换曲清除、重复队列条目、迟到结果及补齐刷新通过")
     }
 
     private static func checkListOrdering() {

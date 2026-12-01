@@ -17,7 +17,7 @@ struct OfflineSongPresentation: Sendable {
     }
 
     func artwork() -> Data? {
-        guard let data = read("cover.jpg", limit: Self.artworkLimit), Self.imageSource(data, maxDimension: 640) != nil else { return nil }
+        guard let data = read("cover.jpg", limit: Self.artworkLimit), SongArtworkImage.source(data, maxDimension: 640) != nil else { return nil }
         return data
     }
 
@@ -28,7 +28,7 @@ struct OfflineSongPresentation: Sendable {
         async let newLyrics: SongLyrics? = oldLyrics ? nil : (try? await SongLyrics.load(for: track, using: transport))
         async let newArtwork: Data? = oldArtwork ? nil : (try? await SongArtwork.load(for: track, using: transport))
         let (fetchedLyrics, fetchedArtwork) = await (newLyrics, newArtwork)
-        let cover = fetchedArtwork.flatMap(Self.thumbnail)
+        let cover = fetchedArtwork.flatMap(SongArtworkImage.jpegThumbnail)
         try Task.checkCancellation()
         // 资料彼此独立；坏数据和写入错误都不能使已保存的音频失效。
         var lyricsSaved = false, artworkSaved = false
@@ -74,9 +74,11 @@ struct OfflineSongPresentation: Sendable {
             return !lines.isEmpty
         }
     }
+}
 
-    private static func imageSource(_ data: Data, maxDimension: Int) -> CGImageSource? {
-        guard (1...artworkLimit).contains(data.count),
+enum SongArtworkImage {
+    static func source(_ data: Data, maxDimension: Int) -> CGImageSource? {
+        guard (1...(4 * 1024 * 1024)).contains(data.count),
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) == 1, let type = CGImageSourceGetType(source),
               ["public.jpeg", "public.png", "org.webmproject.webp", "public.heic"].contains(type as String),
@@ -87,12 +89,16 @@ struct OfflineSongPresentation: Sendable {
         return source
     }
 
-    private static func thumbnail(_ data: Data) -> Data? {
-        guard let source = imageSource(data, maxDimension: 4096),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 640, kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) else { return nil }
+    static func thumbnail(_ data: Data) -> CGImage? {
+        guard let source = Self.source(data, maxDimension: 4096) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 640, kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary)
+    }
+
+    static func jpegThumbnail(_ data: Data) -> Data? {
+        guard let image = thumbnail(data) else { return nil }
         let output = NSMutableData()
         guard let writer = CGImageDestinationCreateWithData(output as CFMutableData, "public.jpeg" as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
@@ -121,5 +127,40 @@ struct PlaybackSongPresentation: Sendable {
         if let saved = downloads.presentation(for: track) { return saved.artwork() }
         if offlineOnly { return nil }
         return try await SongArtwork.load(for: track, using: transport)
+    }
+
+    func systemArtwork(for track: Track) async -> CGImage? {
+        // 系统封面不触发在线请求，也不读取音源返回的媒体地址。
+        let data: Data?
+        if track.isLocal { data = try? await local.artwork(for: track) }
+        else { data = downloads.presentation(for: track)?.artwork() }
+        guard !Task.isCancelled, let data else { return nil }
+        return SongArtworkImage.thumbnail(data)
+    }
+}
+
+struct NowPlayingArtworkState<Artwork> {
+    struct Request: Equatable, Sendable {
+        let entryID: UUID
+        let revision: UUID?
+        fileprivate let id = UUID()
+    }
+
+    private(set) var request: Request?
+    private(set) var artwork: Artwork?
+
+    mutating func select(entryID: UUID?, revision: UUID? = nil) -> Request? {
+        let revision = entryID == nil ? nil : revision
+        guard request?.entryID != entryID || request?.revision != revision else { return nil }
+        artwork = nil
+        request = entryID.map { Request(entryID: $0, revision: revision) }
+        return request
+    }
+
+    @discardableResult mutating func accept(_ artwork: Artwork?, for request: Request) -> Bool {
+        // 返回到同一个队列条目时也会创建新请求，之前的读取结果不能复用。
+        guard self.request == request else { return false }
+        self.artwork = artwork
+        return true
     }
 }

@@ -82,6 +82,9 @@ final class Player: ObservableObject {
     private var suspendedMusic: SuspendedMusic?
     private var radioFavoriteIDs: Set<String>?
     private var radioStations: [String: RadioStation] = [:]
+    private var artworkState = NowPlayingArtworkState<MPMediaItemArtwork>()
+    private var artworkTask: Task<Void, Never>?
+    private var artworkVersions: [String: UUID] = [:]
 
     var canSleepAfterTrack: Bool { !isRadio && currentEntry != nil && !finished && problem == nil }
 
@@ -584,6 +587,44 @@ final class Player: ObservableObject {
             if resumeAfterInterruption && options.contains(.shouldResume) { resume() }; resumeAfterInterruption = false
         }
     }
+
+    func updateDownloadedArtworkVersions(_ versions: [String: UUID]) {
+        let trackID = current?.id
+        let previous = trackID.flatMap { artworkVersions[$0] }
+        artworkVersions = versions
+        if previous != trackID.flatMap({ versions[$0] }) { updateStatus() }
+    }
+
+    private func selectNowPlayingArtwork(for entry: QueueEntry?) {
+        let eligible = entry.flatMap { entry in
+            entry.track.isLocal || MusicPlatform(rawValue: entry.track.source) != nil ? entry : nil
+        }
+        let previous = artworkState.request
+        let revision = eligible.flatMap { artworkVersions[$0.track.id] }
+        let request = artworkState.select(entryID: eligible?.id, revision: revision)
+        guard artworkState.request != previous else { return }
+        artworkTask?.cancel(); artworkTask = nil
+        guard let request, let track = eligible?.track else { return }
+        let presentation = PlaybackSongPresentation(local: offlineFiles.local, downloads: offlineFiles.downloads)
+        // 文件读取和缩略图解码独立于 AVQueuePlayer，不等待封面就能开始播放。
+        artworkTask = Task.detached(priority: .utility) { [weak self] in
+            let image = await presentation.systemArtwork(for: track)
+            guard !Task.isCancelled else { return }
+            await self?.installNowPlayingArtwork(image, for: request)
+        }
+    }
+
+    private func installNowPlayingArtwork(_ image: CGImage?, for request: NowPlayingArtworkState<MPMediaItemArtwork>.Request) {
+        syncCurrentIndex()
+        guard currentEntry?.id == request.entryID, artworkState.request == request else { return }
+        artworkTask = nil
+        guard let image else { return }
+        let cover = UIImage(cgImage: image)
+        let artwork = MPMediaItemArtwork(boundsSize: cover.size) { _ in cover }
+        artworkState.accept(artwork, for: request)
+        updateStatus()
+    }
+
     private func updateStatus() {
         let remote = MPRemoteCommandCenter.shared()
         syncCurrentIndex()
@@ -596,6 +637,7 @@ final class Player: ObservableObject {
         remote.previousTrackCommand.isEnabled = canGoBack
         remote.playCommand.isEnabled = current != nil && !wantsPlay; remote.pauseCommand.isEnabled = wantsPlay
         remote.togglePlayPauseCommand.isEnabled = current != nil
+        selectNowPlayingArtwork(for: currentEntry)
         guard let track = current else { duration = 0; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
         let actualDuration = item?.duration.seconds ?? 0
         let shownDuration = track.isRadio ? 0 : (actualDuration.isFinite && actualDuration > 0 ? actualDuration : Double(track.seconds))
@@ -614,6 +656,7 @@ final class Player: ObservableObject {
         var info: [String: Any] = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,
             MPNowPlayingInfoPropertyPlaybackRate: audio.rate,
             MPNowPlayingInfoPropertyPlaybackQueueIndex: index, MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count]
+        if let artwork = artworkState.artwork { info[MPMediaItemPropertyArtwork] = artwork }
         if track.isRadio { info[MPNowPlayingInfoPropertyIsLiveStream] = true }
         else {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
