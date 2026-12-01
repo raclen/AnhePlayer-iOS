@@ -2,7 +2,7 @@
 (function (host, meta) {
   'use strict'
   const events = Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' })
-  const callbacks = new Map(), timers = new Map(), platforms = new Map([['wy', '网易云'], ['tx', 'QQ 音乐']])
+  const callbacks = new Map(), timers = new Map(), platforms = new Map([['wy', '网易云'], ['tx', 'QQ 音乐'], ['kw', '酷我'], ['kg', '酷狗']])
   let serial = 0, handler, capabilities, initialized = false, readySent = false
   const next = () => String(++serial)
   function fail(message) { throw new Error(message) }
@@ -83,10 +83,11 @@
         if (!entry || entry.type !== 'music' || !Array.isArray(entry.actions) || !entry.actions.includes('musicUrl')) continue
         hasPlaybackSource = true
         const declared = Array.isArray(entry.qualitys) ? entry.qualitys.filter(q => typeof q === 'string') : []
-        if (!declared.length || declared.includes('128k')) supported.set(source, declared)
+        const catalogueQualities = source === 'kw' ? ['128k', '320k', 'flac', 'flac24bit'] : ['128k']
+        if (!declared.length || declared.some(quality => catalogueQualities.includes(quality))) supported.set(source, declared)
       }
       if (!supported.size) {
-        host.finish('init', false, hasPlaybackSource ? '此音源与当前目录没有共同音质（128k）。' : '此音源未声明网易云或 QQ 音乐的 musicUrl 能力。'); return
+        host.finish('init', false, hasPlaybackSource ? '此音源与当前目录没有共同音质。' : '此音源未声明任一受支持平台的 musicUrl 能力。'); return
       }
       capabilities = supported
       finishInitIfReady()

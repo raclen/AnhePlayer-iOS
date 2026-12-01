@@ -74,10 +74,60 @@ enum ProtocolSmoke {
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
         try await checkQQCatalogAndPlayback(bridge: bridgeURL, netease: info,
                                             temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkKugouKuwoCatalog(bridge: bridgeURL)
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
+    }
+
+    private static func checkKugouKuwoCatalog(bridge: URL) async throws {
+        let kuwoSearch = try KugouKuwoCatalog.request(for: " A+B ", platform: .kuwo, offset: 15)
+        let kugouSearch = try KugouKuwoCatalog.request(for: " A+B ", platform: .kugou, offset: 15)
+        precondition(kuwoSearch.url?.host == "search.kuwo.cn" && kuwoSearch.url?.query?.contains("pn=1") == true)
+        precondition(kugouSearch.url?.host == "mobiles.kugou.com" && kugouSearch.url?.query?.contains("page=2") == true)
+        precondition(kugouSearch.url?.absoluteString.contains("A%2BB") == true)
+        let kwData = Data(#"{"TOTAL":"31","abslist":[null,{"MUSICRID":"MUSIC_0009007199254740993","SONGNAME":"<em>十年</em>&amp;歌","ARTIST":"甲","DURATION":"120","ALBUMID":"002","web_albumpic_short":"120/s4s51/98/2558130779.jpg","N_MINFO":"bitrate:320,size:4Mb;bitrate:128,size:2Mb"},{"MUSICRID":"MUSIC_0009007199254740993","SONGNAME":"重复"}]}"#.utf8)
+        let kw = try KugouKuwoCatalog.parse(kwData, platform: .kuwo, offset: 15)
+        precondition(kw.nextOffset == 30 && kw.tracks.count == 1)
+        let kuwo = kw.tracks[0]
+        let kuwoInfo = kuwo.sourceData!
+        precondition(kuwo.id == "kw_0009007199254740993" && kuwo.title == "十年&歌" && kuwo.seconds == 120)
+        precondition(kuwoInfo.songmid == kuwo.sourceId && kuwoInfo.musicId == nil && kuwoInfo.meta.albumId == "002")
+        precondition(kuwoInfo.meta.qualitys.map(\.type) == ["128k", "320k"] && kuwoInfo.meta._qualitys["320k"]?.size == "4Mb")
+        precondition(kuwoInfo.meta.picUrl == "https://img1.kuwo.cn/star/albumcover/500/s4s51/98/2558130779.jpg")
+        let kgData = Data(#"{"status":1,"data":{"total":16,"info":[{"hash":"0123456789ABCDEF0123456789ABCDEF","songname":"<em>酷狗</em>","singername":"乙","duration":95,"image":"http://imge.kugou.com/stdmusic/{size}/cover.jpg"},{"hash":"bad","songname":"无效"}]}}"#.utf8)
+        let kg = try KugouKuwoCatalog.parse(kgData, platform: .kugou, offset: 15)
+        precondition(kg.nextOffset == nil && kg.tracks.count == 1)
+        let kugou = kg.tracks[0]
+        let kugouInfo = kugou.sourceData!
+        precondition(kugou.id == "kg_0123456789abcdef0123456789abcdef" && kugou.title == "酷狗" && kugou.seconds == 95)
+        precondition(kugouInfo.hash == kugou.sourceId && kugouInfo.meta.songId == kugou.sourceId)
+        precondition(kugouInfo.meta.picUrl == "https://imge.kugou.com/stdmusic/480/cover.jpg")
+        precondition(KugouKuwoCatalog.coverURL("https://img1.kuwo.cn.example/cover.jpg", platform: .kuwo) == nil)
+        precondition(KugouKuwoCatalog.coverURL("https://imge.kugou.com/cover.jpg", platform: .kuwo) == nil)
+        let saved = try JSONDecoder().decode([Track].self, from: JSONEncoder().encode([kuwo, kugou]))
+        precondition(saved == [kuwo, kugou])
+
+        let runtime = LXRuntime(); defer { runtime.close() }
+        let script = """
+            lx.on('request', ({ source, info }) => {
+                const song = info.musicInfo
+                if (source === 'kw' && song.songmid === '0009007199254740993' && info.type === '320k') return 'https://media.invalid/kw.mp3'
+                if (source === 'kg' && song.hash === '0123456789abcdef0123456789abcdef' && info.type === '128k') return 'http://media.invalid/kg.mp3'
+                throw Error('unexpected track')
+            })
+            lx.send('inited', { sources: {
+                kw: { type: 'music', actions: ['musicUrl'], qualitys: ['320k'] },
+                kg: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] }
+            } })
+            """
+        try await runtime.start(script: script, name: "酷我酷狗协议测试", bootstrap: String(contentsOf: bridge, encoding: .utf8))
+        let resolvedKuwo = try await runtime.resolve(saved[0].sourceData!)
+        let resolvedKugou = try await runtime.resolve(saved[1].sourceData!)
+        precondition(resolvedKuwo.url.absoluteString == "https://media.invalid/kw.mp3" && !resolvedKuwo.upgradedToHTTPS)
+        precondition(resolvedKugou.url.absoluteString == "https://media.invalid/kg.mp3" && resolvedKugou.upgradedToHTTPS)
+        print("酷我 RID、酷狗 hash、分页和独立音质取流：通过")
     }
 
     @MainActor

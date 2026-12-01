@@ -13,7 +13,7 @@ enum SongLyrics: Equatable {
         switch MusicPlatform(rawValue: track.source) {
         case .netease: return try await NeteasePresentation.lyrics(for: track)
         case .qq: return try await QQPresentation.lyrics(for: track)
-        case nil: return nil
+        case .kuwo, .kugou, nil: return nil
         }
     }
 
@@ -152,30 +152,6 @@ enum QQPresentation {
         return request
     }
 
-    private static let entity = try! NSRegularExpression(pattern: #"&(amp|lt|gt|quot|apos|nbsp|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});"#)
-
-    private static func decodeEntities(_ raw: String) -> String {
-        let names = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " "]
-        var output = "", cursor = raw.startIndex
-        // 一次解码，不把返回内容作为 HTML 渲染。
-        for match in entity.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)) {
-            guard let tokenRange = Range(match.range(at: 1), in: raw), let range = Range(match.range, in: raw) else { continue }
-            output.append(contentsOf: raw[cursor..<range.lowerBound])
-            let token = String(raw[tokenRange])
-            if let value = names[token] { output.append(value) }
-            else {
-                let digits = token.dropFirst()
-                let hex = digits.first == "x" || digits.first == "X"
-                if let code = UInt32(hex ? digits.dropFirst() : digits, radix: hex ? 16 : 10), let scalar = Unicode.Scalar(code) {
-                    output.unicodeScalars.append(scalar)
-                } else { output.append(contentsOf: raw[range]) }
-            }
-            cursor = range.upperBound
-        }
-        output.append(contentsOf: raw[cursor...])
-        return output
-    }
-
     static func parseLyrics(_ data: Data) throws -> SongLyrics? {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any], root["code"] as? Int == 0,
               (root["retcode"] as? Int ?? 0) == 0 else { throw PlayerIssue("QQ 音乐暂时未返回歌词。") }
@@ -187,7 +163,7 @@ enum QQPresentation {
            let decoded = String(data: data, encoding: .utf8), decoded.contains("[") {
             text = decoded
         } else { text = payload }
-        return SongLyrics.parse(decodeEntities(text))
+        return SongLyrics.parse(MusicText.decodeEntities(text))
     }
 
     static func lyrics(for track: Track) async throws -> SongLyrics? {
@@ -201,13 +177,20 @@ enum QQPresentation {
 
 enum SongArtwork {
     static func load(for track: Track) async throws -> Data? {
-        if track.source == MusicPlatform.netease.rawValue { return try await NeteasePresentation.artwork(for: track) }
-        guard track.source == MusicPlatform.qq.rawValue, let text = track.sourceData?.meta.picUrl,
-              let url = Web.secureURL(text), url.host == "y.gtimg.cn", url.port == nil,
-              url.path.hasPrefix("/music/photo_new/") else { return nil }
+        guard let platform = MusicPlatform(rawValue: track.source) else { return nil }
+        if platform == .netease { return try await NeteasePresentation.artwork(for: track) }
+        guard let text = track.sourceData?.meta.picUrl else { return nil }
+        let cover: URL?
+        switch platform {
+        case .qq:
+            cover = Web.secureURL(text).flatMap { $0.host == "y.gtimg.cn" && $0.port == nil && $0.path.hasPrefix("/music/photo_new/") ? $0 : nil }
+        case .kuwo, .kugou: cover = KugouKuwoCatalog.coverURL(text, platform: platform)
+        case .netease: return nil
+        }
+        guard let url = cover else { return nil }
         let (data, _) = try await Web.read(URLRequest(url: url, timeoutInterval: 12), using: Web.catalog) { response in
             guard (200..<300).contains(response.statusCode), response.mimeType?.hasPrefix("image/") == true else {
-                throw PlayerIssue("无法读取 QQ 音乐封面。")
+                throw PlayerIssue("无法读取\(platform.title)封面。")
             }
         }
         return data

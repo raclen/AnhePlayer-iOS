@@ -9,13 +9,23 @@ struct PlayerIssue: LocalizedError {
 enum MusicPlatform: String, CaseIterable, Codable, Hashable {
     case netease = "wy"
     case qq = "tx"
+    case kuwo = "kw"
+    case kugou = "kg"
 
-    var title: String { self == .netease ? "网易云" : "QQ 音乐" }
+    var title: String {
+        switch self {
+        case .netease: return "网易云"
+        case .qq: return "QQ 音乐"
+        case .kuwo: return "酷我"
+        case .kugou: return "酷狗"
+        }
+    }
 
     func search(_ query: String, offset: Int) async throws -> CatalogPage {
         switch self {
         case .netease: return try await NeteaseCatalog.search(query, offset: offset)
         case .qq: return try await QQCatalog.search(query, offset: offset)
+        case .kuwo, .kugou: return try await KugouKuwoCatalog.search(query, platform: self, offset: offset)
         }
     }
 }
@@ -41,8 +51,11 @@ struct Track: Identifiable, Codable, Equatable {
 }
 
 struct MusicInfo: Codable, Equatable {
-    struct Quality: Codable, Equatable { let type: String }
-    struct QualityInfo: Codable, Equatable {}
+    struct Quality: Codable, Equatable {
+        let type: String
+        var size: String? = nil
+    }
+    struct QualityInfo: Codable, Equatable { var size: String? = nil }
     struct Meta: Codable, Equatable {
         let songId: String
         let albumName: String
@@ -55,6 +68,7 @@ struct MusicInfo: Codable, Equatable {
     var musicId: String? = nil
     let meta: Meta
     var mid: String? = nil
+    var hash: String? = nil
 }
 
 enum NeteaseCatalog {
@@ -173,28 +187,20 @@ enum QQCatalog {
         }
     }
 
-    private static func display(_ value: String) -> String {
-        var text = value
-        for (encoded, decoded) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] {
-            text = text.replacingOccurrences(of: encoded, with: decoded)
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private static func track(from row: Object) -> Track? {
         guard let mid = (row["songmid"] ?? row["mid"]) as? String, validMID(mid),
               let rawTitle = (row["songname"] ?? row["title"] ?? row["name"]) as? String else { return nil }
-        let title = display(rawTitle)
+        let title = MusicText.display(rawTitle)
         guard !title.isEmpty else { return nil }
         let album = row["album"] as? Object
         let albumMID = (row["albummid"] ?? album?["mid"]) as? String
         let cover = albumMID.flatMap { validMID($0) ? "https://y.gtimg.cn/music/photo_new/T002R500x500M000\($0).jpg" : nil }
-        let singer = (row["singer"] as? [Object] ?? []).compactMap { $0["name"] as? String }.map(display).joined(separator: " / ")
+        let singer = (row["singer"] as? [Object] ?? []).compactMap { $0["name"] as? String }.map(MusicText.display).joined(separator: " / ")
         let seconds = max(0, integer(row["interval"]) ?? 0)
         let source = MusicPlatform.qq.rawValue
         let info = MusicInfo(id: "\(source)_\(mid)", songmid: mid, name: title, singer: singer, source: source,
                              interval: String(format: "%02d:%02d", seconds / 60, seconds % 60),
-                             meta: .init(songId: mid, albumName: display((row["albumname"] ?? album?["name"]) as? String ?? ""),
+                             meta: .init(songId: mid, albumName: MusicText.display((row["albumname"] ?? album?["name"]) as? String ?? ""),
                                          albumId: NeteaseCatalog.identifier(row["albumid"] ?? album?["id"]),
                                          qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()], picUrl: cover), mid: mid)
         return Track(source: source, sourceId: mid, title: title, artist: singer, seconds: seconds, sourceData: info)

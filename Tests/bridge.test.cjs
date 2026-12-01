@@ -41,7 +41,7 @@ test('先声明能力，后异步注册解析回调，只在两者都就绪时�
 })
 
 test('错误平台或初始化失败不能成为已启用音源', () => {
-  for (const init of [{ sources: { kg: { type: 'music', actions: ['musicUrl'] } } }, { status: false, sources: { wy: { type: 'music', actions: ['musicUrl'] } } }, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } }]) {
+  for (const init of [{ sources: { qs: { type: 'music', actions: ['musicUrl'] } } }, { status: false, sources: { wy: { type: 'music', actions: ['musicUrl'] } } }, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } }]) {
     const r = runtime(); r.run(`lx.send('inited', ${JSON.stringify(init)})`); assert.equal(r.finished[0][1], false); assert.equal(r.bridge.ready(), false)
   }
   const r = runtime(); r.run("lx.send('inited',{sources:{wy:{type:'music',actions:['musicUrl']}}})"); assert.equal(r.bridge.ready(), false)
@@ -91,6 +91,27 @@ test('聚合音源只为具有共同音质的平台启用解析', async () => {
   await r.bridge.resolve('wy', JSON.stringify(info))
   assert.equal(r.finished[1][1], false)
   assert.equal(r.finished[2][1], true)
+})
+
+test('酷我匹配目录与脚本共有的音质，酷狗保留原平台的 hash', async () => {
+  const r = runtime()
+  const hash = '0123456789abcdef0123456789abcdef'
+  r.run(`
+    lx.on('request', ({ source, action, info }) => {
+      if (action !== 'musicUrl') throw Error('bad action')
+      if (source === 'kw' && info.type === '320k' && info.musicInfo.songmid === '0007') return 'https://media.invalid/kw.mp3'
+      if (source === 'kg' && info.type === '128k' && info.musicInfo.hash === '${hash}') return 'https://media.invalid/kg.mp3'
+      throw Error('bad arguments')
+    })
+    lx.send('inited', { sources: {
+      kw: { type: 'music', actions: ['musicUrl'], qualitys: ['320k'] },
+      kg: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] }
+    } })
+  `)
+  assert.deepEqual(r.finished[0], ['init', true, ''])
+  await r.bridge.resolve('kw', JSON.stringify({ ...info, source: 'kw', songmid: '0007', meta: { qualitys: [{ type: '128k' }, { type: '320k' }], _qualitys: {} } }))
+  await r.bridge.resolve('kg', JSON.stringify({ ...info, source: 'kg', hash }))
+  assert.deepEqual(r.finished.slice(1), [['kw', true, 'https://media.invalid/kw.mp3'], ['kg', true, 'https://media.invalid/kg.mp3']])
 })
 
 test('不透传错误正文或 token，不接收非网络地址或异常播放结果', async () => {

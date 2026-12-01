@@ -394,7 +394,7 @@ private struct SourcesView: View {
                 } label: {
                     Label("从链接导入", systemImage: "link")
                 }
-            } footer: { Text("最多保存 8 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。播放网易云或 QQ 音乐，需音源支持对应平台。") }
+            } footer: { Text("最多保存 8 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。播放需当前音源支持所选平台。") }
                 .disabled(sources.busy || sources.unreadableStore)
             if sources.unreadableStore {
                 Section {
