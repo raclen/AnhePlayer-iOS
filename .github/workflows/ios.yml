@@ -1,4 +1,4 @@
-name: iPhone 构建与侧载包
+name: iPhone 验证与手动打包
 on:
   push:
     branches: [main]
@@ -25,10 +25,14 @@ jobs:
           mkdir -p build
           xcrun --sdk macosx swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" -I Config/AnheZlib AnhePlayer/Core/*.swift Tests/ProtocolSmoke.swift -o build/protocol-smoke
           build/protocol-smoke
+      - name: 验证 iPhone 真机编译（不打包）
+        if: github.event_name != 'workflow_dispatch'
+        run: bash scripts/build-ipa.sh --check
       - name: 构建 iPhone 真机二进制和未签名 IPA
+        if: github.event_name == 'workflow_dispatch'
         run: bash scripts/build-ipa.sh
       - uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: AnhePlayer-iPhone-unsigned
           path: build/AnhePlayer-unsigned.ipa

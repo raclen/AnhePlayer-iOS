@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+case "$#:${1-}" in
+  0:) package=true ;;
+  1:--check) package=false ;;
+  *) printf '用法：%s [--check]\n' "$0" >&2; exit 2 ;;
+esac
 sdk_version=$(xcrun --sdk iphoneos --show-sdk-version)
 if (( ${sdk_version%%.*} < 26 )); then
   echo '需要选择带有 iOS 26 SDK 的 Xcode（App 最低仍支持 iOS 16）。' >&2
   exit 1
 fi
 mkdir -p build
-work=$(mktemp -d "$PWD/build/ipa.XXXXXX")
-trap 'rm -rf "$work"' EXIT
 xcodebuild -project AnhePlayer.xcodeproj -scheme AnhePlayer -configuration Release \
   -destination 'generic/platform=iOS' -sdk iphoneos -derivedDataPath "$PWD/build/DerivedData" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
@@ -22,6 +25,12 @@ exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
 test -x "$app/$exe"
 xcrun lipo "$app/$exe" -verify_arch arm64
 for file in Assets.car lx-bridge.js dawn.m4a dusk.m4a; do test -s "$app/$file"; done
+if [[ "$package" == false ]]; then
+  echo 'iPhone 真机编译与资源校验通过，未生成 IPA。'
+  exit 0
+fi
+work=$(mktemp -d "$PWD/build/ipa.XXXXXX")
+trap 'rm -rf "$work"' EXIT
 mkdir "$work/Payload"
 ditto "$app" "$work/Payload/AnhePlayer.app"
 (cd "$work" && /usr/bin/zip -q -r -y unsigned.ipa Payload)

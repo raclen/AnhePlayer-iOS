@@ -4,7 +4,7 @@
 
 ## 从 Windows 装到 iPhone
 
-1. 将本工程推送到自己的独立 GitHub 仓库的 `main` 分支。打开 **Actions → iPhone 构建与侧载包**，等待该次运行成功；也可在仓库默认分支用 **Run workflow** 手动触发。工作流用 macOS 的 Xcode 编译真机版本，**不使用 Apple 账号、证书或签名密钥**。
+1. 将本工程推送到自己的独立 GitHub 仓库的 `main` 分支。日常提交和 PR 只运行测试与真机编译检查，不生成 IPA。开发收尾后，打开 **Actions → iPhone 验证与手动打包 → Run workflow**，选择要打包的分支再运行。工作流用 macOS 的 Xcode 编译真机版本，**不使用 Apple 账号、证书或签名密钥**。
 2. 在成功运行的 **Artifacts** 下载 `AnhePlayer-iPhone-unsigned`，在 Windows 解压外层 ZIP，得到 `AnhePlayer-unsigned.ipa`。不要解压 IPA 本身，也不要把未签名 IPA 当成可以直接在 Safari 安装的包。
 3. 使用 [Sideloadly](https://sideloadly.io/) 的 Windows 版本，按其说明安装相应的 Apple 驱动，通过 USB 连接并信任 iPhone。选择设备和 IPA，在本机用自己的 Apple 账号签名安装。账号不用交给项目、GitHub 或聊天助手。
 4. iOS 提示时，在「设置 → 隐私与安全性 → 开发者模式」启用并重启；如仍提示未受信任，在「设置 → 通用 → VPN 与设备管理」信任自己的开发者身份。免费 Apple 账号的签名通常 **7 天**到期，需刷新签名，不必重新编译。也可使用已配置好的 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入同一个 IPA。
@@ -55,5 +55,5 @@
 
 - `AnhePlayer/Core`：目录解析、音源配置、JavaScriptCore 与 HTTPS 传输。`AnhePlayer/Playback`：系统播放会话与队列。`AnhePlayer/UI`：搜索首页、迷你播放器、正在播放、队列、音源管理。
 - Windows 可用 `node --test Tests/bridge.test.cjs` 检查脚本协议；此测试使用固定响应，不声称某个外部音源可用。两段原创试听 AAC 已随包提供，不需要安装 ffmpeg；如要重新生成，可运行 `python scripts/make-samples.py`。
-- macOS 工作流额外运行 `Tests/ProtocolSmoke.swift`，检查音源文件校验、链接导入及失败保留、JavaScriptCore 取流、本地收藏、歌单与队列快照、封面地址及歌词解析。随后进行 Release 真机构建，检查 arm64、后台音频和文档打开声明、必需资源和 IPA 归档结构。**工程语法检查、CI 编译、真机出声是三个不同的验证步骤**。
+- macOS 工作流额外运行 `Tests/ProtocolSmoke.swift`，检查音源文件校验、链接导入及失败保留、JavaScriptCore 取流、本地收藏、歌单与队列快照、封面地址及歌词解析。随后进行 Release 真机构建，检查 arm64、后台音频、文档打开声明和必需资源。只有手动运行时才生成、校验并上传 IPA。**工程语法检查、CI 编译、真机出声是三个不同的验证步骤**。
 - 图标取自 [AnhePlayer-Mobile](https://github.com/raclen/AnhePlayer-Mobile) 的 `app_logo.png`，适配为不透明 iOS 图标；协议映射参考同一项目。许可证见 `LICENSE`。
