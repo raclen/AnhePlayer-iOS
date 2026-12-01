@@ -35,6 +35,14 @@ struct LibraryView: View {
                         Button { player.play(rows, from: 0) } label: { Label("按顺序播放这 \(rows.count) 首", systemImage: "play.fill") }
                         ForEach(rows) { track in
                             Button { if let i = rows.firstIndex(of: track) { player.play(rows, from: i) } } label: { trackLabel(track) }
+                                .contextMenu {
+                                    Button { player.enqueue(track, next: true) } label: {
+                                        Label("接下来播放", systemImage: "text.insert")
+                                    }
+                                    Button { player.enqueue(track, next: false) } label: {
+                                        Label("加入播放队列", systemImage: "text.badge.plus")
+                                    }
+                                }
                         }
                     }
                 }
@@ -131,11 +139,21 @@ private func trackLabel(_ track: Track) -> some View {
 struct QueueView: View {
     @EnvironmentObject private var player: Player
     var body: some View {
-        List(player.tracks.indices, id: \.self) { index in
-            Button { player.play(player.tracks, from: index) } label: {
-                HStack {
-                    Image(systemName: index == player.index ? "speaker.wave.2.fill" : "music.note").frame(width: 24)
-                    trackLabel(player.tracks[index])
+        List {
+            if player.queue.isEmpty { Text("播放队列为空").foregroundStyle(.secondary) }
+            ForEach(player.queue) { entry in
+                let isCurrent = player.currentEntry?.id == entry.id
+                Button { player.selectQueueEntry(entry.id) } label: {
+                    HStack {
+                        Image(systemName: isCurrent ? "speaker.wave.2.fill" : "music.note").frame(width: 24)
+                        trackLabel(entry.track)
+                    }
+                }
+                .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                .swipeActions(allowsFullSwipe: false) {
+                    Button(role: .destructive) { player.removeFromQueue(entry.id) } label: {
+                        Label("移除", systemImage: "trash")
+                    }
                 }
             }
         }
