@@ -16,6 +16,9 @@ private final class FixtureProtocol: URLProtocol {
         case ("de1.api.radio-browser.info", "GET", "/json/stations/search"):
             fixture = (503, "application/json", Data())
         case ("de2.api.radio-browser.info", "GET", "/json/stations/search")
+            where query?.contains(.init(name: "name", value: "禁止缓存")) == true:
+            fixture = (200, "application/json", Data("[]".utf8))
+        case ("de2.api.radio-browser.info", "GET", "/json/stations/search")
             where query?.contains(.init(name: "limit", value: "80")) == true
                 && query?.contains(.init(name: "hidebroken", value: "true")) == true
                 && query?.contains(.init(name: "name", value: "A+B 中文")) == true
@@ -155,7 +158,11 @@ private final class FixtureProtocol: URLProtocol {
         default:
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
         }
-        let response = HTTPURLResponse(url: url, statusCode: fixture.status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": fixture.mime])!
+        var headers = ["Content-Type": fixture.mime]
+        if url.host == "de2.api.radio-browser.info", query?.contains(.init(name: "name", value: "禁止缓存")) == true {
+            headers["Cache-Control"] = "public, No-StOrE"
+        }
+        let response = HTTPURLResponse(url: url, statusCode: fixture.status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: fixture.body)
         client?.urlProtocolDidFinishLoading(self)
@@ -743,6 +750,42 @@ enum ProtocolSmoke {
         let fm = FileManager.default
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: temp) }
+        let cacheURL = temp.appendingPathComponent("radio-directory.json")
+        let cache = RadioDirectoryCache(storageURL: cacheURL, capacity: 2)
+        let now = Date(timeIntervalSinceReferenceDate: 50_000)
+        let missing = await cache.snapshot(for: filter, offset: 0, at: now)
+        precondition(missing == nil && first.canCache && last.canCache)
+        await cache.store(first, for: filter, offset: 0, at: now)
+        await cache.store(last, for: filter, offset: 80, at: now.addingTimeInterval(1))
+        let reopened = RadioDirectoryCache(storageURL: cacheURL, capacity: 2)
+        let normalized = RadioCatalog.Filter(country: "CN", language: "chinese", bitrate: .max, name: "A+B 中文")
+        var other = normalized; other.bitrate = .high
+        let warm = await reopened.snapshot(for: normalized, offset: 0, at: now.addingTimeInterval(10))
+        let warmNext = await reopened.snapshot(for: normalized, offset: 80, at: now.addingTimeInterval(10))
+        let separate = await reopened.snapshot(for: other, offset: 0, at: now.addingTimeInterval(10))
+        precondition(warm?.stations == first.stations && warm?.nextOffset == 80 && warm?.isFresh(at: now.addingTimeInterval(10)) == true)
+        precondition(warmNext?.stations == last.stations && warmNext?.nextOffset == nil && separate == nil)
+        let staleDate = now.addingTimeInterval(RadioDirectoryCache.freshness + 1)
+        let stale = await reopened.snapshot(for: filter, offset: 0, at: staleDate)
+        let expired = await reopened.snapshot(for: filter, offset: 0, at: now.addingTimeInterval(RadioDirectoryCache.retention + 1))
+        precondition(stale?.stations == first.stations && stale?.isFresh(at: staleDate) == false && expired == nil)
+        let cacheJSON = try String(contentsOf: cacheURL, encoding: .utf8)
+        precondition(!cacheJSON.contains("https:") && !cacheJSON.contains("never-save") && !cacheJSON.contains("A+B 中文"))
+
+        let restrictedFilter = RadioCatalog.Filter(name: "禁止缓存")
+        let restricted = try await RadioCatalog.search(restrictedFilter, using: session)
+        precondition(!restricted.canCache)
+        await reopened.store(first, for: restrictedFilter, offset: 0, at: now.addingTimeInterval(2))
+        let evicted = await reopened.snapshot(for: filter, offset: 0, at: now.addingTimeInterval(3))
+        precondition(evicted == nil)
+        await reopened.store(restricted, for: restrictedFilter, offset: 0, at: now.addingTimeInterval(3))
+        let finalCache = RadioDirectoryCache(storageURL: cacheURL)
+        let rejected = await finalCache.snapshot(for: restrictedFilter, offset: 0, at: now.addingTimeInterval(4))
+        precondition(rejected == nil)
+        try Data("broken cache".utf8).write(to: cacheURL)
+        let broken = await RadioDirectoryCache(storageURL: cacheURL).snapshot(for: filter, offset: 80, at: now.addingTimeInterval(4))
+        precondition(broken == nil)
+
         let file = temp.appendingPathComponent("电台.json")
         let favorites = RadioFavorites(storageURL: file)
         favorites.toggle(station); favorites.toggle(last.stations[0])
@@ -765,7 +808,7 @@ enum ProtocolSmoke {
         precondition(!library.storeQueue(.init(tracks: [station.track], index: 0, seconds: 0)))
         library.toggleFavorite(station.track); library.recordPlayback(station.track)
         precondition(library.queue == music && library.favorites.isEmpty && library.recent.isEmpty)
-        print("在线电台：镜像回退、目录分页、UUID 取流、HTTPS 边界与收藏隔离通过")
+        print("在线电台：镜像回退、目录分页、缓存重启与过期、禁止缓存响应、UUID 取流、HTTPS 边界与收藏隔离通过")
     }
 
     private static func checkPopularPlaylists() async throws {

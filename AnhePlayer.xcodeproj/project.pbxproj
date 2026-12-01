@@ -79,6 +79,10 @@
 			isa = PBXBuildFile;
 			fileRef = E3F849A243604330A21C0B86 /* RadioCatalog.swift */;
 		};
+		D61BAF2AD2184D6AB42CD525 /* RadioDirectoryCache.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 2BFA14C055CE432B9941C67D /* RadioDirectoryCache.swift */;
+		};
 		5D9E11CFCEAA4E5DB298DB43 /* RadioFavorites.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 8AD428FECC5A49C8807A7134 /* RadioFavorites.swift */;
@@ -130,6 +134,10 @@
 		52DC23916D05F03528DBC13F /* LibraryView.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 03BB7E95D8125CE8A359BAEC /* LibraryView.swift */;
+		};
+		2638B85655C9498AB25B7B82 /* MusicSearchView.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 24D6352926BF452783F7152B /* MusicSearchView.swift */;
 		};
 		0A7E57BD53C147278842F192 /* NowPlayingView.swift */ = {
 			isa = PBXBuildFile;
@@ -263,6 +271,12 @@
 			path = "RadioCatalog.swift";
 			sourceTree = "<group>";
 		};
+		2BFA14C055CE432B9941C67D /* RadioDirectoryCache.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "RadioDirectoryCache.swift";
+			sourceTree = "<group>";
+		};
 		8AD428FECC5A49C8807A7134 /* RadioFavorites.swift */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -347,6 +361,12 @@
 			path = "LibraryView.swift";
 			sourceTree = "<group>";
 		};
+		24D6352926BF452783F7152B /* MusicSearchView.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "MusicSearchView.swift";
+			sourceTree = "<group>";
+		};
 		BDC93CD7179C8E94A97A183B /* Assets.xcassets */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = folder.assetcatalog;
@@ -427,6 +447,7 @@
 				27E8D99418FB42A5B37B73C2 /* PublicCharts.swift */,
 				E772F1397BA2405EB7E2F0E9 /* PopularPlaylists.swift */,
 				E3F849A243604330A21C0B86 /* RadioCatalog.swift */,
+				2BFA14C055CE432B9941C67D /* RadioDirectoryCache.swift */,
 				8AD428FECC5A49C8807A7134 /* RadioFavorites.swift */,
 				27BB03D2AA174282A72E173C /* LocalMusic.swift */,
 				CFA377EC6407453D88F8FCBA /* OfflineDownloads.swift */,
@@ -461,6 +482,7 @@
 			isa = PBXGroup;
 			children = (
 				03BB7E95D8125CE8A359BAEC /* LibraryView.swift */,
+				24D6352926BF452783F7152B /* MusicSearchView.swift */,
 				FF07E14863A449C6BD2AFE0C /* NowPlayingView.swift */,
 				7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */,
 				8DC9296AB1894F9A984F3D8E /* ChartsView.swift */,
@@ -571,6 +593,7 @@
 				2A4CD4A9B1A440F88F3E3C2A /* PublicCharts.swift */,
 				BC543CE7BC4A46FA9A205264 /* PopularPlaylists.swift */,
 				23476154040E4D0CB6388340 /* RadioCatalog.swift */,
+				D61BAF2AD2184D6AB42CD525 /* RadioDirectoryCache.swift */,
 				5D9E11CFCEAA4E5DB298DB43 /* RadioFavorites.swift */,
 				5E2A1F6032434869B03FCEDA /* LocalMusic.swift */,
 				BA312F7ADCFA48298B22B732 /* OfflineDownloads.swift */,
@@ -580,6 +603,7 @@
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,
 				CDBDA5A2F73D3B81A388DF42 /* Player.swift */,
 				52DC23916D05F03528DBC13F /* LibraryView.swift */,
+				2638B85655C9498AB25B7B82 /* MusicSearchView.swift */,
 				0A7E57BD53C147278842F192 /* NowPlayingView.swift */,
 				5B97D02E47064B288D402E0A /* PlaylistsView.swift */,
 				19AEC1B92FA5440CA2ED5FD4 /* ChartsView.swift */,

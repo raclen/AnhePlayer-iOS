@@ -10,7 +10,9 @@ struct RadioView: View {
     @State private var submitted = ""
     @State private var offset = 0
     @State private var revision = 0
-    @State private var stations: [RadioStation] = []
+    @State private var bypassCache = false
+    @State private var pages: [Int: [RadioStation]] = [:]
+    @State private var cachedDates: [Int: Date] = [:]
     @State private var nextOffset: Int?
     @State private var completed: Request?
     @State private var problem: String?
@@ -20,10 +22,17 @@ struct RadioView: View {
     private struct Request: Equatable {
         let filter: RadioCatalog.Filter
         let offset, revision: Int
+        let bypassCache: Bool
     }
 
     private var request: Request {
-        .init(filter: .init(country: country, language: language, bitrate: bitrate, name: submitted), offset: offset, revision: revision)
+        .init(filter: .init(country: country, language: language, bitrate: bitrate, name: submitted), offset: offset, revision: revision,
+              bypassCache: bypassCache)
+    }
+
+    private var stations: [RadioStation] {
+        var seen = Set<UUID>()
+        return pages.keys.sorted().flatMap { pages[$0] ?? [] }.filter { seen.insert($0.id).inserted }
     }
 
     private static let countries = ["", "CN", "HK", "TW", "JP", "KR", "US", "GB", "DE", "FR", "CA", "AU", "RU", "SG", "MY", "TH"]
@@ -33,6 +42,7 @@ struct RadioView: View {
 
     var body: some View {
         let current = request
+        let stations = self.stations
         List {
             Section {
                 HStack {
@@ -58,6 +68,12 @@ struct RadioView: View {
 
             if let issue = favorites.problem { Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.secondary) }
             Section("电台目录") {
+                if let oldest = cachedDates.values.min() {
+                    Label {
+                        Text("含缓存频道 · \(oldest, format: .dateTime.month().day().hour().minute())")
+                    } icon: { Image(systemName: "clock") }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
                 ForEach(stations) { station in
                     RadioStationRow(station: station) {
                         editing = false
@@ -65,14 +81,17 @@ struct RadioView: View {
                     }
                 }
                 if completed != current {
-                    ProgressView(stations.isEmpty ? "正在读取电台…" : "正在加载更多电台…")
-                } else if let problem {
-                    Text(problem).foregroundStyle(.secondary)
-                    Button("重试") { revision &+= 1 }
+                    ProgressView(current.offset == 0 ? (pages.isEmpty ? "正在读取电台…" : "正在更新电台目录…") : "正在加载更多电台…")
                 } else {
-                    if stations.isEmpty { Text("当前条件下没有可收听的电台。").foregroundStyle(.secondary) }
-                    if let nextOffset {
-                        Button { offset = nextOffset } label: { Label("加载更多电台", systemImage: "arrow.down.circle") }
+                    if let problem {
+                        Text(problem).foregroundStyle(.secondary)
+                        if !pages.isEmpty { Text("已保留当前目录，直播仍需要网络。").font(.caption).foregroundStyle(.secondary) }
+                        Button("重试") { loadPage(current.offset, bypassCache: true) }
+                    } else if stations.isEmpty {
+                        Text("当前条件下没有可收听的电台。").foregroundStyle(.secondary)
+                    }
+                    if let nextOffset, problem == nil || (pages[current.offset] != nil && nextOffset > current.offset) {
+                        Button { loadPage(nextOffset) } label: { Label("加载更多电台", systemImage: "arrow.down.circle") }
                     }
                 }
             }
@@ -82,7 +101,7 @@ struct RadioView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { showFavorites = true } label: { Label("电台收藏", systemImage: "star") }
-                Button(action: reset) { Label("刷新电台", systemImage: "arrow.clockwise") }
+                Button { loadPage(0, bypassCache: true) } label: { Label("刷新电台", systemImage: "arrow.clockwise") }
                     .disabled(completed != current)
             }
         }
@@ -92,27 +111,47 @@ struct RadioView: View {
 
     private func search() {
         editing = false
-        submitted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        reset()
+        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if submitted == value, !pages.isEmpty { loadPage(0, bypassCache: true) }
+        else { submitted = value; reset() }
     }
 
     private func reset() {
-        offset = 0; revision &+= 1; stations = []; nextOffset = nil; problem = nil
+        pages = [:]; cachedDates = [:]; nextOffset = nil
+        loadPage(0)
+    }
+
+    private func loadPage(_ offset: Int, bypassCache: Bool = false) {
+        self.offset = offset; self.bypassCache = bypassCache; revision &+= 1; problem = nil
+    }
+
+    private func apply(_ stations: [RadioStation], next: Int?, at offset: Int, cachedAt: Date? = nil) {
+        pages[offset] = stations
+        cachedDates[offset] = cachedAt
+        nextOffset = next
     }
 
     @MainActor private func load(_ current: Request) async {
         guard completed != current else { return }
+        let cache = RadioDirectoryCache.shared
+        let cached = await cache.snapshot(for: current.filter, offset: current.offset)
+        guard !Task.isCancelled, current == request else { return }
+        if let cached, pages[current.offset] == nil {
+            apply(cached.stations, next: cached.nextOffset, at: current.offset, cachedAt: cached.savedAt)
+        }
+        if !current.bypassCache, cached?.isFresh() == true { completed = current; return }
         do {
             let page = try await RadioCatalog.search(current.filter, offset: current.offset)
             guard !Task.isCancelled, current == request else { return }
-            var seen = Set(stations.map(\.id))
-            stations.append(contentsOf: page.stations.filter { seen.insert($0.id).inserted })
-            nextOffset = page.nextOffset; problem = nil
+            if current.offset == 0 { pages = [:]; cachedDates = [:] }
+            apply(page.stations, next: page.nextOffset, at: current.offset)
+            problem = nil; completed = current
+            await cache.store(page, for: current.filter, offset: current.offset)
         } catch {
             guard !Task.isCancelled, current == request else { return }
             problem = (error as? PlayerIssue)?.message ?? "无法读取电台，请检查网络后重试。"
+            completed = current
         }
-        completed = current
     }
 }
 

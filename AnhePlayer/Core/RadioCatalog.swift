@@ -1,6 +1,6 @@
 import Foundation
 
-struct RadioStation: Codable, Identifiable, Equatable {
+struct RadioStation: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let name, country, language, codec: String
     let bitrate: Int
@@ -16,7 +16,7 @@ struct RadioStation: Codable, Identifiable, Equatable {
 }
 
 enum RadioCatalog {
-    enum Bitrate: Int, CaseIterable {
+    enum Bitrate: Int, CaseIterable, Sendable {
         case all = 0, standard = 128, high = 192, max = 320
 
         var title: String {
@@ -28,16 +28,17 @@ enum RadioCatalog {
         }
     }
 
-    struct Filter: Equatable {
+    struct Filter: Equatable, Sendable {
         var country = "CN"
         var language = "chinese"
         var bitrate: Bitrate = .all
         var name = ""
     }
 
-    struct Page {
+    struct Page: Sendable {
         let stations: [RadioStation]
         let nextOffset: Int?
+        let canCache: Bool
     }
 
     static let pageSize = 80
@@ -49,20 +50,27 @@ enum RadioCatalog {
 
     static func search(_ filter: Filter, offset: Int = 0, using session: URLSession = transport) async throws -> Page {
         let query = try searchQuery(filter, offset: offset)
-        return try await read("/json/stations/search", query: query, using: session) { data in
+        return try await read("/json/stations/search", query: query, using: session) { data, response in
             let rows = try decode(data)
             var seen = Set<UUID>()
             let stations = rows.prefix(pageSize).compactMap { ($0 as? Object).flatMap { record($0)?.station } }
                 .filter { seen.insert($0.id).inserted }
             // 无效、重复或没有 HTTPS 的电台不占展示位，但仍要计入服务端偏移量。
             let next = offset + min(rows.count, pageSize)
-            return Page(stations: stations, nextOffset: rows.count >= pageSize && next <= maxOffset ? next : nil)
+            let directives = (response.value(forHTTPHeaderField: "Cache-Control") ?? "").lowercased().split(separator: ",")
+            let restricted = directives.contains { directive in
+                let name = directive.split(separator: "=").first?.trimmingCharacters(in: .whitespaces)
+                return name == "no-store" || name == "no-cache" || name == "must-revalidate"
+            }
+            let pragma = response.value(forHTTPHeaderField: "Pragma")?.lowercased() ?? ""
+            return Page(stations: stations, nextOffset: rows.count >= pageSize && next <= maxOffset ? next : nil,
+                        canCache: !restricted && !pragma.contains("no-cache"))
         }
     }
 
     static func resolve(_ track: Track, using session: URLSession = transport) async throws -> PlaybackAddress {
         guard track.isRadio, let id = UUID(uuidString: track.sourceId) else { throw PlayerIssue("无法识别电台编号。") }
-        let candidates: [URL] = try await read("/json/stations/byuuid/\(id.uuidString.lowercased())", using: session) { data in
+        let candidates: [URL] = try await read("/json/stations/byuuid/\(id.uuidString.lowercased())", using: session) { data, _ in
             try decode(data).compactMap { value in
                 guard let row = value as? Object, Self.id(in: row) == id,
                       let entry = record(row) else { return nil }
@@ -73,7 +81,7 @@ enum RadioCatalog {
         return PlaybackAddress(url: url, upgradedToHTTPS: false)
     }
 
-    private static func searchQuery(_ filter: Filter, offset: Int) throws -> [String: String] {
+    static func searchQuery(_ filter: Filter, offset: Int) throws -> [String: String] {
         guard (0...maxOffset).contains(offset) else { throw PlayerIssue("电台页码超出范围。") }
         var query = ["hidebroken": "true", "limit": String(pageSize), "offset": String(offset), "order": "clickcount", "reverse": "true"]
         let country = filter.country.uppercased()
@@ -88,7 +96,7 @@ enum RadioCatalog {
     }
 
     private static func read<T>(_ path: String, query: [String: String] = [:], using session: URLSession,
-                                parse: (Data) throws -> T) async throws -> T {
+                                parse: (Data, HTTPURLResponse) throws -> T) async throws -> T {
         for host in mirrors {
             try Task.checkCancellation()
             var parts = URLComponents()
@@ -102,11 +110,11 @@ enum RadioCatalog {
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue("AnhePlayer-iOS", forHTTPHeaderField: "User-Agent")
             do {
-                let (data, _) = try await Web.read(request, using: session) { response in
+                let (data, response) = try await Web.read(request, using: session) { response in
                     guard (200..<300).contains(response.statusCode) else { throw invalidDirectory }
                 }
                 try Task.checkCancellation()
-                return try parse(data)
+                return try parse(data, response)
             } catch is CancellationError { throw CancellationError() }
             catch { try Task.checkCancellation() }
         }

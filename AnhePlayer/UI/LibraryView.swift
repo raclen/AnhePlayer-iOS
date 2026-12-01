@@ -10,27 +10,12 @@ private enum ListeningCollection: Hashable {
 }
 
 struct LibraryView: View {
-    private enum Destination: Hashable { case sources, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID) }
-    private enum SearchKind: String, CaseIterable, Identifiable {
-        case songs = "歌曲", playlists = "歌单"
-        var id: Self { self }
-    }
+    private enum Destination: Hashable { case search, sources, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID) }
 
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var sources: SourceLibrary
     @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("search-platform") private var platform: MusicPlatform = .netease
-    @State private var searchKind: SearchKind = .songs
-    @State private var query = ""
-    @State private var rows: [Track] = []
-    @State private var playlistRows: [PlaylistSearch.Item] = []
-    @State private var selectedPlaylist: PlaylistSearch.Item?
-    @State private var message: String?
-    @State private var searching = false
-    @State private var nextOffset: Int?
-    @State private var failedOffset: Int?
-    @State private var request: Task<Void, Never>?
     @State private var path: [Destination] = []
     @State private var incomingSource: URL?
     @State private var showNowPlaying = false
@@ -38,43 +23,19 @@ struct LibraryView: View {
     @State private var playlistName = ""
     @State private var newPlaylistTrack: Track?
     @Namespace private var playerTransition
-    @FocusState private var editing: Bool
-    private var searchingPlaylists: Bool { searchKind == .playlists && PlaylistSearch.supports(platform) }
-    private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
                 Section {
-                    Picker("在线平台", selection: $platform) {
-                        ForEach(MusicPlatform.allCases, id: \.self) { platform in
-                            Text(platform.title).tag(platform)
-                        }
+                    NavigationLink(value: Destination.search) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("搜索音乐")
+                                Text("歌曲、歌手、专辑或歌单").font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: { Image(systemName: "magnifyingglass") }
                     }
-                    .pickerStyle(.menu)
-                    if PlaylistSearch.supports(platform) {
-                        Picker("搜索内容", selection: $searchKind) {
-                            ForEach(SearchKind.allCases) { kind in Text(kind.rawValue).tag(kind) }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                    HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField(searchingPlaylists ? "歌单关键词" : "歌名、歌手或专辑", text: $query)
-                            .focused($editing).submitLabel(.search).onSubmit(search)
-                        Button("搜索", action: search).buttonStyle(.borderless)
-                            .disabled(searchText.isEmpty || searching)
-                    }
-                } header: {
-                    Text("搜索")
-                } footer: {
-                    if !searchingPlaylists { Text("输入时查找本地歌曲，点「搜索」查询所选在线平台。") }
-                }
-                if !searchText.isEmpty {
-                    if !searchingPlaylists {
-                        LocalSongSearchResults(query: searchText, play: playSearchResults, createPlaylist: { createPlaylist($0) })
-                    }
-                    onlineResults
                 }
                 Section("在线发现") {
                     NavigationLink(value: Destination.charts) { Label("排行榜", systemImage: "chart.bar") }
@@ -105,7 +66,7 @@ struct LibraryView: View {
                     }
                 }
                 Section {
-                    Button { editing = false; player.play(Track.samples, from: 0) } label: {
+                    Button { player.play(Track.samples, from: 0) } label: {
                         Label("连播《晨光》和《暮色》", systemImage: "headphones")
                     }
                 } header: { Text("离线试听") } footer: { Text("两段各 12 秒，无需网络或音源。开始播放后即可锁屏试听切歌。") }
@@ -113,6 +74,9 @@ struct LibraryView: View {
             .navigationTitle("AnhePlayer")
             .navigationDestination(for: Destination.self) { destination in
                 switch destination {
+                case .search:
+                    MusicSearchView(createPlaylist: { createPlaylist($0) }, openPlaylist: { path.append(.playlist($0)) })
+                        .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .sources: SourcesView(incomingSource: $incomingSource)
                 case .charts: ChartsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .popularPlaylists: PopularPlaylistsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
@@ -132,9 +96,6 @@ struct LibraryView: View {
                         .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 }
             }
-            .onChange(of: query) { _ in resetSearch() }
-            .onChange(of: platform) { _ in search() }
-            .onChange(of: searchKind) { _ in search() }
             .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
         }
         .sheet(isPresented: $showNowPlaying) {
@@ -142,7 +103,6 @@ struct LibraryView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(item: $selectedPlaylist) { item in PlaylistImportView(onlineItem: item) }
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
             Button("创建") { playlists.create(playlistName, with: newPlaylistTrack); newPlaylistTrack = nil }
@@ -152,7 +112,6 @@ struct LibraryView: View {
         }
         .onOpenURL { url in
             guard url.isFileURL else { return }
-            editing = false
             showNowPlaying = false
             if SourceScript.accepts(url) {
                 incomingSource = url
@@ -164,39 +123,8 @@ struct LibraryView: View {
         }
     }
 
-    @ViewBuilder private var onlineResults: some View {
-        if searching || !rows.isEmpty || !playlistRows.isEmpty || message != nil || nextOffset != nil {
-            Section(searchingPlaylists ? "在线歌单" : "在线歌曲") {
-                if searchingPlaylists {
-                    ForEach(playlistRows) { item in
-                        Button { editing = false; selectedPlaylist = item } label: { OnlinePlaylistRow(item: item) }
-                    }
-                } else if !rows.isEmpty {
-                    Button { playSearchResults(rows, from: 0) } label: { Label("播放这 \(rows.count) 首在线歌曲", systemImage: "play.fill") }
-                    ForEach(rows) { track in
-                        Button { if let i = rows.firstIndex(of: track) { playSearchResults(rows, from: i) } } label: { trackLabel(track) }
-                            .contextMenu { TrackActions(track: track, createPlaylist: { createPlaylist($0) }) }
-                    }
-                }
-                if searching { ProgressView(rows.isEmpty && playlistRows.isEmpty ? "正在搜索线上目录…" : "正在加载更多…") }
-                if let message { Text(message).foregroundStyle(.secondary) }
-                if let failedOffset {
-                    Button { loadPage(at: failedOffset) } label: { Label("重试在线搜索", systemImage: "arrow.clockwise") }
-                } else if let nextOffset {
-                    Button { loadPage(at: nextOffset) } label: { Label(searchingPlaylists ? "加载更多歌单" : "加载更多歌曲", systemImage: "arrow.down.circle") }
-                        .disabled(searching)
-                }
-            }
-        }
-    }
-
-    private func playSearchResults(_ tracks: [Track], from index: Int) {
-        editing = false
-        player.play(tracks, from: index)
-    }
-
     private func createPlaylist(_ track: Track?) {
-        editing = false; playlistName = ""; newPlaylistTrack = track; showCreatePlaylist = true
+        playlistName = ""; newPlaylistTrack = track; showCreatePlaylist = true
     }
 
     @ViewBuilder private var playerInset: some View {
@@ -204,7 +132,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private func miniPlayer(_ track: Track) -> some View {
-        let bar = PlayerBar(track: track) { editing = false; showNowPlaying = true }
+        let bar = PlayerBar(track: track) { showNowPlaying = true }
         if #available(iOS 18.0, *), !reduceMotion {
             bar.matchedTransitionSource(id: "mini-player", in: playerTransition)
         } else {
@@ -220,81 +148,6 @@ struct LibraryView: View {
         }
     }
 
-    private func search() {
-        editing = false
-        resetSearch()
-        loadPage(at: 0)
-    }
-
-    private func resetSearch() {
-        request?.cancel(); request = nil; rows = []; playlistRows = []; searching = false
-        message = nil; nextOffset = nil; failedOffset = nil
-    }
-
-    private func loadPage(at offset: Int) {
-        let text = searchText
-        guard !text.isEmpty, !searching else { return }
-        let selectedPlatform = platform, playlistsOnly = searchingPlaylists
-        let isCurrent: () -> Bool = {
-            !Task.isCancelled && selectedPlatform == platform && playlistsOnly == searchingPlaylists &&
-            text == searchText
-        }
-        editing = false; searching = true; message = nil; failedOffset = nil
-        request = Task { @MainActor in
-            do {
-                if playlistsOnly {
-                    let result = try await PlaylistSearch.search(text, platform: selectedPlatform, offset: offset)
-                    guard isCurrent() else { return }
-                    var seen = Set(playlistRows.map(\.id))
-                    playlistRows.append(contentsOf: result.items.filter { seen.insert($0.id).inserted })
-                    nextOffset = result.nextOffset
-                    if playlistRows.isEmpty && nextOffset == nil { message = "没有找到匹配的歌单。" }
-                } else {
-                    let result = try await selectedPlatform.search(text, offset: offset)
-                    guard isCurrent() else { return }
-                    var seen = Set(rows.map(\.id))
-                    rows.append(contentsOf: result.tracks.filter { seen.insert($0.id).inserted })
-                    nextOffset = result.nextOffset
-                    if rows.isEmpty && nextOffset == nil { message = "没有找到匹配的歌曲。" }
-                }
-            } catch {
-                guard isCurrent() else { return }
-                message = (error as? PlayerIssue)?.message ?? "网络请求失败，请检查连接后重试。"
-                failedOffset = offset
-            }
-            searching = false; request = nil
-        }
-    }
-
-}
-
-private struct LocalSongSearchResults: View {
-    @EnvironmentObject private var library: LocalMusic
-    let query: String
-    let play: ([Track], Int) -> Void
-    let createPlaylist: (Track) -> Void
-
-    var body: some View {
-        let songs = LocalSong.matching(query, in: library.songs)
-        Section("本地歌曲（\(songs.count) 首）") {
-            if !songs.isEmpty {
-                Button { play(songs.map(\.track), 0) } label: { Label("播放这 \(songs.count) 首本地歌曲", systemImage: "play.fill") }
-                ForEach(songs) { song in
-                    Button {
-                        if let index = songs.firstIndex(where: { $0.id == song.id }) { play(songs.map(\.track), index) }
-                    } label: { localSongLabel(song) }
-                    .contextMenu { TrackActions(track: song.track, createPlaylist: createPlaylist) }
-                }
-            } else if library.loaded {
-                Text("没有匹配的本地歌曲。").foregroundStyle(.secondary)
-            } else if let problem = library.problem, !library.busy {
-                Text(problem).foregroundStyle(.secondary)
-                Button { Task { await library.reload() } } label: { Label("重试读取曲库", systemImage: "arrow.clockwise") }
-            } else {
-                ProgressView("正在读取本地曲库…")
-            }
-        }
-    }
 }
 
 struct OnlinePlaylistRow: View {
