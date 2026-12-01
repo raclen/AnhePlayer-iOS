@@ -10,6 +10,11 @@ final class Player: ObservableObject {
         let track: Track
     }
 
+    enum SleepTimer: Equatable {
+        case countdown(Date)
+        case endOfTrack(UUID)
+    }
+
     @Published private(set) var queue: [QueueEntry] = []
     @Published private(set) var index = 0
     @Published private(set) var wantsPlay = false
@@ -19,6 +24,7 @@ final class Player: ObservableObject {
     @Published private(set) var elapsed: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var canSeek = false
+    @Published private(set) var sleepTimer: SleepTimer?
     @Published private var order = PlaybackOrder()
     var mode: PlaybackMode { order.mode }
     var currentEntry: QueueEntry? { queue.indices.contains(index) ? queue[index] : nil }
@@ -59,6 +65,9 @@ final class Player: ObservableObject {
     private weak var recordedItem: AVPlayerItem?
     private var lastSavedQueue: ListeningLibrary.QueueSnapshot?
     private var resumePoint: (entry: UUID, seconds: Double, inFlight: Bool)?
+    private var sleepTask: Task<Void, Never>?
+
+    var canSleepAfterTrack: Bool { currentEntry != nil && !finished && problem == nil }
 
     init(sources: SourceLibrary, listening: ListeningLibrary) {
         self.sources = sources
@@ -120,6 +129,9 @@ final class Player: ObservableObject {
     }
 
     private func loadQueue(_ entries: [QueueEntry], at position: Int, autoplay: Bool, resumeAt seconds: Double = 0) {
+        if case .endOfTrack(let expected)? = sleepTimer, !entries.indices.contains(position) || entries[position].id != expected {
+            cancelSleepTimer()
+        }
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
         audio.pause(); audio.removeAllItems(); queue = entries; index = position; nextToLoad = currentEntry?.id
         pendingSeek = nil; elapsed = seconds; finished = false; problem = nil; deferredError = nil; resumeAfterInterruption = false
@@ -234,6 +246,7 @@ final class Player: ObservableObject {
 
     private func jump(to id: UUID) {
         guard let target = position(of: id) else { return }
+        if case .endOfTrack? = sleepTimer { cancelSleepTimer() }
         let items = audio.items()
         if items.count >= 2, resolved[ObjectIdentifier(items[1])]?.entryID == id {
             // 锁屏或耳机切歌直接消费已排好的条目，不重新联网解析同一首。
@@ -244,6 +257,35 @@ final class Player: ObservableObject {
     }
     func toggle() { wantsPlay ? pause() : resume() }
     func pause() { resumeAfterInterruption = false; wantsPlay = false; audio.pause(); updateStatus(); savePlaybackPosition() }
+
+    func sleep(afterMinutes minutes: Int) {
+        guard (1...120).contains(minutes) else { return }
+        cancelSleepTimer()
+        sleepTimer = .countdown(Date().addingTimeInterval(Double(minutes * 60)))
+        sleepTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(minutes) * 60_000_000_000) }
+            catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.cancelSleepTimer()
+            self.pause()
+        }
+    }
+
+    func sleepAfterCurrentTrack() {
+        syncCurrentIndex()
+        guard canSleepAfterTrack, let currentEntry else { return }
+        cancelSleepTimer()
+        sleepTimer = .endOfTrack(currentEntry.id)
+        // 先让原生播放器在曲终停下，避免锁屏时回调尚未处理就已经播出下一首。
+        audio.actionAtItemEnd = .pause
+    }
+
+    func cancelSleepTimer() {
+        sleepTask?.cancel(); sleepTask = nil
+        sleepTimer = nil
+        audio.actionAtItemEnd = .advance
+    }
+
     func resume() {
         guard let currentEntry else { return }
         if finished || problem != nil {
@@ -386,6 +428,15 @@ final class Player: ObservableObject {
               let position = position(of: entry.entryID) else { return }
         if failed { index = position; stopWithError(entry.failureMessage("播放中断，请检查网络或切换音源后重试。")); return }
         let successor = order.next(after: entry.entryID, in: entryIDs)
+        if case .endOfTrack(let expected)? = sleepTimer, expected == entry.entryID {
+            audio.pause(); wantsPlay = false; resumeAfterInterruption = false
+            cancelSleepTimer()
+            if let successor, let next = self.position(of: successor) {
+                loadQueue(queue, at: next, autoplay: false)
+                return
+            }
+            audio.removeAllItems()
+        }
         let advanced = audio.currentItem.map { $0 !== item && resolved[ObjectIdentifier($0)] != nil } ?? false
         if successor == nil && !advanced {
             index = position

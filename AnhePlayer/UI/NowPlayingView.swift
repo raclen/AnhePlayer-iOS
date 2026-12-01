@@ -78,6 +78,7 @@ struct NowPlayingView: View {
                                 }
                             }
                             .buttonStyle(.bordered)
+                            SleepTimerMenu().buttonStyle(.bordered)
                             if let error = player.problem {
                                 Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red)
                             }
@@ -161,6 +162,37 @@ struct PlaybackModeMenu: View {
         }
         .accessibilityLabel("播放模式")
         .accessibilityValue(player.mode.title)
+    }
+}
+
+private struct SleepTimerMenu: View {
+    @EnvironmentObject private var player: Player
+    private let minutes = [1, 10, 15, 30, 45, 60, 90]
+
+    var body: some View {
+        Menu {
+            Button { player.sleepAfterCurrentTrack() } label: { Label("播完当前歌曲", systemImage: "music.note") }
+                .disabled(!player.canSleepAfterTrack)
+            ForEach(minutes, id: \.self) { value in
+                Button("\(value) 分钟后暂停") { player.sleep(afterMinutes: value) }
+            }
+            if player.sleepTimer != nil {
+                Divider()
+                Button("取消定时", role: .destructive, action: player.cancelSleepTimer)
+            }
+        } label: {
+            switch player.sleepTimer {
+            case .countdown(let deadline):
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Label("定时 · \(clockText(max(0, deadline.timeIntervalSince(context.date))))", systemImage: "moon.fill")
+                        .monospacedDigit()
+                }
+            case .endOfTrack:
+                Label("播完本曲暂停", systemImage: "moon.fill")
+            case nil:
+                Label("睡眠定时", systemImage: "moon.zzz")
+            }
+        }
     }
 }
 
