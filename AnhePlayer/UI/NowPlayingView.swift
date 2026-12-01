@@ -23,7 +23,7 @@ struct PlayerBar: View {
                 }
                 .accessibilityHint("展开正在播放页面")
                 PlayerControl(symbol: player.wantsPlay ? "pause.fill" : "play.fill", label: player.wantsPlay ? "暂停" : "播放或重试", action: player.toggle)
-                PlayerControl(symbol: "forward.end.fill", label: "下一首") { player.skip(1) }
+                PlayerControl(symbol: "forward.end.fill", label: track.isRadio ? "下一个电台" : "下一首") { player.skip(1) }
                     .disabled(!player.canGoForward)
             }
             .buttonStyle(.plain)
@@ -37,7 +37,8 @@ struct PlayerBar: View {
     }
 
     private func playbackSubtitle(_ track: Track) -> String {
-        if player.loading { return "正在准备播放…" }
+        if player.loading { return track.isRadio ? "正在连接电台…" : "正在准备播放…" }
+        if track.isRadio { return "直播 · \(track.artist)" }
         if player.finished { return "队列已播完" }
         return track.artist.isEmpty ? "未知歌手" : track.artist
     }
@@ -46,6 +47,7 @@ struct PlayerBar: View {
 struct NowPlayingView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var listening: ListeningLibrary
+    @EnvironmentObject private var favorites: RadioFavorites
     @Environment(\.dismiss) private var dismiss
     @State private var showLyrics = false
 
@@ -68,10 +70,14 @@ struct NowPlayingView: View {
                                     .shadow(color: .black.opacity(0.17), radius: 18, y: 8)
                             }
                             trackDetails(track)
-                            PlaybackTimeline(entryID: entry.id).id(entry.id)
+                            if track.isRadio {
+                                Label("电台直播", systemImage: "dot.radiowaves.left.and.right").foregroundStyle(.secondary)
+                            } else {
+                                PlaybackTimeline(entryID: entry.id).id(entry.id)
+                            }
                             transport
                             HStack {
-                                PlaybackModeMenu()
+                                if !track.isRadio { PlaybackModeMenu() }
                                 if supportsLyrics {
                                     Button { showLyrics.toggle() } label: {
                                         Label(showLyrics ? "显示封面" : "显示歌词", systemImage: showLyrics ? "photo" : "quote.bubble")
@@ -80,10 +86,18 @@ struct NowPlayingView: View {
                             }
                             .buttonStyle(.bordered)
                             SleepTimerMenu().buttonStyle(.bordered)
+                            if track.isRadio {
+                                Button {
+                                    player.leaveRadio()
+                                    if player.current == nil { dismiss() }
+                                } label: {
+                                    Label(player.hasMusicToRestore ? "返回音乐队列" : "退出电台", systemImage: "arrow.uturn.backward")
+                                }.buttonStyle(.bordered)
+                            }
                             if let error = player.problem {
                                 Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red)
                             }
-                            if let error = listening.problem {
+                            if let error = track.isRadio ? favorites.problem : listening.problem {
                                 Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary)
                             }
                         }
@@ -106,7 +120,14 @@ struct NowPlayingView: View {
                     Button { dismiss() } label: { Label("收起播放器", systemImage: "chevron.down") }
                 }
                 ToolbarItem(placement: .automatic) {
-                    if let track = player.current, track.source != "demo" {
+                    if let track = player.current, track.isRadio, let id = UUID(uuidString: track.sourceId) {
+                        let favorite = favorites.contains(id)
+                        Button {
+                            if let station = player.currentRadioStation { favorites.toggle(station) }
+                        } label: {
+                            Label(favorite ? "取消收藏电台" : "收藏电台", systemImage: favorite ? "star.fill" : "star")
+                        }.disabled(player.currentRadioStation == nil)
+                    } else if let track = player.current, track.source != "demo" {
                         let favorite = listening.isFavorite(track)
                         Button { listening.toggleFavorite(track) } label: {
                             Label(favorite ? "取消收藏" : "收藏歌曲", systemImage: favorite ? "heart.fill" : "heart")
@@ -114,7 +135,7 @@ struct NowPlayingView: View {
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    NavigationLink { QueueView() } label: { Label("播放队列", systemImage: "list.bullet") }
+                    NavigationLink { QueueView() } label: { Label(player.isRadio ? "电台队列" : "播放队列", systemImage: "list.bullet") }
                 }
             }
         }
@@ -125,7 +146,7 @@ struct NowPlayingView: View {
             Text(track.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Text(track.artist.isEmpty ? "未知歌手" : track.artist).foregroundStyle(.secondary)
             if player.loading {
-                ProgressView("正在准备播放…").font(.caption)
+                ProgressView(track.isRadio ? "正在连接电台…" : "正在准备播放…").font(.caption)
             } else if player.finished {
                 Text("队列已播完").font(.caption).foregroundStyle(.secondary)
             }
@@ -135,10 +156,10 @@ struct NowPlayingView: View {
 
     private var transport: some View {
         HStack(spacing: 20) {
-            PlayerControl(symbol: "backward.end.fill", label: "上一首") { player.skip(-1) }
+            PlayerControl(symbol: "backward.end.fill", label: player.isRadio ? "上一个电台" : "上一首") { player.skip(-1) }
                 .disabled(!player.canGoBack)
             PlayerControl(symbol: player.wantsPlay ? "pause.fill" : "play.fill", label: player.wantsPlay ? "暂停" : "播放或重试", prominent: true, action: player.toggle)
-            PlayerControl(symbol: "forward.end.fill", label: "下一首") { player.skip(1) }
+            PlayerControl(symbol: "forward.end.fill", label: player.isRadio ? "下一个电台" : "下一首") { player.skip(1) }
                 .disabled(!player.canGoForward)
         }
         .buttonStyle(.plain)
@@ -172,8 +193,10 @@ private struct SleepTimerMenu: View {
 
     var body: some View {
         Menu {
-            Button { player.sleepAfterCurrentTrack() } label: { Label("播完当前歌曲", systemImage: "music.note") }
-                .disabled(!player.canSleepAfterTrack)
+            if !player.isRadio {
+                Button { player.sleepAfterCurrentTrack() } label: { Label("播完当前歌曲", systemImage: "music.note") }
+                    .disabled(!player.canSleepAfterTrack)
+            }
             ForEach(minutes, id: \.self) { value in
                 Button("\(value) 分钟后暂停") { player.sleep(afterMinutes: value) }
             }
@@ -265,7 +288,7 @@ private struct PlaybackArtwork: View {
         let dawn = track.source == "demo" && track.sourceId == "dawn"
         let dusk = track.source == "demo" && track.sourceId == "dusk"
         let colors: [Color] = dawn ? [.orange, .pink] : (dusk ? [.indigo, .purple] : [.blue, .indigo])
-        let symbol = dawn ? "sun.horizon.fill" : (dusk ? "moon.stars.fill" : "music.note")
+        let symbol = track.isRadio ? "radio" : (dawn ? "sun.horizon.fill" : (dusk ? "moon.stars.fill" : "music.note"))
         RoundedRectangle(cornerRadius: cornerRadius)
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {

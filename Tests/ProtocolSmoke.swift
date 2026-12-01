@@ -12,6 +12,31 @@ private final class FixtureProtocol: URLProtocol {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let query = components?.queryItems
         switch (url.host ?? "", request.httpMethod ?? "", components?.path ?? "") {
+        case ("de1.api.radio-browser.info", "GET", "/json/stations/search"):
+            fixture = (503, "application/json", Data())
+        case ("de2.api.radio-browser.info", "GET", "/json/stations/search")
+            where query?.contains(.init(name: "limit", value: "80")) == true
+                && query?.contains(.init(name: "hidebroken", value: "true")) == true
+                && query?.contains(.init(name: "name", value: "A+B 中文")) == true
+                && query?.contains(.init(name: "countrycode", value: "CN")) == true
+                && query?.contains(.init(name: "language", value: "chinese")) == true
+                && query?.contains(.init(name: "bitrateMin", value: "320")) == true
+                && query?.contains(.init(name: "bitrateMax", value: "320")) == true
+                && url.absoluteString.contains("A%2BB") && request.value(forHTTPHeaderField: "Cookie") == nil:
+            if query?.contains(.init(name: "offset", value: "0")) == true {
+                let healthy = #"{"stationuuid":"11111111-0000-4000-8000-111111111111","name":"<em>测试电台</em>","country":"中国","language":"中文","codec":"mp3","bitrate":320,"lastcheckok":1,"url_resolved":"http://stream.radiobrowser.info/old","url":"https://stream.radiobrowser.info/live.m3u8?signed=never-save"}"#
+                let plain = #"{"stationuuid":"22222222-0000-4000-8000-222222222222","name":"仅明文","lastcheckok":1,"url":"http://some-station.radio-browser.info/stream"}"#
+                let local = #"{"stationuuid":"33333333-0000-4000-8000-333333333333","name":"本地地址","lastcheckok":1,"url":"https://192.168.1.20/stream"}"#
+                let broken = #"{"stationuuid":"44444444-0000-4000-8000-444444444444","name":"离线","lastcheckok":0,"url":"https://stream.radiobrowser.info/offline"}"#
+                let rows = ([healthy, healthy, plain, local, broken] + Array(repeating: "null", count: 75)).joined(separator: ",")
+                fixture = (200, "application/json", Data("[\(rows)]".utf8))
+            } else if query?.contains(.init(name: "offset", value: "80")) == true {
+                fixture = (200, "application/json", Data(#"[{"stationuuid":"55555555-0000-4000-8000-555555555555","name":"末页","lastcheckok":1,"url_resolved":"https://stream.radiobrowser.info/second"}]"#.utf8))
+            } else { client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return }
+        case ("de1.api.radio-browser.info", "GET", "/json/stations/byuuid/11111111-0000-4000-8000-111111111111") where query == nil:
+            fixture = (200, "application/json", Data(#"[{"stationuuid":"22222222-0000-4000-8000-222222222222","lastcheckok":1,"url":"https://stream.radiobrowser.info/wrong"},{"stationuuid":"11111111-0000-4000-8000-111111111111","lastcheckok":1,"url_resolved":"https://stream.radiobrowser.info/live%2F1.m3u8?signed=a%2Bb"}]"#.utf8))
+        case ("de1.api.radio-browser.info", "GET", "/json/stations/byuuid/55555555-0000-4000-8000-555555555555"):
+            fixture = (200, "application/json", Data(#"[{"stationuuid":"55555555-0000-4000-8000-555555555555","lastcheckok":1,"url_resolved":"https://user@stream.radiobrowser.info/live","url":"https://music.local/live"}]"#.utf8))
         case ("www.kuwo.cn", "GET", "/newh5/singles/songinfoandlrc") where query?.contains(URLQueryItem(name: "musicId", value: "007")) == true:
             fixture = (200, "application/json", Data(#"{"status":200,"data":{"lrclist":[{"lineLyric":"第二行","time":"8"},{"lineLyric":"第一 &amp; 行","time":"1.5"},{"lineLyric":"无效","time":"-1"},{"lineLyric":"无效","time":"NaN"}]}}"#.utf8))
         case ("lyrics.kugou.com", "GET", "/search") where query?.contains(URLQueryItem(name: "hash", value: "0123456789abcdef0123456789abcdef")) == true:
@@ -236,8 +261,59 @@ enum ProtocolSmoke {
         try await checkPlaylistSearch()
         try await checkPublicCharts(bridge: bridgeURL)
         try await checkPopularPlaylists()
+        try await checkRadioCatalog(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    @MainActor private static func checkRadioCatalog(temp: URL) async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        let filter = RadioCatalog.Filter(country: "cn", language: "Chinese", bitrate: .max, name: " A+B 中文 ")
+        let first = try await RadioCatalog.search(filter, using: session)
+        precondition(first.nextOffset == 80 && first.stations.count == 1)
+        let station = first.stations[0]
+        precondition(station.name == "测试电台" && station.subtitle == "中国 · 中文 · MP3 · 320 kbps")
+        precondition(station.track.isRadio && station.track.sourceData == nil && station.track.seconds == 0)
+        let last = try await RadioCatalog.search(filter, offset: 80, using: session)
+        precondition(last.nextOffset == nil && last.stations.count == 1)
+        let address = try await RadioCatalog.resolve(station.track, using: session)
+        precondition(address.url.absoluteString == "https://stream.radiobrowser.info/live%2F1.m3u8?signed=a%2Bb" && !address.upgradedToHTTPS)
+        do {
+            _ = try await RadioCatalog.resolve(last.stations[0].track, using: session)
+            preconditionFailure("带用户信息和本地后缀的直播地址不应被接收")
+        } catch let issue as PlayerIssue { precondition(issue.message.contains("暂无可用")) }
+        do {
+            _ = try await RadioCatalog.search(.init(), using: session)
+            preconditionFailure("目录连接失败不能当作正常空结果")
+        } catch is PlayerIssue { }
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let file = temp.appendingPathComponent("电台.json")
+        let favorites = RadioFavorites(storageURL: file)
+        favorites.toggle(station); favorites.toggle(last.stations[0])
+        let restarted = RadioFavorites(storageURL: file)
+        precondition(restarted.stations == [station, last.stations[0]])
+        restarted.toggle(station)
+        let persisted = try String(contentsOf: file, encoding: .utf8)
+        precondition(!persisted.contains("https:") && !persisted.contains("signed"))
+        precondition(RadioFavorites(storageURL: file).stations == last.stations)
+        let corrupt = Data("corrupt".utf8)
+        try corrupt.write(to: file)
+        let damaged = RadioFavorites(storageURL: file)
+        damaged.toggle(station)
+        let afterFailure = try Data(contentsOf: file)
+        precondition(damaged.problem != nil && afterFailure == corrupt)
+
+        let library = ListeningLibrary(storageURL: temp.appendingPathComponent("音乐.json"))
+        let music = ListeningLibrary.QueueSnapshot(tracks: Track.samples, index: 1, seconds: 3.5)
+        precondition(library.storeQueue(music))
+        precondition(!library.storeQueue(.init(tracks: [station.track], index: 0, seconds: 0)))
+        library.toggleFavorite(station.track); library.recordPlayback(station.track)
+        precondition(library.queue == music && library.favorites.isEmpty && library.recent.isEmpty)
+        print("在线电台：镜像回退、目录分页、UUID 取流、HTTPS 边界与收藏隔离通过")
     }
 
     private static func checkPopularPlaylists() async throws {

@@ -10,7 +10,7 @@ private enum ListeningCollection: Hashable {
 }
 
 struct LibraryView: View {
-    private enum Destination: Hashable { case sources, charts, popularPlaylists, collection(ListeningCollection), playlists, playlist(UUID) }
+    private enum Destination: Hashable { case sources, charts, popularPlaylists, radio, collection(ListeningCollection), playlists, playlist(UUID) }
     private enum SearchKind: String, CaseIterable, Identifiable {
         case songs = "歌曲", playlists = "歌单"
         var id: Self { self }
@@ -87,6 +87,7 @@ struct LibraryView: View {
                 Section("在线发现") {
                     NavigationLink(value: Destination.charts) { Label("排行榜", systemImage: "chart.bar") }
                     NavigationLink(value: Destination.popularPlaylists) { Label("热门歌单", systemImage: "music.note.list") }
+                    NavigationLink(value: Destination.radio) { Label("在线电台", systemImage: "radio") }
                 }
                 Section("我的音乐") {
                     NavigationLink(value: Destination.collection(.favorites)) {
@@ -121,6 +122,7 @@ struct LibraryView: View {
                 case .sources: SourcesView(incomingSource: $incomingSource)
                 case .charts: ChartsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .popularPlaylists: PopularPlaylistsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
+                case .radio: RadioView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .collection(let collection):
                     ListeningCollectionView(collection: collection, createPlaylist: { createPlaylist($0) })
                         .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
@@ -260,7 +262,7 @@ func trackLabel(_ track: Track) -> some View {
             Text(track.title).foregroundStyle(.primary).lineLimit(2)
             Text(track.artist.isEmpty ? "未知歌手" : track.artist).font(.caption).foregroundStyle(.secondary)
         }
-        Spacer(); Text(clockText(Double(track.seconds))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        Spacer(); Text(track.isRadio ? "直播" : clockText(Double(track.seconds))).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
     }.contentShape(Rectangle())
 }
 
@@ -273,7 +275,9 @@ struct TrackActions: View {
 
     var body: some View {
         Button { player.enqueue(track, next: true) } label: { Label("接下来播放", systemImage: "text.insert") }
+            .disabled(player.isRadio)
         Button { player.enqueue(track, next: false) } label: { Label("加入播放队列", systemImage: "text.badge.plus") }
+            .disabled(player.isRadio)
         if track.source != "demo" {
             let favorite = listening.isFavorite(track)
             Button { listening.toggleFavorite(track) } label: {
@@ -367,8 +371,10 @@ struct QueueView: View {
                 }
                 .accessibilityAddTraits(isCurrent ? .isSelected : [])
                 .swipeActions(allowsFullSwipe: false) {
-                    Button(role: .destructive) { player.removeFromQueue(entry.id) } label: {
-                        Label("移除", systemImage: "trash")
+                    if !player.isRadio {
+                        Button(role: .destructive) { player.removeFromQueue(entry.id) } label: {
+                            Label("移除", systemImage: "trash")
+                        }
                     }
                 }
             }
@@ -378,11 +384,13 @@ struct QueueView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .navigationTitle("播放队列").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(player.isRadio ? "电台队列" : "播放队列").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                PlaybackModeMenu()
-                if player.queue.count > 1 { EditButton() }
+                if !player.isRadio {
+                    PlaybackModeMenu()
+                    if player.queue.count > 1 { EditButton() }
+                }
             }
         }
     }

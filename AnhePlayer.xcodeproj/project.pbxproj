@@ -71,6 +71,18 @@
 			isa = PBXBuildFile;
 			fileRef = 4609224831DD447BAE51EBCC /* PopularPlaylistsView.swift */;
 		};
+		23476154040E4D0CB6388340 /* RadioCatalog.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = E3F849A243604330A21C0B86 /* RadioCatalog.swift */;
+		};
+		5D9E11CFCEAA4E5DB298DB43 /* RadioFavorites.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 8AD428FECC5A49C8807A7134 /* RadioFavorites.swift */;
+		};
+		70376EFB715748EDB1B745D4 /* RadioView.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = C9A73C9223DA48D288F40591 /* RadioView.swift */;
+		};
 		5B97D02E47064B288D402E0A /* PlaylistsView.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */;
@@ -215,6 +227,24 @@
 			path = "PopularPlaylistsView.swift";
 			sourceTree = "<group>";
 		};
+		E3F849A243604330A21C0B86 /* RadioCatalog.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "RadioCatalog.swift";
+			sourceTree = "<group>";
+		};
+		8AD428FECC5A49C8807A7134 /* RadioFavorites.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "RadioFavorites.swift";
+			sourceTree = "<group>";
+		};
+		C9A73C9223DA48D288F40591 /* RadioView.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "RadioView.swift";
+			sourceTree = "<group>";
+		};
 		7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -335,6 +365,8 @@
 				AF82E8FF6E324D6E817C8961 /* PlaylistSearch.swift */,
 				27E8D99418FB42A5B37B73C2 /* PublicCharts.swift */,
 				E772F1397BA2405EB7E2F0E9 /* PopularPlaylists.swift */,
+				E3F849A243604330A21C0B86 /* RadioCatalog.swift */,
+				8AD428FECC5A49C8807A7134 /* RadioFavorites.swift */,
 				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
 				1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */,
 				D551694B358909EC3499639B /* Web.swift */,
@@ -369,6 +401,7 @@
 				7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */,
 				8DC9296AB1894F9A984F3D8E /* ChartsView.swift */,
 				4609224831DD447BAE51EBCC /* PopularPlaylistsView.swift */,
+				C9A73C9223DA48D288F40591 /* RadioView.swift */,
 			);
 			path = "UI";
 			sourceTree = "<group>";
@@ -470,6 +503,8 @@
 				BAB6B803EEA247AB8F5B30AB /* PlaylistSearch.swift */,
 				2A4CD4A9B1A440F88F3E3C2A /* PublicCharts.swift */,
 				BC543CE7BC4A46FA9A205264 /* PopularPlaylists.swift */,
+				23476154040E4D0CB6388340 /* RadioCatalog.swift */,
+				5D9E11CFCEAA4E5DB298DB43 /* RadioFavorites.swift */,
 				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
 				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,
@@ -479,6 +514,7 @@
 				5B97D02E47064B288D402E0A /* PlaylistsView.swift */,
 				19AEC1B92FA5440CA2ED5FD4 /* ChartsView.swift */,
 				68ABCAD43F794547BF12E487 /* PopularPlaylistsView.swift */,
+				70376EFB715748EDB1B745D4 /* RadioView.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

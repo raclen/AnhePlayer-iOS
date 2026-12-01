@@ -46,6 +46,7 @@ struct Track: Identifiable, Codable, Equatable {
     let seconds: Int
     let sourceData: MusicInfo?
     var id: String { "\(source)_\(sourceId)" }
+    var isRadio: Bool { source == "radio" }
 
     static let samples = [
         Track(source: "demo", sourceId: "dawn", title: "晨光", artist: "AnhePlayer · 离线试听 01", seconds: 12, sourceData: nil),

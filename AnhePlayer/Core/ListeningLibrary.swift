@@ -19,6 +19,7 @@ final class ListeningLibrary: ObservableObject {
         var isValid: Bool {
             seconds.isFinite && seconds >= 0 && seconds <= Double(Int32.max)
                 && (tracks.isEmpty ? index == 0 && seconds == 0 : tracks.indices.contains(index))
+                && !tracks.contains(where: \.isRadio)
         }
     }
 
@@ -74,7 +75,7 @@ final class ListeningLibrary: ObservableObject {
     func isFavorite(_ track: Track) -> Bool { favorites.contains { $0.id == track.id } }
 
     func toggleFavorite(_ track: Track) {
-        guard track.source != "demo" else { return }
+        guard track.source != "demo", !track.isRadio else { return }
         save {
             if let index = $0.favorites.firstIndex(where: { $0.id == track.id }) { $0.favorites.remove(at: index) }
             else { $0.favorites.insert(track, at: 0) }
@@ -82,7 +83,7 @@ final class ListeningLibrary: ObservableObject {
     }
 
     func recordPlayback(_ track: Track, at date: Date = Date()) {
-        guard track.source != "demo" else { return }
+        guard track.source != "demo", !track.isRadio else { return }
         save {
             $0.recent.removeAll { $0.id == track.id }
             $0.recent.insert(RecentTrack(track: track, playedAt: date), at: 0)
