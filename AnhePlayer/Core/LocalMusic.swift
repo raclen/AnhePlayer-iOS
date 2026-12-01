@@ -29,7 +29,13 @@ struct LocalMusicFiles: Sendable {
     struct ImportReport {
         var added: [LocalSong] = []
         var duplicates = 0
+        var lyricsAdded = 0
         var rejected: [Rejection] = []
+    }
+
+    private struct Input {
+        let audio: URL
+        var lyrics: URL? = nil
     }
 
     struct Scan {
@@ -39,6 +45,7 @@ struct LocalMusicFiles: Sendable {
 
     private let directory: URL?
     private static let maximumFileSize = 512 * 1024 * 1024
+    private static let maximumLyricsSize = 512 * 1024
     static let batchLimit = 100
     private static let missing = PlayerIssue("本地音频不可读或已移除。可重新导入相同文件后重试。")
 
@@ -58,22 +65,49 @@ struct LocalMusicFiles: Sendable {
     }
 
     func importFiles(_ urls: [URL]) async throws -> ImportReport {
-        guard urls.count <= Self.batchLimit else { throw PlayerIssue("单次最多导入 \(Self.batchLimit) 个文件，请分批选择。") }
+        try await importInputs(urls.map { Input(audio: $0) })
+    }
+
+    func importFolder(_ url: URL) async throws -> ImportReport {
+        guard url.isFileURL else { throw PlayerIssue("请选择本地文件夹。") }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let (root, inputs) = try coordinated(url, read: discoverFolder)
+        guard !inputs.isEmpty else { throw PlayerIssue("文件夹内没有 MP3、M4A 或 FLAC 音频。") }
+        return try await importInputs(inputs, within: root)
+    }
+
+    private func importInputs(_ inputs: [Input], within folder: URL? = nil) async throws -> ImportReport {
+        guard inputs.count <= Self.batchLimit else { throw PlayerIssue("单次最多导入 \(Self.batchLimit) 首，请分批选择。") }
         let root = try musicDirectory()
         var report = ImportReport()
-        for url in urls {
+        for input in inputs {
             try Task.checkCancellation()
+            let song: LocalSong
             do {
-                if let song = try await importFile(url, to: root) { report.added.append(song) }
+                let result = try await importFile(input.audio, to: root, within: folder)
+                song = result.song
+                if result.added { report.added.append(song) }
                 else { report.duplicates += 1 }
             } catch is CancellationError { throw CancellationError() }
             catch {
-                let name = Self.clean(url.lastPathComponent)
-                report.rejected.append(.init(name: name.isEmpty ? "未命名文件" : name,
-                                             reason: (error as? PlayerIssue)?.message ?? "无法读取或保存文件，请检查本机容量和文件访问权限。"))
+                report.rejected.append(rejection(input.audio, error))
+                continue
+            }
+            if let lyrics = input.lyrics {
+                do {
+                    if try attachLyrics(lyrics, to: song, within: folder) { report.lyricsAdded += 1 }
+                } catch is CancellationError { throw CancellationError() }
+                catch { report.rejected.append(rejection(lyrics, error)) }
             }
         }
         return report
+    }
+
+    private func rejection(_ url: URL, _ error: Error) -> Rejection {
+        let name = Self.clean(url.lastPathComponent)
+        return .init(name: name.isEmpty ? "未命名文件" : name,
+                     reason: (error as? PlayerIssue)?.message ?? "无法读取或保存文件，请检查本机容量和文件访问权限。")
     }
 
     func playbackAddress(for track: Track) throws -> PlaybackAddress {
@@ -98,6 +132,86 @@ struct LocalMusicFiles: Sendable {
         return nil
     }
 
+    func lyrics(for track: Track) throws -> SongLyrics? {
+        let audio = try playbackAddress(for: track).url
+        let file = audio.deletingLastPathComponent().appendingPathComponent("lyrics.lrc", isDirectory: false)
+        do { return try readLyrics(file).lyrics }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
+    }
+
+    private func attachLyrics(_ source: URL, to song: LocalSong, within folder: URL?) throws -> Bool {
+        let audio = try playbackAddress(for: song.track).url
+        let file = audio.deletingLastPathComponent().appendingPathComponent("lyrics.lrc", isDirectory: false)
+        // 已有歌词保留不覆盖；重复导入可为没有歌词的曲目补上歌词。
+        if FileManager.default.fileExists(atPath: file.path) { return false }
+        let text = try coordinated(source) { url in try readLyrics(url, within: folder).text }
+        try Task.checkCancellation()
+        try Data(text.utf8).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return true
+    }
+
+    private func readLyrics(_ url: URL, within folder: URL? = nil) throws -> (text: String, lyrics: SongLyrics) {
+        try Self.checkContained(url, within: folder)
+        // 保留明确的文件不存在错误，便于区分没有歌词与读取出错。
+        let info = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard info[.type] as? FileAttributeType == .typeRegular else { throw PlayerIssue("歌词必须是普通 LRC 文件。") }
+        let invalid = PlayerIssue("LRC 为空、格式无效或超过 512 KiB。请使用 UTF-8 或带 BOM 的 UTF-16 文件。")
+        if let size = info[.size] as? NSNumber, size.int64Value > Int64(Self.maximumLyricsSize) { throw invalid }
+        let reader = try FileHandle(forReadingFrom: url)
+        defer { try? reader.close() }
+        guard let data = try reader.read(upToCount: Self.maximumLyricsSize + 1), data.count <= Self.maximumLyricsSize else { throw invalid }
+        let isUTF16 = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff])
+        guard let text = String(data: data, encoding: isUTF16 ? .utf16 : .utf8), !text.contains("\0"),
+              text.utf8.count <= Self.maximumLyricsSize, let lyrics = SongLyrics.parse(text) else { throw invalid }
+        return (text, lyrics)
+    }
+
+    private func discoverFolder(_ folder: URL) throws -> (URL, [Input]) {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let rootInfo = try folder.resourceValues(forKeys: keys)
+        guard rootInfo.isDirectory == true, rootInfo.isSymbolicLink != true else { throw PlayerIssue("请选择文件夹，不支持链接。") }
+        let root = folder.resolvingSymlinksInPath().standardizedFileURL
+        var enumerationError: Error?
+        guard let iterator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+                                                            options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, error in
+            enumerationError = error; return false
+        }) else { throw PlayerIssue("无法读取所选文件夹。") }
+        func matchingKey(_ url: URL) -> String {
+            let stem = url.deletingPathExtension().lastPathComponent
+                .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+            return url.deletingLastPathComponent().path + "/" + stem
+        }
+        var audio: [URL] = [], lyrics: [String: URL] = [:]
+        var visited = 0
+        for case let url as URL in iterator {
+            try Task.checkCancellation()
+            visited += 1
+            guard visited <= 10_000 else { throw PlayerIssue("文件夹项目过多，请分批选择更小的文件夹。") }
+            let info = try url.resourceValues(forKeys: keys)
+            if info.isSymbolicLink == true { iterator.skipDescendants(); continue }
+            guard info.isRegularFile == true else { continue }
+            try Self.checkContained(url, within: root)
+            let ext = url.pathExtension.lowercased()
+            if LocalSong.Format(rawValue: ext) != nil {
+                audio.append(url)
+                guard audio.count <= Self.batchLimit else { throw PlayerIssue("文件夹超过 \(Self.batchLimit) 首，请分批导入。") }
+            } else if ext == "lrc" {
+                let key = matchingKey(url)
+                if lyrics[key].map({ url.path < $0.path }) ?? true { lyrics[key] = url }
+            }
+        }
+        if enumerationError != nil { throw PlayerIssue("无法完整读取所选文件夹，请确认文件已下载到本机。") }
+        return (root, audio.sorted { $0.path < $1.path }.map { Input(audio: $0, lyrics: lyrics[matchingKey($0)]) })
+    }
+
+    private static func checkContained(_ file: URL, within folder: URL?) throws {
+        guard let folder else { return }
+        let root = folder.path.hasSuffix("/") ? folder.path : folder.path + "/"
+        guard file.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root) else {
+            throw PlayerIssue("已跳过所选文件夹外的文件。")
+        }
+    }
+
     func remove(_ song: LocalSong) throws {
         guard Self.isID(song.id) else { throw Self.missing }
         let entry = try musicDirectory().appendingPathComponent(song.id, isDirectory: true)
@@ -112,7 +226,7 @@ struct LocalMusicFiles: Sendable {
             .appendingPathComponent("LocalMusic", isDirectory: true)
     }
 
-    private func importFile(_ url: URL, to root: URL) async throws -> LocalSong? {
+    private func importFile(_ url: URL, to root: URL, within folder: URL?) async throws -> (song: LocalSong, added: Bool) {
         guard url.isFileURL, let format = LocalSong.Format(rawValue: url.pathExtension.lowercased()) else {
             throw PlayerIssue("暂只支持 MP3、M4A 和 FLAC 文件。")
         }
@@ -122,10 +236,13 @@ struct LocalMusicFiles: Sendable {
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: stage) }
         let media = mediaURL(in: stage, format: format)
-        let id = try coordinateCopy(from: url, to: media)
+        let id = try coordinated(url) { readableURL in
+            try Self.checkContained(readableURL, within: folder)
+            return try copyAndHash(readableURL, to: media)
+        }
         let entry = root.appendingPathComponent(id, isDirectory: true)
         if fm.fileExists(atPath: entry.path) {
-            if (try? storedSong(at: entry, id: id)) != nil { return nil }
+            if let stored = try? storedSong(at: entry, id: id) { return (stored, false) }
             let blocked = PlayerIssue("曲库已有一份不可读的同内容副本，未覆盖原数据。")
             guard let indexed = try? songRecord(at: entry, id: id) else { throw blocked }
             let destination = mediaURL(in: entry, format: indexed.format)
@@ -134,7 +251,7 @@ struct LocalMusicFiles: Sendable {
                 // 索引仍有效而音频缺失时，用完全相同内容补回副本，既有引用无需改写。
                 try Task.checkCancellation()
                 try fm.moveItem(at: media, to: destination)
-                return indexed
+                return (indexed, true)
             }
         }
         let song = try await inspect(media, id: id, format: format, nameHint: url.deletingPathExtension().lastPathComponent)
@@ -143,15 +260,15 @@ struct LocalMusicFiles: Sendable {
         try data.write(to: stage.appendingPathComponent("song.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         // 同一个目录内原子移入；曲库不会看到只完成一半的音频或元数据。
         try fm.moveItem(at: stage, to: entry)
-        return song
+        return (song, true)
     }
 
-    private func coordinateCopy(from url: URL, to media: URL) throws -> String {
+    private func coordinated<T>(_ url: URL, read: (URL) throws -> T) throws -> T {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        var coordinationError: NSError?, result: Result<String, Error>?
+        var coordinationError: NSError?, result: Result<T, Error>?
         NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readableURL in
-            result = Result { try copyAndHash(readableURL, to: media) }
+            result = Result { try read(readableURL) }
         }
         if let coordinationError { throw coordinationError }
         guard let result else { throw CocoaError(.fileReadUnknown) }
@@ -270,13 +387,16 @@ final class LocalMusic: ObservableObject {
         await refresh()
     }
 
-    func importFiles(_ urls: [URL]) async {
+    func importFiles(_ urls: [URL], folder: Bool = false) async {
         guard !busy, !urls.isEmpty else { return }
         busy = true; defer { busy = false }
         problem = nil; report = nil
         let files = files
         do {
-            report = try await Task.detached(priority: .userInitiated) { try await files.importFiles(urls) }.value
+            report = try await Task.detached(priority: .userInitiated) {
+                if folder { return try await files.importFolder(urls[0]) }
+                return try await files.importFiles(urls)
+            }.value
             await refresh()
         } catch { problem = (error as? PlayerIssue)?.message ?? "无法导入音频，已有曲目未更改。" }
     }

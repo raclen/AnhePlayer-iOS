@@ -57,7 +57,7 @@ struct NowPlayingView: View {
                 ScrollView {
                     if let entry = player.currentEntry {
                         let track = entry.track
-                        let supportsLyrics = SongLyrics.isAvailable(for: track)
+                        let supportsLyrics = track.isLocal || SongLyrics.isAvailable(for: track)
                         VStack(spacing: 24) {
                             if showLyrics, supportsLyrics {
                                 PlaybackLyrics(track: track, entryID: entry.id).id(track.id)
@@ -317,6 +317,7 @@ private struct PlaybackArtwork: View {
 
 private struct PlaybackLyrics: View {
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var localMusic: LocalMusic
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let track: Track
     let entryID: UUID
@@ -347,7 +348,9 @@ private struct PlaybackLyrics: View {
         .modifier(PlayerGlass(cornerRadius: 24))
         .task(id: retry) {
             do {
-                let result = try await SongLyrics.load(for: track)
+                let result: SongLyrics?
+                if track.isLocal { result = try localMusic.files.lyrics(for: track) }
+                else { result = try await SongLyrics.load(for: track) }
                 guard !Task.isCancelled else { return }
                 lyrics = result; failed = false; loading = false
             } catch {

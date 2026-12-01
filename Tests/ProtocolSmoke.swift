@@ -325,10 +325,42 @@ enum ProtocolSmoke {
         precondition(fm.fileExists(atPath: renamed.path))
         let addedAgain = try await restarted.importFiles([renamed])
         precondition(addedAgain.added.first?.track == tagged.track)
+        let withoutLyrics = try restarted.lyrics(for: tagged.track)
+        precondition(withoutLyrics == nil)
+
+        let folder = temp.appendingPathComponent("选中的文件夹", isDirectory: true)
+        let subfolder = folder.appendingPathComponent("子目录", isDirectory: true)
+        try fm.createDirectory(at: subfolder, withIntermediateDirectories: true)
+        try fm.copyItem(at: mp3, to: subfolder.appendingPathComponent("Song.MP3"))
+        try fm.copyItem(at: flac, to: folder.appendingPathComponent("Twilight.flac"))
+        try fm.copyItem(at: m4a, to: subfolder.appendingPathComponent("Morning.m4a"))
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("out.mp3"), withDestinationURL: mp3)
+        let lyricsURL = subfolder.appendingPathComponent("song.LRC")
+        let lyric = "[00:00.10]第一行\n[00:00.50]第二行"
+        try lyric.data(using: .utf16)!.write(to: lyricsURL)
+        try Data("[00:00.20]错误目录".utf8).write(to: folder.appendingPathComponent("Song.lrc"))
+        try Data([0xff, 0x00, 0xfe]).write(to: folder.appendingPathComponent("Twilight.lrc"))
+        try fm.createSymbolicLink(at: subfolder.appendingPathComponent("Morning.lrc"), withDestinationURL: lyricsURL)
+        let folderLibrary = LocalMusicFiles(directory: temp.appendingPathComponent("文件夹曲库", isDirectory: true))
+        let folderReport = try await folderLibrary.importFolder(folder)
+        precondition(folderReport.added.count == 3 && folderReport.duplicates == 0 && folderReport.lyricsAdded == 1)
+        precondition(folderReport.rejected.map(\.name) == ["Twilight.lrc"])
+        let copiedLyrics = try folderLibrary.lyrics(for: tagged.track)
+        guard case .timed(let lines)? = copiedLyrics else { preconditionFailure("应从同目录的 UTF-16 LRC 得到时间轴") }
+        precondition(lines.map(\.text) == ["第一行", "第二行"] && copiedLyrics?.activeIndex(at: 0.5) == 1)
+        let noLinkedLyrics = try folderLibrary.lyrics(for: report.added[2].track)
+        precondition(noLinkedLyrics == nil)
+        try Data("[00:00.20]不覆盖已导入的歌词".utf8).write(to: lyricsURL)
+        let repeatedFolder = try await folderLibrary.importFolder(folder)
+        let afterRepeat = try folderLibrary.lyrics(for: tagged.track)
+        precondition(repeatedFolder.duplicates == 3 && repeatedFolder.lyricsAdded == 0 && afterRepeat == copiedLyrics)
+        let supplemented = try await restarted.importFolder(folder)
+        let supplementedLyrics = try restarted.lyrics(for: tagged.track)
+        precondition(supplemented.duplicates == 3 && supplemented.lyricsAdded == 1 && supplementedLyrics != nil)
         let forged = Track(source: "local", sourceId: "../另一个文件名.MP3", title: "非法路径", artist: "", seconds: 1, sourceData: nil)
         do { _ = try restarted.playbackAddress(for: forged); preconditionFailure("不应按队列中的任意路径访问文件") }
         catch is PlayerIssue { }
-        print("本地音乐：MP3/M4A/FLAC 导入、标签、重复去重和离线队列引用通过")
+        print("本地音乐：MP3/M4A/FLAC、离线队列、文件夹和 LRC 关联验证通过")
     }
 
     @MainActor private static func checkRadioCatalog(temp: URL) async throws {

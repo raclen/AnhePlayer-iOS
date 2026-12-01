@@ -6,6 +6,7 @@ struct LocalMusicView: View {
     @EnvironmentObject private var player: Player
     @State private var query = ""
     @State private var showImporter = false
+    @State private var choosingFolder = false
     @State private var pickerProblem: String?
     @State private var confirmRemove: LocalSong?
     let createPlaylist: (Track) -> Void
@@ -15,7 +16,9 @@ struct LocalMusicView: View {
         let tracks = songs.map(\.track)
         List {
             Section {
-                Button { showImporter = true } label: { Label("从「文件」导入音频", systemImage: "folder.badge.plus") }
+                Button { choosingFolder = false; showImporter = true } label: { Label("从「文件」导入音频", systemImage: "waveform") }
+                    .disabled(library.busy)
+                Button { choosingFolder = true; showImporter = true } label: { Label("导入文件夹", systemImage: "folder.badge.plus") }
                     .disabled(library.busy)
                 if library.busy { ProgressView("正在处理本地曲库…") }
                 if let problem = pickerProblem ?? library.problem {
@@ -25,11 +28,12 @@ struct LocalMusicView: View {
                     Text("有 \(library.unavailable) 份应用副本不可读，已略过；未删除原数据。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            } footer: { Text("支持 MP3、M4A、FLAC。导入的是应用内副本，原文件不变，不需要网络或洛雪音源。") }
+            } footer: { Text("支持 MP3、M4A、FLAC。导入文件夹时会同时读取子文件夹和同目录、同名的 LRC。原文件不变。") }
 
             if let report = library.report {
                 Section("导入结果") {
                     Text("导入 \(report.added.count) 首 · 跳过重复 \(report.duplicates) 首 · 失败 \(report.rejected.count) 个")
+                    if report.lyricsAdded > 0 { Text("关联歌词 \(report.lyricsAdded) 份").foregroundStyle(.secondary) }
                     ForEach(report.rejected.indices, id: \.self) { index in
                         let rejection = report.rejected[index]
                         VStack(alignment: .leading, spacing: 4) {
@@ -82,11 +86,12 @@ struct LocalMusicView: View {
             }
         }
         .task { await library.reload() }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: choosingFolder ? [.folder] : [.audio], allowsMultipleSelection: !choosingFolder) { result in
             switch result {
             case .success(let urls):
                 pickerProblem = nil
-                Task { await library.importFiles(urls) }
+                let folder = choosingFolder
+                Task { await library.importFiles(urls, folder: folder) }
             case .failure(let error):
                 if (error as? CocoaError)?.code != .userCancelled { pickerProblem = "无法打开所选文件。" }
             }
