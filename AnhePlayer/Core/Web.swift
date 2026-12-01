@@ -1,0 +1,80 @@
+import Foundation
+
+enum Web {
+    static let catalog = session()
+
+    static func secureURL(_ text: String) -> URL? {
+        guard let url = URL(string: text), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+
+    private final class RedirectPolicy: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(request.url.flatMap { Web.secureURL($0.absoluteString) } == nil ? nil : request)
+        }
+    }
+
+    static func session() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
+        config.httpShouldSetCookies = false; config.timeoutIntervalForResource = 35
+        return URLSession(configuration: config, delegate: RedirectPolicy(), delegateQueue: nil)
+    }
+
+    static func read(_ request: URLRequest, using session: URLSession) async throws -> (Data, HTTPURLResponse) {
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { bytes.task.cancel(); throw PlayerIssue("不是有效的网络响应。") }
+        let limit = 2 * 1024 * 1024
+        guard response.expectedContentLength <= Int64(limit) else { bytes.task.cancel(); throw PlayerIssue("网络响应超过 2 MB 限制。") }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { bytes.task.cancel(); throw PlayerIssue("网络响应超过 2 MB 限制。") }
+            data.append(byte)
+        }
+        return (data, http)
+    }
+
+    static func scriptRequest(url text: String, options: [String: Any]) throws -> URLRequest {
+        guard let url = secureURL(text) else { throw PlayerIssue("首版音源请求只支持 HTTPS。") }
+        let timeout = min(30, max(1, (options["timeout"] as? Double ?? 15_000) / 1000))
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        let method = (options["method"] as? String ?? "GET").uppercased()
+        guard ["GET", "POST", "HEAD", "PUT", "PATCH", "DELETE"].contains(method) else { throw PlayerIssue("音源请求方法不受支持。") }
+        guard options["binary"] as? Bool != true else { throw PlayerIssue("音源需要未支持的二进制响应。") }
+        req.httpMethod = method
+        for (name, value) in options["headers"] as? [String: String] ?? [:] {
+            guard !name.contains(":"), !name.contains(where: { $0.isNewline }), !value.contains(where: { $0.isNewline }) else { throw PlayerIssue("音源请求头无效。") }
+            req.setValue(value, forHTTPHeaderField: name)
+        }
+        guard method != "GET" && method != "HEAD" else { return req }
+        func encode(_ value: Any) throws -> String {
+            if let s = value as? String { return s }
+            let data = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+            return String(decoding: data, as: UTF8.self)
+        }
+        if let form = options["form"] as? [String: Any] {
+            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+            func escape(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+            let fields = try form.sorted(by: { $0.key < $1.key }).map { "\(escape($0.key))=\(escape(try encode($0.value)))" }
+            req.httpBody = Data(fields.joined(separator: "&").utf8)
+            req.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        } else if let form = options["formData"] as? [String: Any] {
+            let boundary = UUID().uuidString
+            var body = ""
+            for (key, value) in form {
+                guard !key.contains("\""), !key.contains(where: { $0.isNewline }) else { throw PlayerIssue("表单字段无效。") }
+                body += "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(try encode(value))\r\n"
+            }
+            req.httpBody = Data((body + "--\(boundary)--\r\n").utf8)
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        } else if let body = options["body"] ?? options["data"] {
+            req.httpBody = Data(try encode(body).utf8)
+            if req.value(forHTTPHeaderField: "Content-Type") == nil {
+                req.setValue(body is String ? "text/plain; charset=utf-8" : "application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            }
+        }
+        return req
+    }
+}

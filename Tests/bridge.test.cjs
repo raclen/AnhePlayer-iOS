@@ -1,0 +1,61 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const vm = require('node:vm')
+const fs = require('node:fs')
+const path = require('node:path')
+const read = p => fs.readFileSync(path.join(__dirname, p), 'utf8')
+const bootstrap = read('../AnhePlayer/Resources/lx-bridge.js')
+const fixture = read('fixtures/source.js')
+const info = { source: 'wy', id: 'wy_9007199254740993', songmid: '9007199254740993', musicId: '9007199254740993', meta: { songId: '9007199254740993', qualitys: [{ type: '128k' }], _qualitys: { '128k': {} } } }
+
+function runtime(extra = {}) {
+  const ctx = vm.createContext({}), finished = [], http = [], ticks = [], cancelled = []
+  const bridge = vm.runInContext(bootstrap, ctx)({
+    finish: (...args) => finished.push(args), http: (...args) => http.push(args), timer: id => ticks.push(id),
+    cancel: id => cancelled.push(id), ...extra
+  }, { name: '测试', rawScript: fixture })
+  return { bridge, ctx, finished, http, ticks, cancelled, run: code => vm.runInContext(code, ctx) }
+}
+
+test('异步初始化、网易云参数、音质交集、请求/回调以及 musicUrl 返回值', async () => {
+  const r = runtime(); r.run(fixture)
+  assert.equal(r.finished.length, 0); r.bridge.tick(r.ticks[0]); assert.deepEqual(r.finished, [['init', true, '']]); assert.equal(r.bridge.ready(), true)
+  const result = r.bridge.resolve('song-1', JSON.stringify(info))
+  const [id, url, json] = r.http[0]
+  assert.equal(url, 'https://fixture.invalid/resolve')
+  assert.deepEqual(JSON.parse(json).form, { id: '9007199254740993', type: '128k' })
+  r.bridge.reply(id, '', JSON.stringify({ statusCode: 200, body: { url: 'https://media.invalid/song' } }))
+  await result; assert.deepEqual(r.finished[1], ['song-1', true, 'https://media.invalid/song'])
+})
+
+test('错误平台或初始化失败不能成为已启用音源', () => {
+  for (const init of [{ sources: { kg: { type: 'music', actions: ['musicUrl'] } } }, { status: false, sources: { wy: { type: 'music', actions: ['musicUrl'] } } }, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } }]) {
+    const r = runtime(); r.run(`lx.send('inited', ${JSON.stringify(init)})`); assert.equal(r.finished[0][1], false); assert.equal(r.bridge.ready(), false)
+  }
+  const r = runtime(); r.run("lx.send('inited',{sources:{wy:{type:'music',actions:['musicUrl']}}})"); assert.equal(r.bridge.ready(), false)
+})
+
+test('不透传错误正文或 token，不接收明文或本地播放地址', async () => {
+  for (const payload of ['file:///private/song', 'http://unsafe.invalid/a', 'error']) {
+    const r = runtime(); r.run(fixture); r.bridge.tick(r.ticks[0]); const done = r.bridge.resolve('a', JSON.stringify(info))
+    r.bridge.reply(r.http[0][0], payload === 'error' ? 'secret-value' : '', JSON.stringify({ statusCode: 200, body: { url: payload } }))
+    await done; assert.equal(r.finished[1][1], false); assert.doesNotMatch(r.finished[1][2], /secret-value|unsafe|private/)
+  }
+})
+
+test('无共同音质时不发网络请求', async () => {
+  const r = runtime(); r.run(fixture); r.bridge.tick(r.ticks[0]); await r.bridge.resolve('q', JSON.stringify({ ...info, meta: { qualitys: [{type:'flac'}], _qualitys: {} } }))
+  assert.equal(r.http.length, 0); assert.equal(r.finished[1][1], false)
+})
+
+test('取消请求或定时器后，迟到的回调不会执行', () => {
+  const r = runtime(); r.run("lx.request('https://fixture.invalid',{},()=>{throw 'unexpected'})(); const id=setTimeout(()=>{throw 'unexpected'},10); clearTimeout(id)")
+  r.bridge.reply(r.http[0][0], 'cancel', ''); r.bridge.tick(r.ticks[0]); assert.equal(r.cancelled.length, 2)
+})
+
+test('二进制与 UTF-8 在脚本边界往返不损坏', () => {
+  const r = runtime()
+  assert.equal(r.run("lx.utils.buffer.bufToString(lx.utils.buffer.from('音乐 🎶'))"), '音乐 🎶')
+  assert.equal(r.run("lx.utils.buffer.bufToString(lx.utils.buffer.from('/wCA','base64'),'hex')"), 'ff0080')
+  assert.equal(r.run("lx.utils.buffer.bufToString(lx.utils.buffer.from('ff0080','hex'),'base64')"), '/wCA')
+})

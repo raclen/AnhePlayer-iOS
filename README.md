@@ -1,0 +1,35 @@
+# 安和音乐 · AnhePlayer iOS
+
+独立的原生 iPhone 客户端，最低 **iOS 16**。第一版 `0.1.0` 的验收标准是：用 Windows 给自己的 iPhone 安装侧载包，导入自己的洛雪音源，搜索后在锁屏状态连续播放两首歌。它不是安卓版的完整移植，也不需要 App Store、CocoaPods 或第三方 Swift 包。
+
+## 从 Windows 装到 iPhone
+
+1. 将本工程推送到自己的独立 GitHub 仓库的 `main` 分支。打开 **Actions → iPhone 构建与侧载包**，等待该次运行成功；也可在仓库默认分支用 **Run workflow** 手动触发。工作流用 macOS 的 Xcode 编译真机版本，**不使用 Apple 账号、证书或签名密钥**。
+2. 在成功运行的 **Artifacts** 下载 `AnhePlayer-iPhone-unsigned`，在 Windows 解压外层 ZIP，得到 `AnhePlayer-unsigned.ipa`。不要解压 IPA 本身，也不要把未签名 IPA 当成可以直接在 Safari 安装的包。
+3. 使用 [Sideloadly](https://sideloadly.io/) 的 Windows 版本，按其说明安装相应的 Apple 驱动，通过 USB 连接并信任 iPhone。选择设备和 IPA，在本机用自己的 Apple 账号签名安装。账号不用交给项目、GitHub 或聊天助手。
+4. iOS 提示时，在「设置 → 隐私与安全性 → 开发者模式」启用并重启；如仍提示未受信任，在「设置 → 通用 → VPN 与设备管理」信任自己的开发者身份。免费 Apple 账号的签名通常 **7 天**到期，需刷新签名，不必重新编译。也可使用已配置好的 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入同一个 IPA。
+
+有 Mac 时，直接用 Xcode 打开 `AnhePlayer.xcodeproj`，选择 `AnhePlayer` scheme，选自己的 Team 与唯一 Bundle ID 后可真机运行。仅生成未签名包时，在仓库根目录执行 `bash scripts/build-ipa.sh`，输出为 `build/AnhePlayer-unsigned.ipa`。
+
+## 第一次打开，先验两条独立路径
+
+| 路径 | 操作 | 预期结果 |
+| --- | --- | --- |
+| 离线播放 | 打开飞行模式，点「连播《晨光》和《暮色》」，第一段开始后锁屏 | 约 12 秒后听到第二段不同的旋律、锁屏曲名变成《暮色》；再过约 12 秒队列结束。这一步不依赖搜索或音源。 |
+| 在线播放 | 恢复网络，在「洛雪音源」从“文件”导入可信 `.js`，回首页搜歌，点「按顺序播放」，第一首响起后锁屏 | 能听到搜索结果对应的歌曲，播完后无需点亮屏幕进入下一首。通过控制中心或耳机暂停、恢复和切歌；回到 App 核对队列位置。 |
+
+**验收补充**：未导入音源时应仍可搜索，点在线播放应提示导入。尝试导入不支持网易云的脚本，原音源应保留。重启后应恢复最后一次成功导入的脚本；移除后重启不应重新出现。切换网络、断开耳机及来电中断后检查播放状态。队列本身仅在本次运行保留。
+
+## 首版兼容范围
+
+- 目录与取流分开：网易云免登录搜索一次最多 15 首；搜索不解析播放地址。队列条目保留 `source / sourceId / sourceData`；`wy`、`songmid`、`musicId`、`meta.songId` 等字段按 Android 端格式传给脚本，歌曲 ID 使用字符串。
+- 音源需要声明 `wy` 的 `musicUrl`、注册 `lx.on('request', …)`，并支持当前目录条目的 `128k`。支持 UTF-8 `.js`（最大 2 MB）、异步 `inited`、Promise、`setTimeout/clearTimeout`、`lx.request` 回调、JSON/文本/表单请求、buffer、MD5 和 AES-128-CBC/ECB。返回值为 **HTTPS 音频地址字符串**，不能是需另带鉴权头的对象。依赖明文 HTTP、RSA、zlib、二进制网络响应、Node 模块或浏览器 DOM 的脚本不在此版兼容范围。
+- 脚本仅保存在本机应用目录；导入成功前不替换旧脚本。网络使用隔离的临时会话，不共享系统账号或 Cookie，不向日志打印脚本内容、播放地址或请求头。**只导入自己信任的脚本**：它会在本机执行并可联网，超时提示不是对不可信代码的完整隔离。
+- 播放使用 `AVQueuePlayer`，提前解析下一首，使用系统后台音频、控制中心及耳机遥控。没有内置第三方取流服务，也不保证所有音源或音频编码都能被 iPhone 播放。歌词、用户歌单、登录、下载和本地曲库导入不在本里程碑。
+
+## 开发与验证
+
+- `AnhePlayer/Core`：目录解析、音源配置、JavaScriptCore 与 HTTPS 传输。`AnhePlayer/Playback`：系统播放会话与队列。`AnhePlayer/UI`：搜索首页、迷你播放器、队列、音源管理。
+- Windows 可用 `node --test Tests/bridge.test.cjs` 检查脚本协议；此测试使用固定响应，不声称某个外部音源可用。两段原创试听 AAC 已随包提供，不需要安装 ffmpeg；如要重新生成，可运行 `python scripts/make-samples.py`。
+- macOS 工作流额外运行 `Tests/ProtocolSmoke.swift`，以原生 JavaScriptCore 和模拟 HTTPS 传输检查「目录 → 脚本 → 播放地址」，再进行 Release 真机构建，检查 arm64、后台音频声明、必需资源和 IPA 归档结构。**工程语法检查、CI 编译、真机出声是三个不同的验证步骤**。
+- 图标取自 [AnhePlayer-Mobile](https://github.com/raclen/AnhePlayer-Mobile) 的 `app_logo.png`，适配为不透明 iOS 图标；协议映射参考同一项目。许可证见 `LICENSE`。

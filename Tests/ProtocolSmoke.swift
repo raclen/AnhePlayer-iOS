@@ -1,0 +1,42 @@
+import Foundation
+
+// 替代远程目录/音源服务，不替换 Swift 网络适配器、JavaScriptCore 或异步回调。
+private final class FixtureProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.absoluteString == "https://fixture.invalid/resolve", request.httpMethod == "POST",
+              request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-www-form-urlencoded") == true else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"url":"https://media.invalid/fixture.m4a"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@main
+enum ProtocolSmoke {
+    static func main() async throws {
+        func file(_ name: String) -> URL { URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(name) }
+        let rows = try NeteaseCatalog.parse(Data(contentsOf: file("Tests/fixtures/catalog.json")))
+        precondition(rows.count == 2 && rows[0].artist == "甲 / 乙" && rows[0].sourceId == "9007199254740993" && rows[1].sourceId == "002")
+        let info = rows[0].sourceData!
+        precondition(info.meta.songId == info.musicId && info.interval == "00:12")
+        let search = try NeteaseCatalog.request(for: " A+B & 音乐 ")
+        precondition(search.url!.absoluteString.contains("A%2BB"))
+        let form = try Web.scriptRequest(url: "https://fixture.invalid", options: ["method":"POST", "form":["value":"A+B & 音乐"]])
+        precondition(String(decoding: form.httpBody!, as: UTF8.self) == "value=A%2BB%20%26%20%E9%9F%B3%E4%B9%90")
+        precondition(Web.secureURL("https://user@fixture.invalid") == nil && Web.secureURL("http://fixture.invalid") == nil)
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let runtime = LXRuntime(session: URLSession(configuration: config)); defer { runtime.close() }
+        let script = try String(contentsOf: file("Tests/fixtures/source.js"), encoding: .utf8)
+        let bridge = try String(contentsOf: file("AnhePlayer/Resources/lx-bridge.js"), encoding: .utf8)
+        try await runtime.start(script: script, name: annotation("name", script), bootstrap: bridge)
+        let resolved = try await runtime.resolve(info)
+        precondition(resolved.absoluteString == "https://media.invalid/fixture.m4a")
+        print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
+    }
+}

@@ -1,0 +1,381 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		FA48852C44BBB87C4E439569 /* AnhePlayerApp.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 68EF9607C4B487C28DB2F97C /* AnhePlayerApp.swift */;
+		};
+		0DC617D57E6E66208F003854 /* Catalog.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 17D19EC8C94CD3EB755A2493 /* Catalog.swift */;
+		};
+		5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */;
+		};
+		E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */;
+		};
+		3A5D2122C24D1E4AD2438238 /* Web.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = D551694B358909EC3499639B /* Web.swift */;
+		};
+		CDBDA5A2F73D3B81A388DF42 /* Player.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = DF5AA9E984BD6955DB9B650F /* Player.swift */;
+		};
+		52DC23916D05F03528DBC13F /* LibraryView.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 03BB7E95D8125CE8A359BAEC /* LibraryView.swift */;
+		};
+		848A309D737B8761BE07EC4A /* Assets.xcassets */ = {
+			isa = PBXBuildFile;
+			fileRef = BDC93CD7179C8E94A97A183B /* Assets.xcassets */;
+		};
+		79E0F5B90E72198B1C1072AC /* lx-bridge.js */ = {
+			isa = PBXBuildFile;
+			fileRef = EE3008E9130FB0D302269D83 /* lx-bridge.js */;
+		};
+		9B4F1FF1917AA08899DA1720 /* dawn.m4a */ = {
+			isa = PBXBuildFile;
+			fileRef = 5E0F6BC209523D060954F924 /* dawn.m4a */;
+		};
+		1C0940E67E02D69D8B1C3416 /* dusk.m4a */ = {
+			isa = PBXBuildFile;
+			fileRef = DA2ACB1D642866598448A058 /* dusk.m4a */;
+		};
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		68EF9607C4B487C28DB2F97C /* AnhePlayerApp.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "AnhePlayerApp.swift";
+			sourceTree = "<group>";
+		};
+		17D19EC8C94CD3EB755A2493 /* Catalog.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Catalog.swift";
+			sourceTree = "<group>";
+		};
+		32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "LXRuntime.swift";
+			sourceTree = "<group>";
+		};
+		1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "SourceLibrary.swift";
+			sourceTree = "<group>";
+		};
+		D551694B358909EC3499639B /* Web.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Web.swift";
+			sourceTree = "<group>";
+		};
+		DF5AA9E984BD6955DB9B650F /* Player.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Player.swift";
+			sourceTree = "<group>";
+		};
+		03BB7E95D8125CE8A359BAEC /* LibraryView.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "LibraryView.swift";
+			sourceTree = "<group>";
+		};
+		BDC93CD7179C8E94A97A183B /* Assets.xcassets */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder.assetcatalog;
+			path = "Assets.xcassets";
+			sourceTree = "<group>";
+		};
+		EE3008E9130FB0D302269D83 /* lx-bridge.js */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.javascript;
+			path = "lx-bridge.js";
+			sourceTree = "<group>";
+		};
+		5E0F6BC209523D060954F924 /* dawn.m4a */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = audio.m4a;
+			path = "dawn.m4a";
+			sourceTree = "<group>";
+		};
+		DA2ACB1D642866598448A058 /* dusk.m4a */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = audio.m4a;
+			path = "dusk.m4a";
+			sourceTree = "<group>";
+		};
+		41D3B8310FAFECFBB479A1E5 /* Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = "Info.plist";
+			sourceTree = "<group>";
+		};
+		AE7DD7D150437A2F6D8D766C /* AnhePlayer.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = AnhePlayer.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		CA8003021206097066E984FF /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		CE33B6F93CB6F2C3BEA9C48A /* AnhePlayer */ = {
+			isa = PBXGroup;
+			children = (
+				8B3DAF8DD2CA9AA2DA38E9A8 /* Core */,
+				56EF3ACE2AE21F3399BB2EE6 /* Playback */,
+				9839D37BD2E2F997CCE9E7BA /* Resources */,
+				C7FCCD153A2CC505D43DD7C4 /* UI */,
+				68EF9607C4B487C28DB2F97C /* AnhePlayerApp.swift */,
+			);
+			path = "AnhePlayer";
+			sourceTree = "<group>";
+		};
+		8B3DAF8DD2CA9AA2DA38E9A8 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				17D19EC8C94CD3EB755A2493 /* Catalog.swift */,
+				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
+				1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */,
+				D551694B358909EC3499639B /* Web.swift */,
+			);
+			path = "Core";
+			sourceTree = "<group>";
+		};
+		56EF3ACE2AE21F3399BB2EE6 /* Playback */ = {
+			isa = PBXGroup;
+			children = (
+				DF5AA9E984BD6955DB9B650F /* Player.swift */,
+			);
+			path = "Playback";
+			sourceTree = "<group>";
+		};
+		9839D37BD2E2F997CCE9E7BA /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				BDC93CD7179C8E94A97A183B /* Assets.xcassets */,
+				EE3008E9130FB0D302269D83 /* lx-bridge.js */,
+				5E0F6BC209523D060954F924 /* dawn.m4a */,
+				DA2ACB1D642866598448A058 /* dusk.m4a */,
+			);
+			path = "Resources";
+			sourceTree = "<group>";
+		};
+		C7FCCD153A2CC505D43DD7C4 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				03BB7E95D8125CE8A359BAEC /* LibraryView.swift */,
+			);
+			path = "UI";
+			sourceTree = "<group>";
+		};
+		5619E268CFFE28118C19FC6A /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				41D3B8310FAFECFBB479A1E5 /* Info.plist */,
+			);
+			path = "Config";
+			sourceTree = "<group>";
+		};
+		9E4BF51DF136D2994F7B15B3 /* Workspace */ = {
+			isa = PBXGroup;
+			children = (
+				CE33B6F93CB6F2C3BEA9C48A /* AnhePlayer */,
+				5619E268CFFE28118C19FC6A /* Config */,
+				5151B46607EBC8890D8DFCC2 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5151B46607EBC8890D8DFCC2 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AE7DD7D150437A2F6D8D766C /* AnhePlayer.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3484EB6DB353ACCE26E38A9C /* AnhePlayer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7192A84B797C3971CC4FB286 /* Target */;
+			buildPhases = (
+				28BE49E1E42D704C38EEA420 /* Sources */,
+				CA8003021206097066E984FF /* Frameworks */,
+				E26E44B743A848DED8844ED9 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = AnhePlayer;
+			productName = AnhePlayer;
+			productReference = AE7DD7D150437A2F6D8D766C /* AnhePlayer.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		179624BF9B42DDABB5AB2173 /* AnhePlayer */ = {
+			isa = PBXProject;
+			attributes = { LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; };
+			buildConfigurationList = 58BC0B3212E180EF4DCCBAEC /* Project */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (zh_CN, Base);
+			mainGroup = 9E4BF51DF136D2994F7B15B3 /* Workspace */;
+			productRefGroup = 5151B46607EBC8890D8DFCC2 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				3484EB6DB353ACCE26E38A9C /* AnhePlayer */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		E26E44B743A848DED8844ED9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				848A309D737B8761BE07EC4A /* Assets.xcassets */,
+				79E0F5B90E72198B1C1072AC /* lx-bridge.js */,
+				9B4F1FF1917AA08899DA1720 /* dawn.m4a */,
+				1C0940E67E02D69D8B1C3416 /* dusk.m4a */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		28BE49E1E42D704C38EEA420 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FA48852C44BBB87C4E439569 /* AnhePlayerApp.swift */,
+				0DC617D57E6E66208F003854 /* Catalog.swift */,
+				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
+				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
+				3A5D2122C24D1E4AD2438238 /* Web.swift */,
+				CDBDA5A2F73D3B81A388DF42 /* Player.swift */,
+				52DC23916D05F03528DBC13F /* LibraryView.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		715F119A0D54336E6DB057A3 /* Project Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		81B559866CED2F68C76FBD70 /* Project Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		E55042043D16E2D6EEB2C8C7 /* Target Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		BD903476F843B8E60D7ACFE9 /* Target Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		58BC0B3212E180EF4DCCBAEC /* Project */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				715F119A0D54336E6DB057A3 /* Project Debug */,
+				81B559866CED2F68C76FBD70 /* Project Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7192A84B797C3971CC4FB286 /* Target */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E55042043D16E2D6EEB2C8C7 /* Target Debug */,
+				BD903476F843B8E60D7ACFE9 /* Target Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 179624BF9B42DDABB5AB2173 /* AnhePlayer */;
+}

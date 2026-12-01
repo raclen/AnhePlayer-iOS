@@ -1,0 +1,117 @@
+// 此函数返回给原生端；导入的脚本只得到 lx，不得到文件、界面或系统账户对象。
+(function (host, meta) {
+  'use strict'
+  const events = Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' })
+  const callbacks = new Map(), timers = new Map()
+  let serial = 0, handler, qualities, initialized = false
+  const next = () => String(++serial)
+  function fail(message) { throw new Error(message) }
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  function bufferFrom(value, encoding = 'utf8') {
+    if (Array.isArray(value) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return new Uint8Array(value)
+    if (typeof value !== 'string') fail('buffer 类型不受支持')
+    if (encoding === 'base64') {
+      const s = value.replace(/\s/g, '').replace(/=+$/, '')
+      const bytes = []; let bits = 0, n = 0
+      for (const char of s) {
+        const i = alphabet.indexOf(char); if (i < 0) fail('base64 无效')
+        n = (n << 6) | i; bits += 6
+        if (bits >= 8) { bits -= 8; bytes.push((n >> bits) & 255) }
+      }
+      return Uint8Array.from(bytes)
+    }
+    if (encoding === 'hex') {
+      if (!/^(?:[\da-f]{2})*$/i.test(value)) fail('hex 无效')
+      return Uint8Array.from(value.match(/../g) || [], n => parseInt(n, 16))
+    }
+    if (encoding === 'binary') return Uint8Array.from(value, c => c.charCodeAt(0) & 255)
+    return Uint8Array.from(unescape(encodeURIComponent(value)), c => c.charCodeAt(0))
+  }
+  function bufToString(value, encoding = 'utf8') {
+    const b = bufferFrom(value)
+    if (encoding === 'hex') return Array.from(b, n => n.toString(16).padStart(2, '0')).join('')
+    if (encoding === 'base64') {
+      let out = ''
+      for (let i = 0; i < b.length; i += 3) {
+        const n = b[i] << 16 | (b[i + 1] || 0) << 8 | (b[i + 2] || 0)
+        out += alphabet[n >> 18] + alphabet[n >> 12 & 63] + (i + 1 < b.length ? alphabet[n >> 6 & 63] : '=') + (i + 2 < b.length ? alphabet[n & 63] : '=')
+      }
+      return out
+    }
+    const raw = Array.from(b, n => String.fromCharCode(n)).join('')
+    return encoding === 'binary' ? raw : decodeURIComponent(escape(raw))
+  }
+  const b64 = value => bufToString(bufferFrom(value), 'base64')
+  const crypto = Object.freeze({
+    md5: s => host.md5(String(s)),
+    randomBytes(size) {
+      if (!Number.isInteger(size) || size < 0 || size > 65536) fail('随机字节数无效')
+      return bufferFrom(host.random(size), 'base64')
+    },
+    aesEncrypt(data, mode, key, iv) {
+      const result = host.aes(b64(data), String(mode), b64(key), iv == null ? '' : b64(iv))
+      if (result === '!') fail('AES 参数或模式不受支持')
+      return bufferFrom(result, 'base64')
+    },
+    rsaEncrypt() { fail('首版不支持 RSA') }
+  })
+  const lx = {
+    EVENT_NAMES: events, version: '2.0.0', env: 'mobile', currentScriptInfo: Object.freeze(meta),
+    utils: Object.freeze({ buffer: Object.freeze({ from: bufferFrom, bufToString }), crypto }),
+    async on(event, fn) {
+      if (event !== events.request || typeof fn !== 'function') fail('无效的音源事件')
+      handler = fn
+    },
+    async send(event, data) {
+      if (event === events.updateAlert) return
+      if (event !== events.inited || initialized) fail('无效的音源初始化事件')
+      initialized = true
+      const wy = data && data.sources && data.sources.wy
+      if (data && data.status !== false && wy && wy.type === 'music' && Array.isArray(wy.actions) && wy.actions.includes('musicUrl')) {
+        const declared = Array.isArray(wy.qualitys) ? wy.qualitys.filter(q => typeof q === 'string') : []
+        if (declared.length && !declared.includes('128k')) {
+          host.finish('init', false, '此音源与首版网易云搜索结果没有共同音质（128k）。'); return
+        }
+        qualities = declared
+        host.finish('init', true, '')
+      } else host.finish('init', false, '此音源未声明网易云（wy）的 musicUrl 能力。')
+    },
+    request(url, options, callback) {
+      if (typeof callback !== 'function' || callbacks.size >= 24) fail('音源请求无效或过多')
+      const id = next(), json = JSON.stringify(options || {})
+      if (json.length > 2 * 1024 * 1024) fail('音源请求过大')
+      callbacks.set(id, callback); host.http(id, String(url), json)
+      return () => { if (callbacks.delete(id)) host.cancel(id) }
+    }
+  }
+  Object.defineProperty(globalThis, 'lx', { value: Object.freeze(lx) })
+  globalThis.console = Object.freeze({ log() {}, info() {}, warn() {}, error() {}, debug() {} })
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (typeof fn !== 'function' || timers.size >= 64) fail('音源定时器无效或过多')
+    const id = next(); timers.set(id, () => fn(...args)); host.timer(id, Math.max(0, Math.min(Number(ms) || 0, 60000))); return id
+  }
+  globalThis.clearTimeout = id => { if (timers.delete(String(id))) host.cancel(String(id)) }
+  return {
+    ready() { return !!qualities && typeof handler === 'function' },
+    tick(id) { const fn = timers.get(id); timers.delete(id); if (fn) fn() },
+    reply(id, error, json) {
+      const cb = callbacks.get(id); callbacks.delete(id); if (!cb) return
+      if (error) cb(new Error(error), null, null)
+      else { const resp = JSON.parse(json); cb(null, resp, resp.body) }
+    },
+    async resolve(id, json) {
+      try {
+        if (!qualities || !handler) fail('音源尚未就绪')
+        const musicInfo = JSON.parse(json), meta = musicInfo.meta
+        const available = [...meta.qualitys.map(q => q.type), ...Object.keys(meta._qualitys)]
+        const type = available.find(q => qualities.length === 0 || qualities.includes(q))
+        if (!type) fail('没有共同音质')
+        const url = await handler.call(lx, { source: musicInfo.source, action: 'musicUrl', info: { type, musicInfo } })
+        if (typeof url !== 'string' || url.length > 8192 || !/^https:\/\//i.test(url)) {
+          host.finish(id, false, '音源未返回可播放的 HTTPS 地址。'); return
+        }
+        host.finish(id, true, url)
+      } catch (_) { host.finish(id, false, '音源解析失败，请核对脚本、音质或网络后重试。') }
+    }
+  }
+})

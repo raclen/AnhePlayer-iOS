@@ -1,0 +1,34 @@
+name: iPhone 构建与侧载包
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: 显示工具链
+        run: xcodebuild -version && xcrun swiftc --version
+      - name: 验证脚本协议
+        run: node --test Tests/bridge.test.cjs
+      - name: 验证原生搜索与 JavaScriptCore 解析
+        run: |
+          mkdir -p build
+          xcrun --sdk macosx swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" AnhePlayer/Core/{Catalog,Web,LXRuntime}.swift Tests/ProtocolSmoke.swift -o build/protocol-smoke
+          build/protocol-smoke
+      - name: 构建 iPhone 真机二进制和未签名 IPA
+        run: bash scripts/build-ipa.sh
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: AnhePlayer-iPhone-unsigned
+          path: build/AnhePlayer-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
