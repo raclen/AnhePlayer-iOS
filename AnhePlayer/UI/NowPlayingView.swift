@@ -55,7 +55,7 @@ struct NowPlayingView: View {
                 ScrollView {
                     if let entry = player.currentEntry {
                         let track = entry.track
-                        let supportsLyrics = track.source == MusicPlatform.netease.rawValue || track.source == MusicPlatform.qq.rawValue
+                        let supportsLyrics = MusicPlatform(rawValue: track.source) != nil
                         VStack(spacing: 24) {
                             if showLyrics, supportsLyrics {
                                 PlaybackLyrics(track: track, entryID: entry.id).id(track.id)

@@ -12,6 +12,14 @@ private final class FixtureProtocol: URLProtocol {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let query = components?.queryItems
         switch (url.host ?? "", request.httpMethod ?? "", components?.path ?? "") {
+        case ("www.kuwo.cn", "GET", "/newh5/singles/songinfoandlrc") where query?.contains(URLQueryItem(name: "musicId", value: "007")) == true:
+            fixture = (200, "application/json", Data(#"{"status":200,"data":{"lrclist":[{"lineLyric":"第二行","time":"8"},{"lineLyric":"第一 &amp; 行","time":"1.5"},{"lineLyric":"无效","time":"-1"},{"lineLyric":"无效","time":"NaN"}]}}"#.utf8))
+        case ("lyrics.kugou.com", "GET", "/search") where query?.contains(URLQueryItem(name: "hash", value: "0123456789abcdef0123456789abcdef")) == true:
+            fixture = (200, "application/json", Data(#"{"status":200,"errcode":200,"candidates":[{"id":"1","accesskey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","song":"测试","singer":"乙","duration":95000},{"id":"2","accesskey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","song":"测试 (Live)","singer":"甲","duration":95000},{"id":"3","accesskey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","song":"测试（Live）","singer":"乙","duration":95000}]}"#.utf8))
+        case ("lyrics.kugou.com", "GET", "/download") where query?.contains(URLQueryItem(name: "id", value: "3")) == true
+            && query?.contains(URLQueryItem(name: "fmt", value: "lrc")) == true:
+            let content = Data("\u{FEFF}[00:02.50]现场歌词".utf8).base64EncodedString()
+            fixture = (200, "application/json", Data(#"{"status":200,"content":"\#(content)"}"#.utf8))
         case ("music.163.com", "GET", "/api/v6/playlist/detail") where query?.contains(URLQueryItem(name: "id", value: "713")) == true:
             fixture = (200, "application/json", Data(#"{"code":200,"playlist":{"name":"公开歌单","trackCount":4,"trackIds":[{"id":"002"},{"id":9007199254740993},{"id":"002"},{"id":3}],"tracks":[{"id":9007199254740993,"name":"已有详情","ar":[{"name":"甲"}],"dt":12000}]}}"#.utf8))
         case ("music.163.com", "GET", "/api/song/detail/") where query?.contains(URLQueryItem(name: "ids", value: #"["002","3"]"#)) == true:
@@ -75,10 +83,27 @@ enum ProtocolSmoke {
         try await checkQQCatalogAndPlayback(bridge: bridgeURL, netease: info,
                                             temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoCatalog(bridge: bridgeURL)
+        try await checkKugouKuwoLyrics()
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
+    }
+
+    private static func checkKugouKuwoLyrics() async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        let kuwo = Track(source: "kw", sourceId: "007", title: "酷我测试", artist: "甲", seconds: 20, sourceData: nil)
+        let kw = try await KugouKuwoLyrics.load(for: kuwo, using: session)
+        precondition(kw == .timed([.init(seconds: 1.5, text: "第一 & 行"), .init(seconds: 8, text: "第二行")]))
+        precondition(kw?.activeIndex(at: 7) == 0 && kw?.activeIndex(at: 8) == 1)
+        let kugou = Track(source: "kg", sourceId: "0123456789abcdef0123456789abcdef", title: "测试 (Live)", artist: "乙", seconds: 95, sourceData: nil)
+        let kg = try await KugouKuwoLyrics.load(for: kugou, using: session)
+        precondition(kg == .timed([.init(seconds: 2.5, text: "现场歌词")]))
+        let unmatched = Track(source: "kg", sourceId: kugou.sourceId, title: "另一首歌曲", artist: "乙", seconds: 95, sourceData: nil)
+        let absent = try await KugouKuwoLyrics.load(for: unmatched, using: session)
+        precondition(absent == nil)
+        print("酷我歌词时间轴、酷狗版本匹配和定向下载：通过")
     }
 
     private static func checkKugouKuwoCatalog(bridge: URL) async throws {

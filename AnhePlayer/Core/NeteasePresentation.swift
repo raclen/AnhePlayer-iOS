@@ -13,7 +13,8 @@ enum SongLyrics: Equatable {
         switch MusicPlatform(rawValue: track.source) {
         case .netease: return try await NeteasePresentation.lyrics(for: track)
         case .qq: return try await QQPresentation.lyrics(for: track)
-        case .kuwo, .kugou, nil: return nil
+        case .kuwo, .kugou: return try await KugouKuwoLyrics.load(for: track)
+        case nil: return nil
         }
     }
 
