@@ -38,6 +38,10 @@
 			isa = PBXBuildFile;
 			fileRef = B9FC7EBB24964B3094D5132B /* NeteasePresentation.swift */;
 		};
+		A24BDF7285B247158030FB67 /* OfflineSongPresentation.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 03B478B908FA4C30A5C1F182 /* OfflineSongPresentation.swift */;
+		};
 		08EE6F56B115441ABE063D71 /* LocalPlaylists.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */;
@@ -196,6 +200,12 @@
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
 			path = "NeteasePresentation.swift";
+			sourceTree = "<group>";
+		};
+		03B478B908FA4C30A5C1F182 /* OfflineSongPresentation.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "OfflineSongPresentation.swift";
 			sourceTree = "<group>";
 		};
 		F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */ = {
@@ -409,6 +419,7 @@
 				B04F7A63FCA2447899DFFB7C /* QishuiCatalog.swift */,
 				E84B2E4683084D5187CBFBB1 /* KugouKuwoLyrics.swift */,
 				B9FC7EBB24964B3094D5132B /* NeteasePresentation.swift */,
+				03B478B908FA4C30A5C1F182 /* OfflineSongPresentation.swift */,
 				F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */,
 				6235F31A11BB4227B113E34F /* PublicPlaylistImport.swift */,
 				8C78CA5710904C249AB844F2 /* LXPlaylistFile.swift */,
@@ -552,6 +563,7 @@
 				63AB7DA9FE0348458453E6F9 /* QishuiCatalog.swift */,
 				415E249B52D04A6CAD2EB6ED /* KugouKuwoLyrics.swift */,
 				0BB6A5582851424CAC684F86 /* NeteasePresentation.swift */,
+				A24BDF7285B247158030FB67 /* OfflineSongPresentation.swift */,
 				08EE6F56B115441ABE063D71 /* LocalPlaylists.swift */,
 				F5D587FF3A0644E1AD5F22CB /* PublicPlaylistImport.swift */,
 				A84F3AC9AAD044C197CAF662 /* LXPlaylistFile.swift */,

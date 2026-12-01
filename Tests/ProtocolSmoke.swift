@@ -199,6 +199,41 @@ private final class OfflineAudioFixture: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class OfflinePresentationFixture: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, url.scheme == "https", request.value(forHTTPHeaderField: "Cookie") == nil,
+              request.value(forHTTPHeaderField: "Authorization") == nil else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        var headers = ["Content-Type": "application/json", "Cache-Control": "public, max-age=86400"]
+        let data: Data
+        switch (url.host, url.path) {
+        case ("music.163.com", "/api/song/lyric"):
+            if query?.contains(.init(name: "id", value: "9007199254740993")) == true { headers["Cache-Control"] = "private, No-StOrE" }
+            data = Data(#"{"code":200,"lrc":{"lyric":"[00:01.25]第一行\n[00:03.50]第二行"}}"#.utf8)
+        case ("music.163.com", "/api/song/detail/"):
+            let image = query?.contains(.init(name: "ids", value: "[9007199254740993]")) == true ? "restricted" : "cover"
+            data = Data(#"{"code":200,"songs":[{"album":{"picUrl":"https://p1.music.126.net/\#(image).png"}}]}"#.utf8)
+        case ("p1.music.126.net", "/cover.png"), ("p1.music.126.net", "/restricted.png"):
+            headers["Content-Type"] = "image/png"
+            if url.path == "/restricted.png" { headers["Cache-Control"] = "no-store" }
+            let project = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            do { data = try Data(contentsOf: project.appendingPathComponent("AnhePlayer/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png")) }
+            catch { client?.urlProtocol(self, didFailWithError: error); return }
+        default: client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 private actor QishuiFixture {
     let payload: Data
     let alwaysRejectToken: Bool
@@ -316,6 +351,9 @@ enum ProtocolSmoke {
         precondition(initial.items.isEmpty && !OfflineDownloadFiles.canDownload(Track.samples[0]))
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [OfflineAudioFixture.self]
         let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        let presentationConfig = URLSessionConfiguration.ephemeral; presentationConfig.protocolClasses = [OfflinePresentationFixture.self]
+        let presentationSession = URLSession(configuration: presentationConfig); defer { presentationSession.invalidateAndCancel() }
+        let transport = SongPresentationTransport(session: presentationSession, forOfflineStorage: true)
         func url(_ path: String) -> URL { URL(string: "https://offline.fixture.invalid/\(path)?sig=do-not-persist")! }
         func withDuration(_ track: Track, _ seconds: Int) -> Track {
             .init(source: track.source, sourceId: track.sourceId, title: track.title, artist: track.artist, seconds: seconds, sourceData: track.sourceData)
@@ -376,7 +414,7 @@ enum ProtocolSmoke {
         let sources = SourceLibrary(storageURL: temp.appendingPathComponent("active.json"), bridgeURL: bridge)
         await sources.importFile(script)
         guard case .imported? = sources.feedback else { preconditionFailure("测试音源未启用") }
-        let downloader = OfflineDownloads(sources: sources, files: files, session: session)
+        let downloader = OfflineDownloads(sources: sources, files: files, session: session, presentationTransport: transport)
         await downloader.reload()
         func fixtureTrack(_ id: String) -> Track {
             NeteaseCatalog.track(from: ["id": id, "name": id, "dt": 12_000])!
@@ -410,6 +448,33 @@ enum ProtocolSmoke {
         try await waitForDownload()
         precondition(downloader.failure == nil && downloader.items.map(\.record.track) == [second, retried, first])
 
+        let secondPresentation = files.presentation(for: second)!
+        let timed = SongLyrics.timed([.init(seconds: 1.25, text: "第一行"), .init(seconds: 3.5, text: "第二行")])
+        precondition(secondPresentation.lyrics() == timed && secondPresentation.artwork()?.starts(with: [0xff, 0xd8]) == true)
+        let firstAudio = files.address(for: first)!.url
+        let originalBytes = try Data(contentsOf: firstAudio)
+        precondition(downloader.fillPresentation(for: first) && !downloader.start(cancelled))
+        try await waitForDownload()
+        let restricted = files.presentation(for: first)!
+        precondition(restricted.lyrics() == nil && restricted.artwork() == nil && downloader.failure == nil)
+        precondition(downloader.presentationMessage?.contains("音频不受影响") == true)
+        let unchangedAudio = try Data(contentsOf: firstAudio)
+        precondition(unchangedAudio == originalBytes)
+
+        // 模拟旧下载只有音频；仅清除资料，再用已有副本补齐。
+        let lyricsFile = secondPresentation.directory.appendingPathComponent("lyrics.json")
+        let coverFile = secondPresentation.directory.appendingPathComponent("cover.jpg")
+        try fm.removeItem(at: lyricsFile)
+        let coverBefore = try Data(contentsOf: coverFile)
+        let secondAudio = files.address(for: second)!.url
+        let secondBefore = try Data(contentsOf: secondAudio)
+        let revisionBefore = downloader.presentationVersions[second.id]
+        precondition(downloader.fillPresentation(for: second))
+        try await waitForDownload()
+        let coverAfter = try Data(contentsOf: coverFile), audioAfter = try Data(contentsOf: secondAudio)
+        precondition(secondPresentation.lyrics() == timed && coverAfter == coverBefore && audioAfter == secondBefore)
+        precondition(downloader.presentationVersions[second.id] != revisionBefore)
+
         let restarted = OfflineDownloadFiles(directory: root)
         let scan = try restarted.scan()
         precondition(scan.unreadable == 0 && Set(scan.items.map(\.id)) == Set([first.id, second.id, retried.id]))
@@ -432,6 +497,17 @@ enum ProtocolSmoke {
         await downloader.reload(force: true)
         precondition(downloader.item(for: first)?.available == false && !downloader.start(first))
         let local = LocalMusicFiles(directory: temp.appendingPathComponent("本地曲库", isDirectory: true))
+        // 使用拒绝这些主机的会话，若本地读取误发网络请求则此处抛错。
+        let localPresentation = PlaybackSongPresentation(local: local, downloads: restarted)
+        let rejecting = SongPresentationTransport(session: session)
+        let restoredLyrics = try await localPresentation.lyrics(for: second, offlineOnly: false, using: rejecting)
+        let restoredCover = try await localPresentation.artwork(for: second, offlineOnly: true, using: rejecting)
+        precondition(restoredLyrics.isOffline && restoredLyrics.lyrics?.activeIndex(at: 3.5) == 1 && restoredCover == coverBefore)
+        let absentLyrics = try await localPresentation.lyrics(for: retried, offlineOnly: false, using: rejecting)
+        let absentCover = try await localPresentation.artwork(for: cancelled, offlineOnly: true, using: rejecting)
+        precondition(absentLyrics.isOffline && absentLyrics.lyrics == nil && absentCover == nil)
+        let online = try await localPresentation.lyrics(for: first, offlineOnly: false, using: .init(session: presentationSession))
+        precondition(!online.isOffline && online.lyrics == timed)
         let sample = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("AnhePlayer/Resources/dawn.m4a")
         let importReport = try await local.importFiles([sample])
         let imported = importReport.added[0]
@@ -460,7 +536,11 @@ enum ProtocolSmoke {
         precondition(!fallback.url.isFileURL)
         precondition(LocalPlaylists(storageURL: playlistURL).lists[0].tracks == restoredPlaylist && ListeningLibrary(storageURL: listeningURL).favorites == [first])
         precondition(LocalPlaylists(storageURL: playlistURL).lists[1].tracks == mixed)
+        try restarted.remove(downloader.item(for: second)!.record)
+        precondition(!fm.fileExists(atPath: lyricsFile.path) && !fm.fileExists(atPath: coverFile.path) && restarted.address(for: second) == nil)
+        precondition(LocalPlaylists(storageURL: playlistURL).lists[0].tracks == restoredPlaylist)
         print("离线下载：单曲互斥、取消和重试；离线歌单：保序筛选、仅使用本地副本与队列恢复验证通过")
+        print("离线歌词与封面：下载时保存、补齐不重下音频、尊重 no-store、无网读取及随副本清理通过")
     }
 
     @MainActor private static func checkLocalMusic(mp3: URL, flac: URL, m4a: URL, temp: URL) async throws {
@@ -981,14 +1061,15 @@ enum ProtocolSmoke {
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
         let kuwo = Track(source: "kw", sourceId: "007", title: "酷我测试", artist: "甲", seconds: 20, sourceData: nil)
-        let kw = try await KugouKuwoLyrics.load(for: kuwo, using: session)
+        let transport = SongPresentationTransport(session: session)
+        let kw = try await KugouKuwoLyrics.load(for: kuwo, using: transport)
         precondition(kw == .timed([.init(seconds: 1.5, text: "第一 & 行"), .init(seconds: 8, text: "第二行")]))
         precondition(kw?.activeIndex(at: 7) == 0 && kw?.activeIndex(at: 8) == 1)
         let kugou = Track(source: "kg", sourceId: "0123456789abcdef0123456789abcdef", title: "测试 (Live)", artist: "乙", seconds: 95, sourceData: nil)
-        let kg = try await KugouKuwoLyrics.load(for: kugou, using: session)
+        let kg = try await KugouKuwoLyrics.load(for: kugou, using: transport)
         precondition(kg == .timed([.init(seconds: 2.5, text: "现场歌词")]))
         let unmatched = Track(source: "kg", sourceId: kugou.sourceId, title: "另一首歌曲", artist: "乙", seconds: 95, sourceData: nil)
-        let absent = try await KugouKuwoLyrics.load(for: unmatched, using: session)
+        let absent = try await KugouKuwoLyrics.load(for: unmatched, using: transport)
         precondition(absent == nil)
         print("酷我歌词时间轴、酷狗版本匹配和定向下载：通过")
     }

@@ -57,13 +57,13 @@ struct NowPlayingView: View {
                 ScrollView {
                     if let entry = player.currentEntry {
                         let track = entry.track
-                        let supportsLyrics = track.isLocal || SongLyrics.isAvailable(for: track)
+                        let supportsLyrics = track.isLocal || SongLyrics.isAvailable(for: track) || (player.offlineOnly && !track.isRadio)
                         VStack(spacing: 24) {
                             if showLyrics, supportsLyrics {
-                                PlaybackLyrics(track: track, entryID: entry.id).id(track.id)
+                                PlaybackLyrics(track: track, entryID: entry.id, offlineOnly: player.offlineOnly).id(track.id)
                                     .frame(height: 300)
                             } else {
-                                PlaybackArtwork(track: track, symbolSize: 72, cornerRadius: 28, loadCover: true)
+                                PlaybackArtwork(track: track, symbolSize: 72, cornerRadius: 28, loadCover: true, offlineOnly: player.offlineOnly)
                                     .id(track.id)
                                     .aspectRatio(1, contentMode: .fit)
                                     .frame(maxWidth: 312)
@@ -277,12 +277,21 @@ private struct PlayerControl: View {
     }
 }
 
+private struct PlaybackPresentationKey: Equatable {
+    let trackID: String
+    let offlineOnly, downloaded: Bool
+    let version: UUID?
+    var retry = 0
+}
+
 private struct PlaybackArtwork: View {
     @EnvironmentObject private var localMusic: LocalMusic
+    @EnvironmentObject private var downloads: OfflineDownloads
     let track: Track
     let symbolSize: CGFloat
     let cornerRadius: CGFloat
     var loadCover = false
+    var offlineOnly = false
     @State private var cover: UIImage?
 
     var body: some View {
@@ -290,6 +299,8 @@ private struct PlaybackArtwork: View {
         let dusk = track.source == "demo" && track.sourceId == "dusk"
         let colors: [Color] = dawn ? [.orange, .pink] : (dusk ? [.indigo, .purple] : [.blue, .indigo])
         let symbol = track.isRadio ? "radio" : (dawn ? "sun.horizon.fill" : (dusk ? "moon.stars.fill" : "music.note"))
+        let key = PlaybackPresentationKey(trackID: track.id, offlineOnly: offlineOnly,
+                                          downloaded: downloads.item(for: track)?.available == true, version: downloads.presentationVersions[track.id])
         RoundedRectangle(cornerRadius: cornerRadius)
             .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
@@ -305,11 +316,12 @@ private struct PlaybackArtwork: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .accessibilityHidden(true)
-            .task {
-                guard loadCover else { return }
-                let data: Data?
-                if track.isLocal { data = try? await localMusic.files.artwork(for: track) }
-                else { data = try? await SongArtwork.load(for: track) }
+            .task(id: key) {
+                guard !Task.isCancelled else { return }
+                cover = nil
+                guard loadCover || key.downloaded else { return }
+                let presentation = PlaybackSongPresentation(local: localMusic.files, downloads: downloads.files)
+                let data = try? await presentation.artwork(for: track, offlineOnly: offlineOnly || !loadCover)
                 if let data, !Task.isCancelled { cover = UIImage(data: data) }
             }
     }
@@ -318,15 +330,21 @@ private struct PlaybackArtwork: View {
 private struct PlaybackLyrics: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var localMusic: LocalMusic
+    @EnvironmentObject private var downloads: OfflineDownloads
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let track: Track
     let entryID: UUID
+    let offlineOnly: Bool
     @State private var lyrics: SongLyrics?
     @State private var loading = true
     @State private var failed = false
+    @State private var offlineLyrics = false
     @State private var retry = 0
 
     var body: some View {
+        let key = PlaybackPresentationKey(trackID: track.id, offlineOnly: offlineOnly,
+                                          downloaded: downloads.item(for: track)?.available == true,
+                                          version: downloads.presentationVersions[track.id], retry: retry)
         Group {
             if loading { ProgressView("正在加载歌词…") }
             else if failed {
@@ -341,18 +359,19 @@ private struct PlaybackLyrics: View {
                     ScrollView { Text(text).frame(maxWidth: .infinity, alignment: .leading).padding(18) }
                 }
             } else {
-                Label("暂无歌词", systemImage: "quote.bubble").foregroundStyle(.secondary)
+                Label(offlineLyrics ? "暂无离线歌词" : "暂无歌词", systemImage: "quote.bubble").foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .modifier(PlayerGlass(cornerRadius: 24))
-        .task(id: retry) {
+        .task(id: key) {
+            guard !Task.isCancelled else { return }
+            loading = true; lyrics = nil; failed = false
             do {
-                let result: SongLyrics?
-                if track.isLocal { result = try localMusic.files.lyrics(for: track) }
-                else { result = try await SongLyrics.load(for: track) }
+                let presentation = PlaybackSongPresentation(local: localMusic.files, downloads: downloads.files)
+                let result = try await presentation.lyrics(for: track, offlineOnly: offlineOnly)
                 guard !Task.isCancelled else { return }
-                lyrics = result; failed = false; loading = false
+                lyrics = result.lyrics; offlineLyrics = result.isOffline; loading = false
             } catch {
                 guard !Task.isCancelled else { return }
                 failed = true; loading = false

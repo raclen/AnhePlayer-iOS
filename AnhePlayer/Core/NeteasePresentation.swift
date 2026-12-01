@@ -1,7 +1,37 @@
 import Foundation
 
-enum SongLyrics: Equatable {
-    struct Line: Equatable {
+struct SongPresentationTransport: Sendable {
+    static let online = Self(session: Web.catalog)
+    // 离线保存只使用既有目录入口。重定向响应不能为其他地址授予保存权限。
+    static let offline = Self(session: Web.session(allowsRedirects: false, resourceTimeout: 12), forOfflineStorage: true)
+    let session: URLSession
+    var forOfflineStorage = false
+
+    func read(_ request: URLRequest, image: Bool = false, failure: String) async throws -> Data {
+        let (data, _) = try await Web.read(request, using: session) { response in
+            guard (200..<300).contains(response.statusCode), !image || response.mimeType?.hasPrefix("image/") == true else {
+                throw PlayerIssue(failure)
+            }
+            if forOfflineStorage {
+                guard response.statusCode == 200, response.value(forHTTPHeaderField: "Content-Range") == nil,
+                      let url = response.url, Web.secureURL(url.absoluteString) != nil else { throw PlayerIssue(failure) }
+                let controls = response.value(forHTTPHeaderField: "Cache-Control") ?? ""
+                let restricted = controls.split(separator: ",").contains { part in
+                    let name = part.split(separator: "=", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased()
+                    return name == "no-store" || name == "no-cache" || name == "must-revalidate"
+                }
+                let pragma = response.value(forHTTPHeaderField: "Pragma") ?? ""
+                guard !restricted, !pragma.lowercased().contains("no-cache") else {
+                    throw PlayerIssue("资料服务要求不离线保存此响应。")
+                }
+            }
+        }
+        return data
+    }
+}
+
+enum SongLyrics: Equatable, Codable, Sendable {
+    struct Line: Equatable, Codable, Sendable {
         let seconds: Double
         let text: String
     }
@@ -16,11 +46,11 @@ enum SongLyrics: Equatable {
         }
     }
 
-    static func load(for track: Track) async throws -> SongLyrics? {
+    static func load(for track: Track, using transport: SongPresentationTransport = .online) async throws -> SongLyrics? {
         switch MusicPlatform(rawValue: track.source) {
-        case .netease: return try await NeteasePresentation.lyrics(for: track)
-        case .qq: return try await QQPresentation.lyrics(for: track)
-        case .kuwo, .kugou: return try await KugouKuwoLyrics.load(for: track)
+        case .netease: return try await NeteasePresentation.lyrics(for: track, using: transport)
+        case .qq: return try await QQPresentation.lyrics(for: track, using: transport)
+        case .kuwo, .kugou: return try await KugouKuwoLyrics.load(for: track, using: transport)
         case .qishui, nil: return nil
         }
     }
@@ -128,26 +158,17 @@ enum NeteasePresentation {
         return parts.url.flatMap { Web.secureURL($0.absoluteString) }
     }
 
-    private static func read(_ request: URLRequest, image: Bool = false) async throws -> Data {
-        let (data, _) = try await Web.read(request, using: Web.catalog) { response in
-            guard (200..<300).contains(response.statusCode), !image || response.mimeType?.hasPrefix("image/") == true else {
-                throw PlayerIssue("无法读取网易云歌曲资料。")
-            }
-        }
-        return data
-    }
-
-    static func lyrics(for track: Track) async throws -> SongLyrics? {
+    static func lyrics(for track: Track, using transport: SongPresentationTransport) async throws -> SongLyrics? {
         guard let request = request(for: track, resource: .lyrics) else { return nil }
-        let data = try await read(request)
+        let data = try await transport.read(request, failure: "无法读取网易云歌词。")
         return try parseLyrics(data)
     }
 
-    static func artwork(for track: Track) async throws -> Data? {
+    static func artwork(for track: Track, using transport: SongPresentationTransport) async throws -> Data? {
         guard let request = request(for: track, resource: .songDetail) else { return nil }
-        let data = try await read(request)
+        let data = try await transport.read(request, failure: "无法读取网易云歌曲资料。")
         guard let url = try parseArtworkURL(data) else { return nil }
-        return try await read(URLRequest(url: url, timeoutInterval: 12), image: true)
+        return try await transport.read(URLRequest(url: url, timeoutInterval: 12), image: true, failure: "无法读取网易云封面。")
     }
 }
 
@@ -179,23 +200,23 @@ enum QQPresentation {
         return SongLyrics.parse(MusicText.decodeEntities(text))
     }
 
-    static func lyrics(for track: Track) async throws -> SongLyrics? {
+    static func lyrics(for track: Track, using transport: SongPresentationTransport) async throws -> SongLyrics? {
         guard let request = lyricsRequest(for: track) else { return nil }
-        let (data, _) = try await Web.read(request, using: Web.catalog) { response in
-            guard (200..<300).contains(response.statusCode) else { throw PlayerIssue("无法读取 QQ 音乐歌词。") }
-        }
+        let data = try await transport.read(request, failure: "无法读取 QQ 音乐歌词。")
         return try parseLyrics(data)
     }
 }
 
 enum SongArtwork {
-    static func load(for track: Track) async throws -> Data? {
+    static func load(for track: Track, using transport: SongPresentationTransport = .online) async throws -> Data? {
         guard let platform = MusicPlatform(rawValue: track.source) else { return nil }
         if platform == .netease {
-            if let text = track.sourceData?.meta.picUrl, let url = NeteasePresentation.coverURL(text),
-               let data = try? await read(url, platform: platform) { return data }
+            if let text = track.sourceData?.meta.picUrl, let url = NeteasePresentation.coverURL(text) {
+                if transport.forOfflineStorage { return try await read(url, platform: platform, using: transport) }
+                if let data = try? await read(url, platform: platform, using: transport) { return data }
+            }
             try Task.checkCancellation()
-            return try await NeteasePresentation.artwork(for: track)
+            return try await NeteasePresentation.artwork(for: track, using: transport)
         }
         guard let text = track.sourceData?.meta.picUrl else { return nil }
         let cover: URL?
@@ -206,15 +227,10 @@ enum SongArtwork {
         case .netease: return nil
         }
         guard let url = cover else { return nil }
-        return try await read(url, platform: platform)
+        return try await read(url, platform: platform, using: transport)
     }
 
-    private static func read(_ url: URL, platform: MusicPlatform) async throws -> Data {
-        let (data, _) = try await Web.read(URLRequest(url: url, timeoutInterval: 12), using: Web.catalog) { response in
-            guard (200..<300).contains(response.statusCode), response.mimeType?.hasPrefix("image/") == true else {
-                throw PlayerIssue("无法读取\(platform.title)封面。")
-            }
-        }
-        return data
+    private static func read(_ url: URL, platform: MusicPlatform, using transport: SongPresentationTransport) async throws -> Data {
+        try await transport.read(URLRequest(url: url, timeoutInterval: 12), image: true, failure: "无法读取\(platform.title)封面。")
     }
 }

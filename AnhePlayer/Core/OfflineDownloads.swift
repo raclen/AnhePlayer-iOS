@@ -58,6 +58,10 @@ struct OfflineDownloadFiles: Sendable {
         return PlaybackAddress(url: file, upgradedToHTTPS: false)
     }
 
+    func presentation(for track: Track) -> OfflineSongPresentation? {
+        address(for: track).map { OfflineSongPresentation(directory: $0.url.deletingLastPathComponent()) }
+    }
+
     func scan(cleanAbandonedStages: Bool = false) throws -> Scan {
         let root = try root()
         guard try directoryExists(root) else { return Scan() }
@@ -306,6 +310,7 @@ final class OfflineDownloads: ObservableObject {
         let id = UUID()
         let track: Track
         var progress: OfflineDownloadFiles.Progress?
+        var savingPresentation = false
         var cancelling = false
     }
     struct Failure {
@@ -316,6 +321,8 @@ final class OfflineDownloads: ObservableObject {
     @Published private(set) var items: [OfflineDownloadFiles.Item] = []
     @Published private(set) var job: Job?
     @Published private(set) var failure: Failure?
+    @Published private(set) var presentationMessage: String?
+    @Published private(set) var presentationVersions: [String: UUID] = [:]
     @Published private(set) var loading = false
     @Published private(set) var storeProblem: String?
     @Published private(set) var unreadable = 0
@@ -323,13 +330,15 @@ final class OfflineDownloads: ObservableObject {
     private var task: Task<Void, Never>?
     private let sources: SourceLibrary
     private let session: URLSession
+    private let presentationTransport: SongPresentationTransport
     let files: OfflineDownloadFiles
 
     init(sources: SourceLibrary, files: OfflineDownloadFiles = OfflineDownloadFiles(),
-         session: URLSession = OfflineDownloadFiles.transport) {
+         session: URLSession = OfflineDownloadFiles.transport, presentationTransport: SongPresentationTransport = .offline) {
         self.sources = sources
         self.files = files
         self.session = session
+        self.presentationTransport = presentationTransport
     }
 
     func reload(force: Bool = false) async {
@@ -351,6 +360,7 @@ final class OfflineDownloads: ObservableObject {
         let active = Job(track: track), id = active.id
         job = active
         failure = nil
+        presentationMessage = nil
         task = Task { [weak self] in
             guard let self else { return }
             defer { self.task = nil; self.job = nil }
@@ -363,6 +373,8 @@ final class OfflineDownloads: ObservableObject {
                 defer { self.files.discard(staged) }
                 let item = try self.files.commit(staged)
                 self.items.insert(item, at: 0)
+                self.job?.savingPresentation = true
+                await self.savePresentation(for: track)
             } catch {
                 if !Task.isCancelled {
                     self.failure = Failure(track: track, message: (error as? PlayerIssue)?.message ?? "下载失败，请检查网络及设备剩余空间后重试。")
@@ -370,6 +382,35 @@ final class OfflineDownloads: ObservableObject {
             }
         }
         return true
+    }
+
+    @discardableResult func fillPresentation(for track: Track) -> Bool {
+        guard canStart, let item = item(for: track), item.available else { return false }
+        let savedTrack = item.record.track
+        job = Job(track: savedTrack, savingPresentation: true)
+        presentationMessage = nil
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.task = nil; self.job = nil }
+            await self.savePresentation(for: savedTrack, showResult: true)
+        }
+        return true
+    }
+
+    private func savePresentation(for track: Track, showResult: Bool = false) async {
+        guard !Task.isCancelled, let saved = files.presentation(for: track) else { return }
+        do {
+            let update = try await saved.fill(for: track, using: presentationTransport)
+            if update.changed { presentationVersions[track.id] = UUID() }
+            if showResult && !Task.isCancelled {
+                switch (update.hasLyrics, update.hasArtwork) {
+                case (true, true): presentationMessage = "歌词和封面均可离线查看。"
+                case (true, false): presentationMessage = "歌词已可离线查看，未能保存封面。"
+                case (false, true): presentationMessage = "封面已可离线查看，未能保存歌词。"
+                case (false, false): presentationMessage = "未能保存歌词或封面，可稍后重试。音频不受影响。"
+                }
+            }
+        } catch { }
     }
 
     private func update(_ progress: OfflineDownloadFiles.Progress, for id: UUID) {
@@ -386,10 +427,12 @@ final class OfflineDownloads: ObservableObject {
     func dismissFailure() { failure = nil }
 
     func remove(_ item: OfflineDownloadFiles.Item) {
-        guard !loading else { return }
+        guard !loading, job?.track.id != item.id else { return }
         do {
             try files.remove(item.record)
             items.removeAll { $0.id == item.id }; storeProblem = nil
+            presentationMessage = nil
+            presentationVersions[item.id] = nil
         } catch { storeProblem = "无法移除离线副本，请刷新后重试。" }
     }
 }

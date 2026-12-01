@@ -3,13 +3,13 @@ import Foundation
 enum KugouKuwoLyrics {
     typealias Object = [String: Any]
 
-    static func load(for track: Track, using session: URLSession = Web.catalog) async throws -> SongLyrics? {
+    static func load(for track: Track, using transport: SongPresentationTransport) async throws -> SongLyrics? {
         switch MusicPlatform(rawValue: track.source) {
         case .kuwo:
             guard (1...32).contains(track.sourceId.utf8.count),
                   track.sourceId.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
             let root = try await read(host: "www.kuwo.cn", path: "/newh5/singles/songinfoandlrc",
-                                      query: [("musicId", track.sourceId)], referer: "https://www.kuwo.cn/", using: session)
+                                      query: [("musicId", track.sourceId)], referer: "https://www.kuwo.cn/", using: transport)
             return try parseKuwo(root)
         case .kugou:
             guard KugouKuwoCatalog.isHash(track.sourceId) else { return nil }
@@ -18,12 +18,12 @@ enum KugouKuwoLyrics {
             let keyword = [track.artist, track.title].filter { !$0.isEmpty }.joined(separator: " - ")
             var query = common + [("man", "yes"), ("keyword", String(keyword.prefix(240))), ("hash", track.sourceId)]
             if track.seconds > 0 && track.seconds <= 86_400 { query.append(("duration", String(track.seconds * 1000))) }
-            let search = try await read(host: "lyrics.kugou.com", path: "/search", query: query, referer: referer, using: session)
+            let search = try await read(host: "lyrics.kugou.com", path: "/search", query: query, referer: referer, using: transport)
             guard let candidate = try candidate(in: search, for: track) else { return nil }
             try Task.checkCancellation()
             let root = try await read(host: "lyrics.kugou.com", path: "/download",
                                       query: common + [("id", candidate.id), ("accesskey", candidate.key), ("fmt", "lrc"), ("charset", "utf8")],
-                                      referer: referer, using: session)
+                                      referer: referer, using: transport)
             return try parseKugou(root)
         default: return nil
         }
@@ -107,7 +107,7 @@ enum KugouKuwoLyrics {
         return SongLyrics.parse(decoded)
     }
 
-    private static func read(host: String, path: String, query: [(String, String)], referer: String, using session: URLSession) async throws -> Object {
+    private static func read(host: String, path: String, query: [(String, String)], referer: String, using transport: SongPresentationTransport) async throws -> Object {
         var parts = URLComponents()
         parts.scheme = "https"; parts.host = host; parts.path = path
         parts.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
@@ -116,9 +116,7 @@ enum KugouKuwoLyrics {
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue(referer, forHTTPHeaderField: "Referer")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await Web.read(request, using: session) { response in
-            guard (200..<300).contains(response.statusCode) else { throw PlayerIssue("歌词服务暂不可用（HTTP \(response.statusCode)）。") }
-        }
+        let data = try await transport.read(request, failure: "歌词服务暂不可用。")
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? Object else { throw PlayerIssue("歌词服务返回了无效数据。") }
         return root
     }
