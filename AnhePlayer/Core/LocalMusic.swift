@@ -1,0 +1,303 @@
+import AVFoundation
+import Combine
+import CryptoKit
+import Foundation
+
+struct LocalSong: Identifiable, Codable, Equatable {
+    enum Format: String, Codable, CaseIterable { case mp3, m4a, flac }
+
+    let id, title, artist, album: String
+    let seconds: Int
+    let format: Format
+
+    var track: Track {
+        .init(source: "local", sourceId: id, title: title, artist: artist, seconds: seconds, sourceData: nil)
+    }
+
+    func matches(_ query: String) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        let fields = [title, artist, album]
+        return words.allSatisfy { word in fields.contains { $0.localizedStandardContains(String(word)) } }
+    }
+}
+
+struct LocalMusicFiles: Sendable {
+    struct Rejection: Equatable {
+        let name, reason: String
+    }
+
+    struct ImportReport {
+        var added: [LocalSong] = []
+        var duplicates = 0
+        var rejected: [Rejection] = []
+    }
+
+    struct Scan {
+        let songs: [LocalSong]
+        let unavailable: Int
+    }
+
+    private let directory: URL?
+    private static let maximumFileSize = 512 * 1024 * 1024
+    static let batchLimit = 100
+    private static let missing = PlayerIssue("本地音频不可读或已移除。可重新导入相同文件后重试。")
+
+    init(directory: URL? = nil) { self.directory = directory }
+
+    func scan() throws -> Scan {
+        let root = try musicDirectory()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        var songs: [LocalSong] = [], unavailable = 0
+        for entry in files where Self.isID(entry.lastPathComponent) {
+            try Task.checkCancellation()
+            if let record = try? storedSong(at: entry, id: entry.lastPathComponent) { songs.append(record) }
+            else { unavailable += 1 }
+        }
+        return Scan(songs: songs, unavailable: unavailable)
+    }
+
+    func importFiles(_ urls: [URL]) async throws -> ImportReport {
+        guard urls.count <= Self.batchLimit else { throw PlayerIssue("单次最多导入 \(Self.batchLimit) 个文件，请分批选择。") }
+        let root = try musicDirectory()
+        var report = ImportReport()
+        for url in urls {
+            try Task.checkCancellation()
+            do {
+                if let song = try await importFile(url, to: root) { report.added.append(song) }
+                else { report.duplicates += 1 }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                let name = Self.clean(url.lastPathComponent)
+                report.rejected.append(.init(name: name.isEmpty ? "未命名文件" : name,
+                                             reason: (error as? PlayerIssue)?.message ?? "无法读取或保存文件，请检查本机容量和文件访问权限。"))
+            }
+        }
+        return report
+    }
+
+    func playbackAddress(for track: Track) throws -> PlaybackAddress {
+        guard track.isLocal, Self.isID(track.sourceId) else { throw Self.missing }
+        let entry = try musicDirectory().appendingPathComponent(track.sourceId, isDirectory: true)
+        let record = try storedSong(at: entry, id: track.sourceId)
+        return PlaybackAddress(url: mediaURL(in: entry, format: record.format), upgradedToHTTPS: false)
+    }
+
+    static func asset(at url: URL) -> AVURLAsset {
+        // 导入文件必须是独立音频，禁止容器引用其他本地文件或联网取流。
+        let policy = AVAssetReferenceRestrictions.forbidAll.rawValue
+        return AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: NSNumber(value: policy)])
+    }
+
+    func artwork(for track: Track) async throws -> Data? {
+        let url = try playbackAddress(for: track).url
+        let metadata = try await Self.asset(at: url).load(.commonMetadata)
+        for item in AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork) {
+            if let data = try? await item.load(.dataValue), data.count <= 4 * 1024 * 1024 { return data }
+        }
+        return nil
+    }
+
+    func remove(_ song: LocalSong) throws {
+        guard Self.isID(song.id) else { throw Self.missing }
+        let entry = try musicDirectory().appendingPathComponent(song.id, isDirectory: true)
+        _ = try storedSong(at: entry, id: song.id)
+        // 只处理应用自己的目录，不保存、更不删除用户选择的原文件路径。
+        try FileManager.default.removeItem(at: entry)
+    }
+
+    private func musicDirectory() throws -> URL {
+        if let directory { return directory }
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("LocalMusic", isDirectory: true)
+    }
+
+    private func importFile(_ url: URL, to root: URL) async throws -> LocalSong? {
+        guard url.isFileURL, let format = LocalSong.Format(rawValue: url.pathExtension.lowercased()) else {
+            throw PlayerIssue("暂只支持 MP3、M4A 和 FLAC 文件。")
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let stage = root.appendingPathComponent(".incoming-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: stage) }
+        let media = mediaURL(in: stage, format: format)
+        let id = try coordinateCopy(from: url, to: media)
+        let entry = root.appendingPathComponent(id, isDirectory: true)
+        if fm.fileExists(atPath: entry.path) {
+            if (try? storedSong(at: entry, id: id)) != nil { return nil }
+            let blocked = PlayerIssue("曲库已有一份不可读的同内容副本，未覆盖原数据。")
+            guard let indexed = try? songRecord(at: entry, id: id) else { throw blocked }
+            let destination = mediaURL(in: entry, format: indexed.format)
+            do { _ = try fm.attributesOfItem(atPath: destination.path); throw blocked }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                // 索引仍有效而音频缺失时，用完全相同内容补回副本，既有引用无需改写。
+                try Task.checkCancellation()
+                try fm.moveItem(at: media, to: destination)
+                return indexed
+            }
+        }
+        let song = try await inspect(media, id: id, format: format, nameHint: url.deletingPathExtension().lastPathComponent)
+        try Task.checkCancellation()
+        let data = try JSONEncoder().encode(song)
+        try data.write(to: stage.appendingPathComponent("song.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        // 同一个目录内原子移入；曲库不会看到只完成一半的音频或元数据。
+        try fm.moveItem(at: stage, to: entry)
+        return song
+    }
+
+    private func coordinateCopy(from url: URL, to media: URL) throws -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var coordinationError: NSError?, result: Result<String, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readableURL in
+            result = Result { try copyAndHash(readableURL, to: media) }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
+    }
+
+    private func copyAndHash(_ input: URL, to output: URL) throws -> String {
+        let fm = FileManager.default
+        let values = try input.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else { throw PlayerIssue("请选择音频文件，不支持文件夹或链接。") }
+        let tooLarge = PlayerIssue("单个文件不能超过 512 MiB。")
+        if let size = values.fileSize, size > Self.maximumFileSize { throw tooLarge }
+        guard fm.createFile(atPath: output.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        #if os(iOS)
+        try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: output.path)
+        #endif
+        let reader = try FileHandle(forReadingFrom: input)
+        defer { try? reader.close() }
+        let writer = try FileHandle(forWritingTo: output)
+        defer { try? writer.close() }
+        var hash = SHA256(), copied = 0
+        while let bytes = try reader.read(upToCount: 256 * 1024), !bytes.isEmpty {
+            try Task.checkCancellation()
+            copied += bytes.count
+            guard copied <= Self.maximumFileSize else { throw tooLarge }
+            hash.update(data: bytes)
+            try writer.write(contentsOf: bytes)
+        }
+        guard copied > 0 else { throw PlayerIssue("文件为空。") }
+        try writer.synchronize()
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func inspect(_ url: URL, id: String, format: LocalSong.Format, nameHint: String) async throws -> LocalSong {
+        let asset = Self.asset(at: url)
+        let invalid = PlayerIssue("文件损坏、受保护或不受系统播放器支持。")
+        let seconds: Int
+        do {
+            let playable = try await asset.load(.isPlayable)
+            let protected = try await asset.load(.hasProtectedContent)
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            let duration = try await asset.load(.duration).seconds
+            guard playable, !protected, !audioTracks.isEmpty, duration.isFinite, duration > 0, duration <= Double(Int32.max) else { throw invalid }
+            seconds = max(1, Int(duration.rounded()))
+        } catch {
+            try Task.checkCancellation()
+            throw invalid
+        }
+        let tags = (try? await asset.load(.commonMetadata)) ?? []
+        let title = await Self.tag(.commonIdentifierTitle, in: tags)
+        let artist = await Self.tag(.commonIdentifierArtist, in: tags)
+        let album = await Self.tag(.commonIdentifierAlbumName, in: tags)
+        let fallback = Self.clean(nameHint)
+        return LocalSong(id: id, title: title.isEmpty ? (fallback.isEmpty ? "未命名音频" : fallback) : title,
+                         artist: artist, album: album, seconds: seconds, format: format)
+    }
+
+    private static func tag(_ id: AVMetadataIdentifier, in items: [AVMetadataItem]) async -> String {
+        for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: id) {
+            if let value = try? await item.load(.stringValue) {
+                let text = clean(value)
+                if !text.isEmpty { return text }
+            }
+        }
+        return ""
+    }
+
+    private static func clean(_ text: String) -> String {
+        String(text.prefix(256)).split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func isID(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private func mediaURL(in entry: URL, format: LocalSong.Format) -> URL {
+        entry.appendingPathComponent("audio.\(format.rawValue)", isDirectory: false)
+    }
+
+    private func storedSong(at entry: URL, id: String) throws -> LocalSong {
+        let song = try songRecord(at: entry, id: id)
+        guard let audio = try? mediaURL(in: entry, format: song.format).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              audio.isRegularFile == true, audio.isSymbolicLink != true, (audio.fileSize ?? 0) > 0 else { throw Self.missing }
+        return song
+    }
+
+    private func songRecord(at entry: URL, id: String) throws -> LocalSong {
+        let metadata = entry.appendingPathComponent("song.json", isDirectory: false)
+        do {
+            let folder = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let record = try metadata.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard folder.isDirectory == true, folder.isSymbolicLink != true, record.isRegularFile == true,
+                  record.isSymbolicLink != true, let size = record.fileSize, (1...(32 * 1024)).contains(size) else { throw Self.missing }
+            let song = try JSONDecoder().decode(LocalSong.self, from: Data(contentsOf: metadata))
+            guard song.id == id, !song.title.isEmpty, (1...Int(Int32.max)).contains(song.seconds) else { throw Self.missing }
+            return song
+        } catch { throw Self.missing }
+    }
+}
+
+@MainActor
+final class LocalMusic: ObservableObject {
+    @Published private(set) var songs: [LocalSong] = []
+    @Published private(set) var busy = false
+    @Published private(set) var unavailable = 0
+    @Published private(set) var problem: String?
+    @Published private(set) var report: LocalMusicFiles.ImportReport?
+    private var loaded = false
+    let files: LocalMusicFiles
+
+    init(files: LocalMusicFiles = LocalMusicFiles()) { self.files = files }
+
+    func reload(force: Bool = false) async {
+        guard !busy, !loaded || force else { return }
+        busy = true; defer { busy = false }
+        await refresh()
+    }
+
+    func importFiles(_ urls: [URL]) async {
+        guard !busy, !urls.isEmpty else { return }
+        busy = true; defer { busy = false }
+        problem = nil; report = nil
+        let files = files
+        do {
+            report = try await Task.detached(priority: .userInitiated) { try await files.importFiles(urls) }.value
+            await refresh()
+        } catch { problem = (error as? PlayerIssue)?.message ?? "无法导入音频，已有曲目未更改。" }
+    }
+
+    func remove(_ song: LocalSong) {
+        guard !busy else { return }
+        do {
+            try files.remove(song)
+            songs.removeAll { $0.id == song.id }; problem = nil; report = nil
+        } catch { problem = "无法移除这份副本，原文件未更改。可刷新曲库后重试。" }
+    }
+
+    private func refresh() async {
+        let files = files
+        do {
+            let scanned = try await Task.detached(priority: .utility) { try files.scan() }.value
+            songs = scanned.songs.sorted { first, second in
+                let comparison = first.title.localizedStandardCompare(second.title)
+                return comparison == .orderedSame ? first.id < second.id : comparison == .orderedAscending
+            }
+            unavailable = scanned.unavailable; loaded = true; problem = nil
+        } catch { problem = "无法读取本地曲库，原数据未更改。" }
+    }
+}

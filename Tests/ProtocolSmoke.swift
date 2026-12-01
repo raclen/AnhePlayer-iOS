@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 // 替代远程目录/音源服务，不替换 Swift 网络适配器、JavaScriptCore 或异步回调。
@@ -262,8 +263,72 @@ enum ProtocolSmoke {
         try await checkPublicCharts(bridge: bridgeURL)
         try await checkPopularPlaylists()
         try await checkRadioCatalog(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkLocalMusic(mp3: file("Tests/fixtures/local/tagged.mp3"), flac: file("Tests/fixtures/local/sample.flac"),
+                                  m4a: file("AnhePlayer/Resources/dawn.m4a"), temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    @MainActor private static func checkLocalMusic(mp3: URL, flac: URL, m4a: URL, temp: URL) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let root = temp.appendingPathComponent("曲库", isDirectory: true)
+        let files = LocalMusicFiles(directory: root)
+        let empty = try files.scan()
+        precondition(empty.songs.isEmpty && empty.unavailable == 0)
+        let renamed = temp.appendingPathComponent("另一个文件名.MP3")
+        let malformed = temp.appendingPathComponent("损坏.flac")
+        let unsupported = temp.appendingPathComponent("错误.txt")
+        try fm.copyItem(at: mp3, to: renamed)
+        try Data("#EXTM3U\nhttps://fixture.invalid/audio\n".utf8).write(to: malformed)
+        try Data("text".utf8).write(to: unsupported)
+        let original = try Data(contentsOf: renamed)
+        let report = try await files.importFiles([mp3, malformed, flac, m4a, renamed, unsupported])
+        precondition(report.added.map(\.format) == [.mp3, .flac, .m4a] && report.duplicates == 1 && report.rejected.count == 2)
+        let tagged = report.added[0]
+        precondition(tagged.title == "Fixture Sunrise" && tagged.artist == "Fixture Artist" && tagged.album == "Fixture Album")
+        precondition(tagged.matches("sunrise ALBUM") && !tagged.matches("sunrise missing"))
+        precondition(report.added[2].title == "dawn" && report.added[2].seconds == 12)
+        let originalAfterImport = try Data(contentsOf: renamed)
+        precondition(original == originalAfterImport && tagged.track.sourceData == nil && tagged.track.isLocal)
+
+        let listeningURL = temp.appendingPathComponent("音乐历史.json"), playlistsURL = temp.appendingPathComponent("本地歌单.json")
+        let listening = ListeningLibrary(storageURL: listeningURL), playlists = LocalPlaylists(storageURL: playlistsURL)
+        let tracks = report.added.map(\.track)
+        let snapshot = ListeningLibrary.QueueSnapshot(tracks: tracks, index: 1, seconds: 0.5)
+        precondition(listening.storeQueue(snapshot) && playlists.create("离线测试", tracks: tracks))
+        listening.toggleFavorite(tagged.track); listening.recordPlayback(tagged.track)
+        let restored = ListeningLibrary(storageURL: listeningURL)
+        precondition(restored.queue == snapshot && restored.favorites == [tagged.track] && restored.recent.first?.track == tagged.track)
+        precondition(LocalPlaylists(storageURL: playlistsURL).lists.first?.tracks == tracks)
+
+        let restarted = LocalMusicFiles(directory: root)
+        let scan = try restarted.scan()
+        precondition(scan.songs.count == 3 && scan.unavailable == 0)
+        for track in restored.queue!.tracks {
+            let address = try restarted.playbackAddress(for: track)
+            precondition(address.url.isFileURL && address.url.deletingLastPathComponent().lastPathComponent == track.sourceId)
+            let asset = LocalMusicFiles.asset(at: address.url)
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            precondition(!audioTracks.isEmpty)
+        }
+        let savedURL = try restarted.playbackAddress(for: tagged.track).url
+        try fm.removeItem(at: savedURL)
+        let scannedMissing = try restarted.scan()
+        precondition(scannedMissing.unavailable == 1 && scannedMissing.songs.count == 2)
+        do { _ = try restarted.playbackAddress(for: tagged.track); preconditionFailure("缺失的副本不应解析成功") }
+        catch is PlayerIssue { }
+        let repaired = try await restarted.importFiles([renamed])
+        precondition(repaired.added == [tagged])
+        try restarted.remove(tagged)
+        precondition(fm.fileExists(atPath: renamed.path))
+        let addedAgain = try await restarted.importFiles([renamed])
+        precondition(addedAgain.added.first?.track == tagged.track)
+        let forged = Track(source: "local", sourceId: "../另一个文件名.MP3", title: "非法路径", artist: "", seconds: 1, sourceData: nil)
+        do { _ = try restarted.playbackAddress(for: forged); preconditionFailure("不应按队列中的任意路径访问文件") }
+        catch is PlayerIssue { }
+        print("本地音乐：MP3/M4A/FLAC 导入、标签、重复去重和离线队列引用通过")
     }
 
     @MainActor private static func checkRadioCatalog(temp: URL) async throws {

@@ -10,7 +10,7 @@ private enum ListeningCollection: Hashable {
 }
 
 struct LibraryView: View {
-    private enum Destination: Hashable { case sources, charts, popularPlaylists, radio, collection(ListeningCollection), playlists, playlist(UUID) }
+    private enum Destination: Hashable { case sources, charts, popularPlaylists, radio, localMusic, collection(ListeningCollection), playlists, playlist(UUID) }
     private enum SearchKind: String, CaseIterable, Identifiable {
         case songs = "歌曲", playlists = "歌单"
         var id: Self { self }
@@ -90,6 +90,7 @@ struct LibraryView: View {
                     NavigationLink(value: Destination.radio) { Label("在线电台", systemImage: "radio") }
                 }
                 Section("我的音乐") {
+                    NavigationLink(value: Destination.localMusic) { Label("本地音乐", systemImage: "folder") }
                     NavigationLink(value: Destination.collection(.favorites)) {
                         Label(ListeningCollection.favorites.title, systemImage: ListeningCollection.favorites.symbol)
                     }
@@ -123,6 +124,8 @@ struct LibraryView: View {
                 case .charts: ChartsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .popularPlaylists: PopularPlaylistsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .radio: RadioView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
+                case .localMusic:
+                    LocalMusicView(createPlaylist: { createPlaylist($0) }).safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .collection(let collection):
                     ListeningCollectionView(collection: collection, createPlaylist: { createPlaylist($0) })
                         .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }

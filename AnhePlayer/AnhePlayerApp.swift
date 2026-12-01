@@ -6,11 +6,12 @@ private final class AppState: ObservableObject {
     let listening: ListeningLibrary
     let playlists = LocalPlaylists()
     let radioFavorites = RadioFavorites()
+    let localMusic = LocalMusic()
     let player: Player
     init() {
         let sources = SourceLibrary(), listening = ListeningLibrary()
         self.sources = sources; self.listening = listening
-        player = Player(sources: sources, listening: listening)
+        player = Player(sources: sources, listening: listening, localMusic: localMusic.files)
     }
 }
 
@@ -22,7 +23,7 @@ struct AnhePlayerApp: App {
     var body: some Scene {
         WindowGroup {
             LibraryView().environmentObject(state.sources).environmentObject(state.player).environmentObject(state.listening)
-                .environmentObject(state.playlists).environmentObject(state.radioFavorites)
+                .environmentObject(state.playlists).environmentObject(state.radioFavorites).environmentObject(state.localMusic)
                 .onReceive(state.radioFavorites.$stations) { state.player.updateRadioFavorites($0) }
                 .task { await state.sources.restore() }
                 .onChange(of: scenePhase) { phase in

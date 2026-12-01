@@ -63,7 +63,7 @@ struct NowPlayingView: View {
                                 PlaybackLyrics(track: track, entryID: entry.id).id(track.id)
                                     .frame(height: 300)
                             } else {
-                                PlaybackArtwork(track: track, symbolSize: 72, cornerRadius: 28, loadRemote: true)
+                                PlaybackArtwork(track: track, symbolSize: 72, cornerRadius: 28, loadCover: true)
                                     .id(track.id)
                                     .aspectRatio(1, contentMode: .fit)
                                     .frame(maxWidth: 312)
@@ -278,10 +278,11 @@ private struct PlayerControl: View {
 }
 
 private struct PlaybackArtwork: View {
+    @EnvironmentObject private var localMusic: LocalMusic
     let track: Track
     let symbolSize: CGFloat
     let cornerRadius: CGFloat
-    var loadRemote = false
+    var loadCover = false
     @State private var cover: UIImage?
 
     var body: some View {
@@ -305,8 +306,11 @@ private struct PlaybackArtwork: View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .accessibilityHidden(true)
             .task {
-                guard loadRemote, let data = try? await SongArtwork.load(for: track), !Task.isCancelled else { return }
-                cover = UIImage(data: data)
+                guard loadCover else { return }
+                let data: Data?
+                if track.isLocal { data = try? await localMusic.files.artwork(for: track) }
+                else { data = try? await SongArtwork.load(for: track) }
+                if let data, !Task.isCancelled { cover = UIImage(data: data) }
             }
     }
 }
