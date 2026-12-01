@@ -26,8 +26,28 @@ private final class FixtureProtocol: URLProtocol {
             fixture = (200, "application/json", Data(#"{"code":200,"songs":[{"id":"002","name":"补全曲目","artists":[{"name":"乙"}],"duration":23000}]}"#.utf8))
         case ("c.y.qq.com", "GET", "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg")
             where query?.contains(URLQueryItem(name: "disstid", value: "713")) == true
+                && query?.contains(URLQueryItem(name: "song_num", value: "200")) == true
                 && request.value(forHTTPHeaderField: "Referer") == "https://y.qq.com/":
             fixture = (200, "application/json", Data(#"{"code":0,"cdlist":[{"disstid":700,"songlist":[]},{"disstid":713,"dissname":"QQ &amp; 公开歌单","total_song_num":"6","songlist":[{"songmid":"001AbC","songname":"首曲","singer":[{"name":"乙"}],"interval":100,"albummid":"00Album","albumid":7,"pay":{"token":"not-saved"}},null,{"songmid":"../invalid","songname":"无效"},{"songmid":"00Def","songname":"第二曲","interval":75},{"songmid":"001AbC","songname":"重复"}]}]}"#.utf8))
+        case ("nplserver.kuwo.cn", "GET", "/pl.svc")
+            where query?.contains(URLQueryItem(name: "pid", value: "803")) == true
+                && query?.contains(URLQueryItem(name: "rn", value: "50")) == true:
+            let page = query?.first(where: { $0.name == "pn" })?.value.flatMap { Int($0) } ?? -1
+            switch page {
+            case 0:
+                let rows = (1...50).map { #"{"id":"00\#($0)","name":"酷我 \#($0)","artist":"甲","duration":84,"albumpic":"http://img1.kuwo.cn/star/albumcover/a.jpg"}"# }.joined(separator: ",")
+                fixture = (200, "application/json", Data(#"{"result":"ok","id":803,"pn":0,"title":"酷我 &amp; 歌单","total":53,"musiclist":[\#(rows)]}"#.utf8))
+            case 1:
+                fixture = (200, "application/json", Data(#"{"result":"ok","id":803,"pn":1,"total":53,"musiclist":[{"id":"0050","name":"重复"},null,{"id":"0053","name":"实际末曲"}]}"#.utf8))
+            default:
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+        case ("mobiles.kugou.com", "GET", "/api/v3/special/song")
+            where query?.contains(URLQueryItem(name: "specialid", value: "804")) == true
+                && query?.contains(URLQueryItem(name: "page", value: "1")) == true:
+            fixture = (200, "application/json", Data(#"{"status":1,"data":{"total":2,"info":[{"hash":"0123456789ABCDEF0123456789ABCDEF","filename":"歌手甲 - <em>示例</em> - Live","duration":"120","trans_param":{"union_cover":"http://imge.kugou.com/stdmusic/{size}/cover.jpg"}},{"hash":"bad","filename":"无效"}]}}"#.utf8))
+        case ("mobiles.kugou.com", "GET", "/api/v3/special/info") where query?.contains(URLQueryItem(name: "specialid", value: "804")) == true:
+            fixture = (200, "application/json", Data(#"{"status":1,"data":{"specialid":804,"specialname":"酷狗公开歌单"}}"#.utf8))
         case ("fixture.invalid", "POST", "/resolve") where request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-www-form-urlencoded") == true:
             fixture = (200, "application/json", Data(#"{"url":"https://media.invalid/fixture.m4a"}"#.utf8))
         case ("fixture.invalid", "GET", "/download") where url.query == "version=1":
@@ -152,6 +172,7 @@ enum ProtocolSmoke {
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
         try await checkQQPlaylistImport(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkKugouKuwoPlaylistImport()
     }
 
     private static func checkQishuiCatalog(bridge: URL, legacy: MusicInfo) async throws {
@@ -439,6 +460,32 @@ enum ProtocolSmoke {
         let saved = try String(contentsOf: url, encoding: .utf8)
         precondition(!saved.contains("not-saved"))
         print("QQ 音乐公开歌单识别、目录映射、导入上限与追加去重：通过")
+    }
+
+    private static func checkKugouKuwoPlaylistImport() async throws {
+        let kwLink = "https://www.kuwo.cn/playlist_detail/803"
+        let kgLink = "https://www.kugou.com/yy/special/single/804.html"
+        precondition(KugouKuwoPlaylistImport.playlistID(kwLink, platform: .kuwo) == "803")
+        precondition(KugouKuwoPlaylistImport.playlistID("https://m.kuwo.cn/play_detail?pid=803", platform: .kuwo) == "803")
+        precondition(KugouKuwoPlaylistImport.playlistID(kgLink, platform: .kugou) == "804")
+        precondition(KugouKuwoPlaylistImport.playlistID("https://m.kugou.com/plist/list/804", platform: .kugou) == "804")
+        precondition(KugouKuwoPlaylistImport.playlistID("https://www.kuwo.cn.example/playlist_detail/803", platform: .kuwo) == nil)
+        precondition(KugouKuwoPlaylistImport.playlistID("https://www.kugou.com/song?id=804", platform: .kugou) == nil)
+        precondition(KugouKuwoPlaylistImport.playlistID("https://www.kugou.com/playlist?id=804&specialid=805", platform: .kugou) == nil)
+
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        let kw = try await PublicPlaylistImport.load(kwLink, idPlatform: .qq, using: session)
+        precondition(kw.title == "酷我 & 歌单" && kw.total == 53 && kw.tracks.count == 51)
+        precondition(kw.tracks.first?.id == "kw_001" && kw.tracks.last?.id == "kw_0053")
+        precondition(kw.tracks.first?.sourceData?.songmid == "001" && kw.tracks.first?.sourceData?.meta.picUrl == "https://img1.kuwo.cn/star/albumcover/a.jpg")
+        let kg = try await PublicPlaylistImport.load(kgLink, idPlatform: .netease, using: session)
+        let numeric = try await PublicPlaylistImport.load(" 00804 ", idPlatform: .kugou, using: session)
+        precondition(kg.title == "酷狗公开歌单" && kg.total == 2 && kg.tracks.count == 1 && numeric.tracks == kg.tracks)
+        let track = kg.tracks[0]
+        precondition(track.sourceData?.hash == "0123456789abcdef0123456789abcdef" && track.title == "示例 - Live" && track.artist == "歌手甲")
+        precondition(track.sourceData?.meta.picUrl == "https://imge.kugou.com/stdmusic/480/cover.jpg")
+        print("酷我、酷狗公开歌单的固定 HTTPS 目录、分页顺序、去重与曲目映射：通过")
     }
 
     @MainActor

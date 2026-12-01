@@ -63,7 +63,7 @@ private struct PlaylistImportView: View {
                         .disabled(request != nil || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if request != nil { ProgressView("正在读取歌单…") }
                     if preview == nil, let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
-                } footer: { Text("支持网易云和 QQ 音乐公开歌单，不支持短链接。最多导入前 200 首，只保存曲目信息，不下载音频。") }
+                } footer: { Text("支持网易云、QQ 音乐、酷我和酷狗公开歌单，不支持短链接。最多导入前 200 首，只保存曲目信息，不下载音频。") }
                 if let preview {
                     Section("预览") {
                         if preview.total > preview.tracks.count {

@@ -121,7 +121,7 @@ enum KugouKuwoCatalog {
         return CatalogPage(tracks: tracks, nextOffset: !rawRows.isEmpty && hasMore && next <= maximumOffset ? next : nil)
     }
 
-    private static func track(_ row: Object, platform: MusicPlatform) -> Track? {
+    static func track(_ row: Object, platform: MusicPlatform) -> Track? {
         let id: String, title: String, artist: String, album: String
         let albumID: String?, cover: URL?, seconds: Int, qualities: [MusicInfo.Quality]
         if platform == .kuwo {
@@ -138,18 +138,22 @@ enum KugouKuwoCatalog {
                 ?? kuwoCover(path: text(row, "web_artistpic_short"), type: "starheads")
             seconds = text(row, "DURATION", "duration").flatMap { Int($0) } ?? 0
             qualities = kuwoQualities(text(row, "N_MINFO", "MINFO") ?? "")
-        } else {
+        } else if platform == .kugou {
             guard let hash = text(row, "hash"), isHash(hash) else { return nil }
             id = hash.lowercased()
-            title = MusicText.display(text(row, "songname") ?? "")
-            artist = MusicText.display(text(row, "singername") ?? "")
-            album = MusicText.display(text(row, "album_name") ?? "")
+            let filename = text(row, "filename") ?? ""
+            let separator = filename.range(of: " - ")
+            let fallbackTitle = separator.map { String(filename[$0.upperBound...]) } ?? filename
+            let fallbackArtist = separator.map { String(filename[..<$0.lowerBound]) } ?? ""
+            title = MusicText.display(text(row, "songname", "songname_original", "audio_name") ?? fallbackTitle)
+            artist = MusicText.display(text(row, "singername", "author_name") ?? fallbackArtist)
+            album = MusicText.display(text(row, "album_name", "albumname", "remark") ?? "")
             albumID = text(row, "album_id")
-            cover = (text(row, "image") ?? (row["trans_param"] as? Object).flatMap { text($0, "union_cover") })
+            cover = (text(row, "image", "album_sizable_cover", "imgurl", "img") ?? (row["trans_param"] as? Object).flatMap { text($0, "union_cover") })
                 .flatMap { coverURL($0, platform: .kugou) }
             seconds = text(row, "duration").flatMap { Int($0) } ?? 0
             qualities = [.init(type: "128k")]
-        }
+        } else { return nil }
         guard !title.isEmpty else { return nil }
         let duration = max(0, min(seconds, Int(Int32.max)))
         let source = platform.rawValue
