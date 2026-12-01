@@ -32,7 +32,7 @@
 
 ## 首版兼容范围
 
-- 目录与取流分开：网易云免登录搜索一次最多 15 首；搜索不解析播放地址。队列条目保留 `source / sourceId / sourceData`；`wy`、`songmid`、`musicId`、`meta.songId` 等字段按 Android 端格式传给脚本，歌曲 ID 使用字符串。
+- 目录与取流分开：网易云免登录搜索每页最多 15 首，可在结果底部点「加载更多歌曲」或重试。翻页不会改变已经开始播放的队列。搜索不解析播放地址。队列条目保留 `source / sourceId / sourceData`；`wy`、`songmid`、`musicId`、`meta.songId` 等字段按 Android 端格式传给脚本，歌曲 ID 使用字符串。
 - 音源需要声明 `wy` 的 `musicUrl`、注册 `lx.on('request', …)`，并支持当前目录条目的 `128k`。支持 UTF-8 `.js`（最大 2 MB）、异步 `inited`、Promise、`setTimeout/clearTimeout`、`lx.request` 回调、JSON/文本/表单请求、buffer、MD5 和 AES-128-CBC/ECB。播放地址须是字符串，不能是需另带鉴权头的对象。如果音源返回 `http://` 音频地址，客户端只替换协议为 `https://` 后交给播放器；服务端不支持 HTTPS 时不会回退到 HTTP。脚本下载和 `lx.request` 仍只允许 HTTPS；依赖明文 HTTP、RSA、zlib、二进制网络响应、Node 模块或浏览器 DOM 的脚本不在兼容范围。
 - 脚本仅保存在本机应用目录；导入成功前不替换旧脚本。网络使用隔离的临时会话，不共享系统账号或 Cookie，不向日志打印脚本内容、播放地址或请求头。**只导入自己信任的脚本**：它会在本机执行并可联网，超时提示不是对不可信代码的完整隔离。
 - 播放使用 `AVQueuePlayer`，提前解析下一首，使用系统后台音频、控制中心及耳机遥控。没有内置第三方取流服务，也不保证所有音源或音频编码都能被 iPhone 播放。用户歌单、登录、下载和本地曲库导入尚不支持。

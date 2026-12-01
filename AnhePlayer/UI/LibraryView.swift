@@ -19,6 +19,8 @@ struct LibraryView: View {
     @State private var rows: [Track] = []
     @State private var message: String?
     @State private var searching = false
+    @State private var nextOffset: Int?
+    @State private var failedOffset: Int?
     @State private var request: Task<Void, Never>?
     @State private var path: [Destination] = []
     @State private var incomingSource: URL?
@@ -36,14 +38,20 @@ struct LibraryView: View {
                         Button("搜索", action: search).buttonStyle(.borderless)
                             .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searching)
                     }
-                    if searching { ProgressView("正在搜索…") }
-                    if let message { Text(message).foregroundStyle(.secondary) }
                     if !rows.isEmpty {
                         Button { player.play(rows, from: 0) } label: { Label("按顺序播放这 \(rows.count) 首", systemImage: "play.fill") }
                         ForEach(rows) { track in
                             Button { if let i = rows.firstIndex(of: track) { player.play(rows, from: i) } } label: { trackLabel(track) }
                                 .contextMenu { TrackActions(track: track) }
                         }
+                    }
+                    if searching { ProgressView(rows.isEmpty ? "正在搜索…" : "正在加载更多…") }
+                    if let message { Text(message).foregroundStyle(.secondary) }
+                    if let failedOffset {
+                        Button { loadPage(at: failedOffset) } label: { Label("重试", systemImage: "arrow.clockwise") }
+                    } else if let nextOffset {
+                        Button { loadPage(at: nextOffset) } label: { Label("加载更多歌曲", systemImage: "arrow.down.circle") }
+                            .disabled(searching)
                     }
                 }
                 Section("我的音乐") {
@@ -78,7 +86,7 @@ struct LibraryView: View {
                         .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 }
             }
-            .onChange(of: query) { _ in request?.cancel(); rows = []; searching = false; message = nil }
+            .onChange(of: query) { _ in resetSearch() }
             .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
         }
         .sheet(isPresented: $showNowPlaying) {
@@ -122,19 +130,34 @@ struct LibraryView: View {
     }
 
     private func search() {
+        editing = false
+        resetSearch()
+        loadPage(at: 0)
+    }
+
+    private func resetSearch() {
+        request?.cancel(); request = nil; rows = []; searching = false
+        message = nil; nextOffset = nil; failedOffset = nil
+    }
+
+    private func loadPage(at offset: Int) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        editing = false; request?.cancel(); searching = true; rows = []; message = nil
+        guard !text.isEmpty, !searching else { return }
+        editing = false; searching = true; message = nil; failedOffset = nil
         request = Task { @MainActor in
             do {
-                let result = try await NeteaseCatalog.search(text)
+                let result = try await NeteaseCatalog.search(text, offset: offset)
                 guard !Task.isCancelled else { return }
-                rows = result; message = result.isEmpty ? "没有找到匹配的歌曲。" : nil
+                var seen = Set(rows.map(\.id))
+                rows.append(contentsOf: result.tracks.filter { seen.insert($0.id).inserted })
+                nextOffset = result.nextOffset
+                if rows.isEmpty && nextOffset == nil { message = "没有找到匹配的歌曲。" }
             } catch {
                 guard !Task.isCancelled else { return }
                 message = (error as? PlayerIssue)?.message ?? "网络请求失败，请检查连接后重试。"
+                failedOffset = offset
             }
-            searching = false
+            searching = false; request = nil
         }
     }
 }

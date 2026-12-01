@@ -43,12 +43,13 @@ private final class FixtureProtocol: URLProtocol {
 enum ProtocolSmoke {
     static func main() async throws {
         func file(_ name: String) -> URL { URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(name) }
-        let rows = try NeteaseCatalog.parse(Data(contentsOf: file("Tests/fixtures/catalog.json")))
+        let rows = try NeteaseCatalog.parse(Data(contentsOf: file("Tests/fixtures/catalog.json"))).tracks
         precondition(rows.count == 2 && rows[0].artist == "甲 / 乙" && rows[0].sourceId == "9007199254740993" && rows[1].sourceId == "002")
         let info = rows[0].sourceData!
         precondition(info.meta.songId == info.musicId && info.interval == "00:12")
         let search = try NeteaseCatalog.request(for: " A+B & 音乐 ")
         precondition(search.url!.absoluteString.contains("A%2BB"))
+        try checkCatalogPagination()
         let form = try Web.scriptRequest(url: "https://fixture.invalid", options: ["method":"POST", "form":["value":"A+B & 音乐"]])
         precondition(String(decoding: form.httpBody!, as: UTF8.self) == "value=A%2BB%20%26%20%E9%9F%B3%E4%B9%90")
         precondition(Web.secureURL("https://user@fixture.invalid") == nil && Web.secureURL("http://fixture.invalid") == nil)
@@ -65,6 +66,18 @@ enum ProtocolSmoke {
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    private static func checkCatalogPagination() throws {
+        let request = try NeteaseCatalog.request(for: "测试", offset: 15)
+        precondition(request.url?.query?.contains("offset=15") == true)
+        let first = try NeteaseCatalog.parse(Data(#"{"code":200,"result":{"songCount":18,"songs":[{"id":"001","name":"首曲"},{"id":"001","name":"重复"},{"id":"002"}]}}"#.utf8))
+        precondition(first.tracks.map(\.sourceId) == ["001"] && first.nextOffset == 3)
+        let last = try NeteaseCatalog.parse(Data(#"{"code":200,"result":{"songCount":18,"songs":[{"id":"017","name":"十七"},{"id":"018","name":"十八"}]}}"#.utf8), offset: 16)
+        precondition(last.tracks.count == 2 && last.nextOffset == nil)
+        let empty = try NeteaseCatalog.parse(Data(#"{"code":200,"result":{"songCount":18,"songs":[]}}"#.utf8), offset: 15)
+        precondition(empty.tracks.isEmpty && empty.nextOffset == nil)
+        print("网易云搜索按服务端条目数翻页，重复或缺项不影响偏移量：通过")
     }
 
     private static func checkNeteasePresentation(track: Track) throws {
