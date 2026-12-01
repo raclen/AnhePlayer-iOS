@@ -49,6 +49,7 @@ private final class FixtureProtocol: URLProtocol {
 enum ProtocolSmoke {
     static func main() async throws {
         checkPlaybackOrder()
+        checkListOrdering()
         func file(_ name: String) -> URL { URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(name) }
         let rows = try NeteaseCatalog.parse(Data(contentsOf: file("Tests/fixtures/catalog.json"))).tracks
         precondition(rows.count == 2 && rows[0].artist == "甲 / 乙" && rows[0].sourceId == "9007199254740993" && rows[1].sourceId == "002")
@@ -100,6 +101,15 @@ enum ProtocolSmoke {
         print("播放顺序：列表循环、单曲循环、随机顺序恢复与编辑通过")
     }
 
+    private static func checkListOrdering() {
+        let rows = ["a", "b", "c", "d", "e"]
+        precondition(ListOrdering.moving(rows, from: IndexSet(integer: 0), to: 5) == ["b", "c", "d", "e", "a"])
+        precondition(ListOrdering.moving(rows, from: IndexSet([2, 4]), to: 1) == ["a", "c", "e", "b", "d"])
+        precondition(ListOrdering.moving(rows, from: IndexSet(integer: 2), to: 3) == rows)
+        precondition(ListOrdering.moving(rows, from: IndexSet(integer: 5), to: 0) == nil)
+        precondition(ListOrdering.moving(rows, from: IndexSet(integer: 1), to: 6) == nil)
+    }
+
     private static func checkNeteasePlaylistImport() async throws {
         let link = "https://music.163.com/#/playlist?id=713"
         for input in [" 713 ", link, "http://music.163.com/playlist?id=713", "https://y.music.163.com/m/playlist/713"] {
@@ -135,6 +145,8 @@ enum ProtocolSmoke {
         let restored = LocalPlaylists(storageURL: url)
         precondition(restored.lists.first?.id == id && restored.lists.first?.name == "新的名称")
         precondition(restored.lists.first?.tracks == tracks && restored.lists.first?.tracks[1].sourceData?.musicId == "002")
+        restored.moveTracks(in: id, from: IndexSet(integer: 1), to: 0)
+        precondition(LocalPlaylists(storageURL: url).lists.first?.tracks == [tracks[1], tracks[0]])
         restored.removeTrack(tracks[0].id, from: id)
         precondition(LocalPlaylists(storageURL: url).lists.first?.tracks == [tracks[1]])
         restored.remove(id)

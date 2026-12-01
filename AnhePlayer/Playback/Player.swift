@@ -26,6 +26,11 @@ final class Player: ObservableObject {
     var canGoBack: Bool { skipTarget(-1) != nil }
     var canGoForward: Bool { skipTarget(1) != nil }
     private var entryIDs: [UUID] { queue.map(\.id) }
+    var visibleQueue: [QueueEntry] {
+        guard mode == .shuffle else { return queue }
+        let lookup = Dictionary(uniqueKeysWithValues: queue.map { ($0.id, $0) })
+        return order.traversal(in: entryIDs).compactMap { lookup[$0] }
+    }
 
     private struct ResolvedItem {
         let entryID: UUID
@@ -172,6 +177,19 @@ final class Player: ObservableObject {
             let position = successor ?? max(0, min(removed, updated.count - 1))
             order.reconcile(with: updated.map(\.id), current: id)
             loadQueue(updated, at: position, autoplay: wantsPlay && successor != nil)
+        } else {
+            editQueue(updated, keeping: currentEntry.id)
+        }
+    }
+
+    func moveQueueEntries(from offsets: IndexSet, to destination: Int) {
+        syncCurrentIndex()
+        guard let currentEntry, let updated = ListOrdering.moving(visibleQueue, from: offsets, to: destination) else { return }
+        if mode == .shuffle {
+            let positions = Dictionary(uniqueKeysWithValues: queue.enumerated().map { ($0.element.id, $0.offset) })
+            let permutation = updated.compactMap { positions[$0.id] }
+            order = PlaybackOrder(.shuffle, ids: entryIDs, current: currentEntry.id, savedOrder: permutation)
+            editQueue(queue, keeping: currentEntry.id)
         } else {
             editQueue(updated, keeping: currentEntry.id)
         }

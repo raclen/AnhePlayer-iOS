@@ -1,5 +1,18 @@
 import Foundation
 
+enum ListOrdering {
+    static func moving<Element>(_ rows: [Element], from offsets: IndexSet, to destination: Int) -> [Element]? {
+        guard !offsets.isEmpty, (0...rows.count).contains(destination),
+              offsets.allSatisfy({ rows.indices.contains($0) }) else { return nil }
+        let moving = offsets.map { rows[$0] }
+        var remaining = rows.enumerated().filter { !offsets.contains($0.offset) }.map(\.element)
+        // SwiftUI 的目标位置来自移动前的列表，需要扣掉原先在其前方的移动项。
+        let insertion = destination - offsets.filter { $0 < destination }.count
+        remaining.insert(contentsOf: moving, at: insertion)
+        return remaining
+    }
+}
+
 enum PlaybackMode: String, CaseIterable, Codable, Hashable {
     case sequential, repeatAll, repeatOne, shuffle
 

@@ -290,7 +290,7 @@ struct QueueView: View {
     var body: some View {
         List {
             if player.queue.isEmpty { Text("播放队列为空").foregroundStyle(.secondary) }
-            ForEach(player.queue) { entry in
+            ForEach(player.visibleQueue) { entry in
                 let isCurrent = player.currentEntry?.id == entry.id
                 Button { player.selectQueueEntry(entry.id) } label: {
                     HStack {
@@ -305,10 +305,18 @@ struct QueueView: View {
                     }
                 }
             }
+            .onMove(perform: player.moveQueueEntries)
+            if player.mode == .shuffle, !player.queue.isEmpty {
+                Text("当前显示随机播放顺序，编辑不会改变原来的顺序。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .navigationTitle("播放队列").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { PlaybackModeMenu() }
+            ToolbarItemGroup(placement: .primaryAction) {
+                PlaybackModeMenu()
+                if player.queue.count > 1 { EditButton() }
+            }
         }
     }
 }

@@ -135,13 +135,15 @@ struct PlaylistDetailView: View {
                             }
                         }
                     }
+                    .onMove { playlists.moveTracks(in: id, from: $0, to: $1) }
                 }
             }
         }
         .navigationTitle(playlist?.name ?? "歌单").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let playlist {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if playlist.tracks.count > 1 { EditButton() }
                     Menu {
                         Button { renamed = playlist.name; showRename = true } label: { Label("重命名", systemImage: "pencil") }
                         Button(role: .destructive) { showDelete = true } label: { Label("删除歌单", systemImage: "trash") }

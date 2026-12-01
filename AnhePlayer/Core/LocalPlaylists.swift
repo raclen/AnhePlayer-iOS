@@ -93,5 +93,13 @@ final class LocalPlaylists: ObservableObject {
         }
     }
 
+    func moveTracks(in id: UUID, from offsets: IndexSet, to destination: Int) {
+        edit {
+            guard let index = $0.firstIndex(where: { $0.id == id }),
+                  let updated = ListOrdering.moving($0[index].tracks, from: offsets, to: destination) else { return }
+            $0[index].tracks = updated
+        }
+    }
+
     func remove(_ id: UUID) { edit { $0.removeAll { $0.id == id } } }
 }
