@@ -9,8 +9,10 @@ struct OfflineDownloadsLinkLabel: View {
             if let job = downloads.job {
                 Text(job.cancelling ? "正在取消…" : "正在下载《\(job.track.title)》")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            } else if downloads.failure != nil {
-                Text("有一首下载失败，可查看原因并重试").font(.caption).foregroundStyle(.secondary)
+            } else if !downloads.waiting.isEmpty {
+                Text("\(downloads.waiting.count) 首等待下载").font(.caption).foregroundStyle(.secondary)
+            } else if !downloads.failures.isEmpty {
+                Text("\(downloads.failures.count) 首下载失败，可查看原因并重试").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -28,15 +30,8 @@ struct OfflineDownloadsView: View {
         let bytes = items.reduce(Int64(0)) { $0 + $1.storedBytes }
         List {
             if let job = downloads.job { activeDownload(job) }
-            if let failure = downloads.failure {
-                Section("下载失败") {
-                    Text(failure.track.title).lineLimit(2)
-                    Text(failure.message).font(.caption).foregroundStyle(.secondary)
-                    Button { downloads.start(failure.track) } label: { Label("重新下载", systemImage: "arrow.clockwise") }
-                        .disabled(downloads.loading || downloads.job != nil)
-                    Button("关闭提示", role: .cancel) { downloads.dismissFailure() }
-                }
-            }
+            if !downloads.waiting.isEmpty { waitingDownloads }
+            if !downloads.failures.isEmpty { failedDownloads }
             Section {
                 if downloads.loading { ProgressView("正在读取离线副本…") }
                 if let problem = downloads.storeProblem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary) }
@@ -64,7 +59,7 @@ struct OfflineDownloadsView: View {
             } header: {
                 Text("\(tracks.count) 首可用 · 音频占用 \(sizeLabel(bytes))")
             } footer: {
-                Text("长按在线歌曲可下载。请仅保存获准下载的音频；首版每次一首，不支持后台续传。不影响原收藏或歌单。")
+                Text("长按在线歌曲可下载，也可在歌单中批量加入。请仅保存获准下载的音频；队列按顺序逐首下载，不支持后台续传。")
             }
         }
         .navigationTitle("已下载")
@@ -72,7 +67,7 @@ struct OfflineDownloadsView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { Task { await downloads.reload(force: true) } } label: { Label("刷新离线下载", systemImage: "arrow.clockwise") }
-                    .disabled(downloads.loading || downloads.job != nil)
+                    .disabled(downloads.loading || downloads.job != nil || !downloads.waiting.isEmpty)
             }
         }
         .task { await downloads.reload() }
@@ -103,7 +98,40 @@ struct OfflineDownloadsView: View {
                     } else { ProgressView("正在校验音频…") }
                 } else { ProgressView("已接收 \(sizeLabel(progress.received))") }
             } else { ProgressView("正在从音源获取地址…") }
-            Button("取消下载", role: .cancel) { downloads.cancel() }.disabled(job.cancelling)
+            Button("取消下载", role: .cancel) { downloads.cancel(job.id) }.disabled(job.cancelling)
+        }
+    }
+
+    private var waitingDownloads: some View {
+        Section {
+            ForEach(downloads.waiting) { track in
+                HStack(spacing: 16) {
+                    trackLabel(track)
+                    Button { downloads.removeWaiting(track.id) } label: {
+                        Image(systemName: "xmark.circle").accessibilityLabel("移出下载队列")
+                    }.buttonStyle(.borderless)
+                }
+            }
+        } header: {
+            Text("等待下载（\(downloads.waiting.count) 首）")
+        } footer: {
+            Text("按添加顺序逐首下载；离开 App 后不会启动下一首。")
+        }
+    }
+
+    private var failedDownloads: some View {
+        Section("下载失败（\(downloads.failures.count) 首）") {
+            ForEach(downloads.failures) { failure in
+                VStack(alignment: .leading, spacing: 6) {
+                    trackLabel(failure.track)
+                    Text(failure.message).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 20) {
+                        Button { downloads.enqueue([failure.track]) } label: { Label("重试", systemImage: "arrow.clockwise") }
+                            .disabled(!downloads.canEnqueue || downloads.remainingCapacity == 0)
+                        Button("清除提示") { downloads.dismissFailure(failure.id) }
+                    }.buttonStyle(.borderless)
+                }
+            }
         }
     }
 

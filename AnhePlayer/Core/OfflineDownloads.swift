@@ -283,22 +283,36 @@ struct OfflineDownloadFiles: Sendable {
 @MainActor
 final class OfflineDownloads: ObservableObject {
     struct Job {
+        let id = UUID()
         let track: Track
         var progress: OfflineDownloadFiles.Progress?
         var cancelling = false
     }
-    struct Failure {
+    struct Failure: Identifiable {
         let track: Track
         let message: String
+        var id: String { track.id }
+    }
+    struct Batch {
+        fileprivate(set) var tracks: [Track] = []
+        fileprivate(set) var saved = 0
+        fileprivate(set) var queued = 0
+        fileprivate(set) var unsupported = 0
+        fileprivate(set) var unavailable = 0
+        fileprivate(set) var duplicates = 0
+        fileprivate(set) var overCapacity = 0
     }
 
+    static let queueLimit = 200
     @Published private(set) var items: [OfflineDownloadFiles.Item] = []
     @Published private(set) var job: Job?
-    @Published private(set) var failure: Failure?
+    @Published private(set) var waiting: [Track] = []
+    @Published private(set) var failures: [Failure] = []
     @Published private(set) var loading = false
     @Published private(set) var storeProblem: String?
     @Published private(set) var unreadable = 0
-    private var loaded = false
+    @Published private var loaded = false
+    private var isForeground = true
     private var task: Task<Void, Never>?
     private let sources: SourceLibrary
     private let session: URLSession
@@ -312,7 +326,7 @@ final class OfflineDownloads: ObservableObject {
     }
 
     func reload(force: Bool = false) async {
-        guard !loading, task == nil, !loaded || force else { return }
+        guard !loading, task == nil, waiting.isEmpty, !loaded || force else { return }
         loading = true; defer { loading = false }
         let files = files
         do {
@@ -321,38 +335,92 @@ final class OfflineDownloads: ObservableObject {
         } catch { storeProblem = "无法读取离线下载，已有数据未更改。" }
     }
 
+    var canEnqueue: Bool { loaded && !loading }
+    var remainingCapacity: Int { Self.queueLimit - waiting.count - (job == nil ? 0 : 1) }
+
     func item(for track: Track) -> OfflineDownloadFiles.Item? { items.first { $0.id == track.id } }
 
-    func start(_ track: Track) {
-        guard !loading, task == nil, item(for: track) == nil, OfflineDownloadFiles.canDownload(track) else { return }
-        job = Job(track: track); failure = nil
+    func preview(_ tracks: [Track]) -> Batch {
+        let existing = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.available) })
+        var scheduled = Set(waiting.map(\.id))
+        if let job { scheduled.insert(job.track.id) }
+        let capacity = remainingCapacity
+        var seen = Set<String>(), batch = Batch()
+        for track in tracks {
+            guard OfflineDownloadFiles.canDownload(track) else { batch.unsupported += 1; continue }
+            guard seen.insert(track.id).inserted else { batch.duplicates += 1; continue }
+            if let available = existing[track.id] {
+                if available { batch.saved += 1 } else { batch.unavailable += 1 }
+            } else if scheduled.contains(track.id) {
+                batch.queued += 1
+            } else if batch.tracks.count >= capacity {
+                batch.overCapacity += 1
+            } else {
+                batch.tracks.append(track)
+            }
+        }
+        return batch
+    }
+
+    @discardableResult func enqueue(_ tracks: [Track]) -> Int {
+        guard canEnqueue else { return 0 }
+        let accepted = preview(tracks).tracks
+        guard !accepted.isEmpty else { return 0 }
+        let ids = Set(accepted.map(\.id))
+        failures.removeAll { ids.contains($0.id) }
+        waiting.append(contentsOf: accepted)
+        startNext()
+        return accepted.count
+    }
+
+    func setForeground(_ foreground: Bool) {
+        isForeground = foreground
+        if foreground { startNext() }
+    }
+
+    private func startNext() {
+        guard isForeground, task == nil, !waiting.isEmpty else { return }
+        let active = Job(track: waiting.removeFirst())
+        let track = active.track, id = active.id
+        job = active
         task = Task { [weak self] in
             guard let self else { return }
-            defer { self.job = nil; self.task = nil }
+            defer {
+                // 先清理旧任务和暂存文件，再启动下一首；失败和取消都不阻塞队列。
+                self.job = nil; self.task = nil
+                self.startNext()
+            }
             do {
+                try Task.checkCancellation()
                 let address = try await self.sources.playbackAddress(for: track)
                 let staged = try await self.files.stage(track, from: address.url, using: self.session) { [weak self] progress in
-                    await self?.update(progress)
+                    await self?.update(progress, for: id)
                 }
                 defer { self.files.discard(staged) }
                 let item = try self.files.commit(staged)
                 self.items.insert(item, at: 0)
             } catch {
                 if !Task.isCancelled {
-                    self.failure = Failure(track: track, message: (error as? PlayerIssue)?.message ?? "下载失败，请检查网络及设备剩余空间后重试。")
+                    self.failures.append(Failure(track: track, message: (error as? PlayerIssue)?.message ?? "下载失败，请检查网络及设备剩余空间后重试。"))
                 }
             }
         }
     }
 
-    private func update(_ progress: OfflineDownloadFiles.Progress) { job?.progress = progress }
+    private func update(_ progress: OfflineDownloadFiles.Progress, for id: UUID) {
+        guard job?.id == id, job?.cancelling == false else { return }
+        job?.progress = progress
+    }
 
-    func cancel() {
+    func cancel(_ id: UUID) {
+        guard job?.id == id else { return }
         job?.cancelling = true
         task?.cancel()
     }
 
-    func dismissFailure() { failure = nil }
+    func removeWaiting(_ id: String) { waiting.removeAll { $0.id == id } }
+
+    func dismissFailure(_ id: String) { failures.removeAll { $0.id == id } }
 
     func remove(_ item: OfflineDownloadFiles.Item) {
         guard !loading else { return }

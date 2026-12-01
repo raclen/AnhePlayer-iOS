@@ -365,7 +365,12 @@ enum ProtocolSmoke {
         // 走真实音源回调、下载状态和发布流程，而不使用真实的外部服务。
         let script = temp.appendingPathComponent("offline-fixture.js")
         try Data("""
-            lx.on(lx.EVENT_NAMES.request, () => 'https://offline.fixture.invalid/second?sig=do-not-persist');
+            let attempts = 0;
+            lx.on(lx.EVENT_NAMES.request, ({ info }) => {
+                const id = info.musicInfo.meta.songId;
+                const path = id === 'reject' || (id === 'retry' && attempts++ === 0) ? 'no-store' : 'second';
+                return `https://offline.fixture.invalid/${path}?sig=do-not-persist`;
+            });
             lx.send(lx.EVENT_NAMES.inited, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } });
             """.utf8).write(to: script)
         let sources = SourceLibrary(storageURL: temp.appendingPathComponent("active.json"), bridgeURL: bridge)
@@ -373,14 +378,58 @@ enum ProtocolSmoke {
         guard case .imported? = sources.feedback else { preconditionFailure("测试音源未启用") }
         let downloader = OfflineDownloads(sources: sources, files: files, session: session)
         await downloader.reload()
-        downloader.start(second)
-        for _ in 0..<400 where downloader.job != nil { try await Task.sleep(nanoseconds: 25_000_000) }
-        precondition(downloader.job == nil && downloader.failure == nil && downloader.items.count == 2,
-                     downloader.failure?.message ?? "下载未完成")
+        func fixtureTrack(_ id: String) -> Track {
+            NeteaseCatalog.track(from: ["id": id, "name": id, "dt": 12_000])!
+        }
+        func waitForDownloads() async throws {
+            for _ in 0..<400 {
+                if downloader.job == nil { return }
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            throw PlayerIssue("下载队列没有在预期时间内完成。")
+        }
+        let retried = fixtureTrack("retry"), rejected = fixtureTrack("reject"), third = fixtureTrack("third")
+        let removed = fixtureTrack("removed"), cancelled = fixtureTrack("cancelled")
+        let oversized = (0...OfflineDownloads.queueLimit).map { fixtureTrack("extra-\($0)") }
+        let capacity = downloader.preview(oversized)
+        precondition(capacity.tracks == Array(oversized.dropLast()) && capacity.overCapacity == 1)
+
+        downloader.setForeground(false)
+        let requested = [first, cancelled, retried, second, removed, rejected, third, first, second, Track.samples[0]]
+        let preview = downloader.preview(requested)
+        precondition(preview.tracks == [cancelled, retried, second, removed, rejected, third])
+        precondition(preview.saved == 1 && preview.unsupported == 1 && preview.duplicates == 2)
+        precondition(downloader.job == nil && downloader.waiting.isEmpty)
+        precondition(downloader.enqueue(requested) == 6 && downloader.job == nil && downloader.waiting == preview.tracks)
+        downloader.removeWaiting(removed.id)
+        downloader.setForeground(true)
+        let cancelledJob = downloader.job!.id
+        precondition(downloader.job?.track == cancelled && downloader.preview([cancelled, second]).queued == 2)
+        precondition(downloader.enqueue([first, cancelled, second]) == 0)
+        downloader.setForeground(false)
+        downloader.cancel(cancelledJob)
+        try await waitForDownloads()
+        precondition(downloader.waiting == [retried, second, rejected, third] && downloader.failures.isEmpty)
+
+        downloader.setForeground(true)
+        precondition(downloader.job?.track == retried)
+        downloader.cancel(cancelledJob)
+        precondition(downloader.job?.cancelling == false)
+        try await waitForDownloads()
+        precondition(downloader.waiting.isEmpty && downloader.failures.map(\.track) == [retried, rejected])
+        precondition(downloader.failures.allSatisfy { $0.message.contains("不保存") })
+        precondition(downloader.items.map(\.record.track) == [third, second, first])
+        precondition(files.address(for: removed) == nil && files.address(for: cancelled) == nil)
+
+        precondition(downloader.enqueue([retried]) == 1)
+        try await waitForDownloads()
+        precondition(downloader.failures.map(\.track) == [rejected] && downloader.item(for: retried)?.available == true)
+        downloader.dismissFailure(rejected.id)
+        precondition(downloader.failures.isEmpty)
 
         let restarted = OfflineDownloadFiles(directory: root)
         let scan = try restarted.scan()
-        precondition(scan.unreadable == 0 && Set(scan.items.map(\.id)) == Set([first.id, second.id]))
+        precondition(scan.unreadable == 0 && Set(scan.items.map(\.id)) == Set([first.id, second.id, third.id, retried.id]))
         let restoredPlaylist = LocalPlaylists(storageURL: playlistURL).lists[0].tracks
         let restoredLibrary = ListeningLibrary(storageURL: listeningURL)
         precondition(restoredPlaylist == [first, second] && restoredLibrary.favorites == [first] && restoredLibrary.queue?.tracks == restoredPlaylist)
@@ -397,12 +446,14 @@ enum ProtocolSmoke {
         try Data([0x00]).write(to: firstFile)
         let unavailable = try restarted.scan().items.first { $0.id == first.id }
         precondition(unavailable?.available == false && restarted.address(for: first) == nil)
+        await downloader.reload(force: true)
+        precondition(downloader.preview([first]).unavailable == 1 && downloader.enqueue([first]) == 0)
         try restarted.remove(saved.record)
         precondition(restarted.address(for: first) == nil && restarted.address(for: second) != nil)
         let fallback = try await sources.playbackAddress(for: first, offlineDownloads: restarted)
         precondition(!fallback.url.isFileURL)
         precondition(LocalPlaylists(storageURL: playlistURL).lists[0].tracks == restoredPlaylist && ListeningLibrary(storageURL: listeningURL).favorites == [first])
-        print("单曲下载：HTTPS 流式校验、失败清理、取消、原歌单及队列离线解析、副本移除与在线回退验证通过")
+        print("离线下载：HTTPS 流式校验、队列顺序与去重、取消、单曲失败继续和重试、原歌单离线解析及在线回退验证通过")
     }
 
     @MainActor private static func checkLocalMusic(mp3: URL, flac: URL, m4a: URL, temp: URL) async throws {

@@ -342,12 +342,14 @@ struct TrackActions: View {
                 Button {} label: { Label(item.available ? "已下载" : "副本不可用，请到「已下载」处理", systemImage: item.available ? "checkmark.circle" : "exclamationmark.circle") }
                     .disabled(true)
             } else if let job = downloads.job, job.track.id == track.id {
-                Button { downloads.cancel() } label: { Label(job.cancelling ? "正在取消…" : "取消下载", systemImage: "xmark.circle") }
+                Button { downloads.cancel(job.id) } label: { Label(job.cancelling ? "正在取消…" : "取消下载", systemImage: "xmark.circle") }
                     .disabled(job.cancelling)
+            } else if downloads.waiting.contains(where: { $0.id == track.id }) {
+                Button { downloads.removeWaiting(track.id) } label: { Label("移出下载队列", systemImage: "xmark.circle") }
             } else {
-                let retry = downloads.failure?.track.id == track.id
-                Button { downloads.start(track) } label: { Label(retry ? "重新下载" : "下载歌曲", systemImage: "arrow.down.circle") }
-                    .disabled(downloads.loading || downloads.job != nil)
+                let retry = downloads.failures.contains { $0.id == track.id }
+                Button { downloads.enqueue([track]) } label: { Label(retry ? "重新下载" : "下载歌曲", systemImage: "arrow.down.circle") }
+                    .disabled(!downloads.canEnqueue || downloads.remainingCapacity == 0)
             }
         }
         if track.source != "demo" {
