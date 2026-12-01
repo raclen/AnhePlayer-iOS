@@ -3,9 +3,15 @@
   'use strict'
   const events = Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' })
   const callbacks = new Map(), timers = new Map()
-  let serial = 0, handler, qualities, initialized = false
+  let serial = 0, handler, qualities, initialized = false, readySent = false
   const next = () => String(++serial)
   function fail(message) { throw new Error(message) }
+  function finishInitIfReady() {
+    // 声明和注册可以分别由不同的异步回调完成。
+    if (readySent || !qualities || typeof handler !== 'function') return
+    readySent = true
+    host.finish('init', true, '')
+  }
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
   function bufferFrom(value, encoding = 'utf8') {
     if (Array.isArray(value) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return new Uint8Array(value)
@@ -61,20 +67,25 @@
     async on(event, fn) {
       if (event !== events.request || typeof fn !== 'function') fail('无效的音源事件')
       handler = fn
+      finishInitIfReady()
     },
     async send(event, data) {
       if (event === events.updateAlert) return
       if (event !== events.inited || initialized) fail('无效的音源初始化事件')
       initialized = true
-      const wy = data && data.sources && data.sources.wy
-      if (data && data.status !== false && wy && wy.type === 'music' && Array.isArray(wy.actions) && wy.actions.includes('musicUrl')) {
-        const declared = Array.isArray(wy.qualitys) ? wy.qualitys.filter(q => typeof q === 'string') : []
-        if (declared.length && !declared.includes('128k')) {
-          host.finish('init', false, '此音源与首版网易云搜索结果没有共同音质（128k）。'); return
-        }
-        qualities = declared
-        host.finish('init', true, '')
-      } else host.finish('init', false, '此音源未声明网易云（wy）的 musicUrl 能力。')
+      if (data?.status === false) {
+        host.finish('init', false, '脚本报告初始化失败。请检查音源版本或网络后重试。'); return
+      }
+      const wy = data?.sources?.wy
+      if (!wy || wy.type !== 'music' || !Array.isArray(wy.actions) || !wy.actions.includes('musicUrl')) {
+        host.finish('init', false, '此音源未声明网易云（wy）的 musicUrl 能力。'); return
+      }
+      const declared = Array.isArray(wy.qualitys) ? wy.qualitys.filter(q => typeof q === 'string') : []
+      if (declared.length && !declared.includes('128k')) {
+        host.finish('init', false, '此音源与当前网易云目录没有共同音质（128k）。'); return
+      }
+      qualities = declared
+      finishInitIfReady()
     },
     request(url, options, callback) {
       if (typeof callback !== 'function' || callbacks.size >= 24) fail('音源请求无效或过多')

@@ -28,11 +28,28 @@ test('异步初始化、网易云参数、音质交集、请求/回调以及 mus
   await result; assert.deepEqual(r.finished[1], ['song-1', true, 'https://media.invalid/song'])
 })
 
+test('先声明能力，后异步注册解析回调，只在两者都就绪时确认初始化', () => {
+  const r = runtime()
+  r.run(`
+    lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+    setTimeout(() => lx.on('request', () => 'https://fixture.invalid/song'), 1)
+  `)
+  assert.deepEqual(r.finished, []); assert.equal(r.bridge.ready(), false)
+  r.bridge.tick(r.ticks[0]); assert.deepEqual(r.finished, [['init', true, '']]); assert.equal(r.bridge.ready(), true)
+  r.run("lx.on('request', () => 'https://fixture.invalid/song')")
+  assert.equal(r.finished.length, 1)
+})
+
 test('错误平台或初始化失败不能成为已启用音源', () => {
   for (const init of [{ sources: { kg: { type: 'music', actions: ['musicUrl'] } } }, { status: false, sources: { wy: { type: 'music', actions: ['musicUrl'] } } }, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } }]) {
     const r = runtime(); r.run(`lx.send('inited', ${JSON.stringify(init)})`); assert.equal(r.finished[0][1], false); assert.equal(r.bridge.ready(), false)
   }
   const r = runtime(); r.run("lx.send('inited',{sources:{wy:{type:'music',actions:['musicUrl']}}})"); assert.equal(r.bridge.ready(), false)
+  assert.deepEqual(r.finished, [])
+  const failure = runtime(); failure.run("lx.send('inited', {status:false, message:'private-token'})")
+  assert.equal(failure.finished[0][1], false)
+  assert.match(failure.finished[0][2], /报告初始化失败/)
+  assert.doesNotMatch(failure.finished[0][2], /private-token/)
 })
 
 test('不透传错误正文或 token，不接收明文或本地播放地址', async () => {

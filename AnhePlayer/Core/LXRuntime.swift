@@ -32,7 +32,8 @@ final class LXRuntime {
             let once = Once { continuation.resume(with: $0) }
             // 即使用户导入的脚本同步卡住，也不要让界面无限等待。
             let timeout = DispatchWorkItem { [weak self] in
-                once.send(.failure(PlayerIssue("音源响应超时，请重试或更换脚本。")))
+                let message = id == "init" ? "脚本未在 15 秒内完成初始化。请检查网络，或换用兼容洛雪移动端的音源。" : "音源解析超时，请重试或更换脚本。"
+                once.send(.failure(PlayerIssue(message)))
                 self?.queue.async { [weak self] in self?.pending[id] = nil }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(seconds), execute: timeout)
@@ -82,7 +83,7 @@ final class LXRuntime {
             runtime.bridge = js.evaluateScript(bootstrap)?.call(withArguments: [host, meta])
             guard js.exception == nil, runtime.bridge?.isObject == true else { throw PlayerIssue("内置音源桥初始化失败。") }
             js.evaluateScript(script)
-            guard js.exception == nil else { throw PlayerIssue("脚本执行出错，请确认它是兼容的洛雪移动端音源。") }
+            guard js.exception == nil else { throw PlayerIssue("脚本加载时出错，请确认它是兼容的洛雪移动端音源。") }
         }
     }
 
@@ -106,6 +107,10 @@ final class LXRuntime {
 
     private func invoke(_ name: String, _ args: [Any]) {
         bridge?.invokeMethod(name, withArguments: args)
+        if let context, context.exception != nil {
+            context.exception = nil
+            pending.removeValue(forKey: "init")?(.failure(PlayerIssue("脚本在初始化回调中出错，请检查音源版本或兼容性。")))
+        }
     }
 
     private func http(_ id: String, _ url: String, _ json: String) {

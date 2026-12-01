@@ -10,6 +10,8 @@ final class SourceLibrary: ObservableObject {
     var busy: Bool { activity != nil }
     private var runtime: LXRuntime?
     private var restored = false
+    private let storageURL: URL?
+    private let bridgeURL: URL?
 
     enum Activity: String {
         case reading = "正在读取文件…"
@@ -20,8 +22,14 @@ final class SourceLibrary: ObservableObject {
         case failure(String)
     }
 
+    init(storageURL: URL? = nil, bridgeURL: URL? = Bundle.main.url(forResource: "lx-bridge", withExtension: "js")) {
+        self.storageURL = storageURL
+        self.bridgeURL = bridgeURL
+    }
+
     private func location() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        if let storageURL { return storageURL }
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("active-source.json")
     }
 
@@ -53,10 +61,10 @@ final class SourceLibrary: ObservableObject {
     func reportFailure(_ message: String) { feedback = .failure(message) }
 
     private func activate(_ saved: SourceScript, persist: Bool) async throws {
-        guard let url = Bundle.main.url(forResource: "lx-bridge", withExtension: "js") else { throw PlayerIssue("安装包缺少音源桥。") }
+        guard let bridgeURL else { throw PlayerIssue("安装包缺少音源桥。") }
         let candidate = LXRuntime()
         do {
-            try await candidate.start(script: saved.script, name: saved.name, bootstrap: String(contentsOf: url, encoding: .utf8))
+            try await candidate.start(script: saved.script, name: saved.name, bootstrap: String(contentsOf: bridgeURL, encoding: .utf8))
             if persist { try JSONEncoder().encode(saved).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
         } catch { candidate.close(); throw error }
         runtime?.close(); runtime = candidate; name = saved.name; hasSavedScript = true
@@ -112,6 +120,9 @@ struct SourceScript: Codable {
     }
 
     private static func readText(at url: URL) throws -> String {
+        guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw PlayerIssue("请选择一个 .js 文件，而不是文件夹。")
+        }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let limit = 2 * 1024 * 1024

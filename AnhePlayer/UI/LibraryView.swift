@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
@@ -176,17 +177,16 @@ private struct SourcesView: View {
                 if sources.hasSavedScript { Button("移除音源", role: .destructive) { confirmRemove = true } }
             } footer: { Text("请选择不超过 2 MB 的 UTF-8 .js 文件。只导入信任的脚本；新音源验证失败不会覆盖原设置。当前支持网易云（wy）musicUrl 和 HTTPS。") }
                 .disabled(sources.busy)
+            if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+               let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
+                Text("AnhePlayer \(version) (\(build))").font(.caption).foregroundStyle(.secondary)
+            }
         }
         .navigationTitle("洛雪音源")
-        // 文件提供方可能把 .js 标记为普通文本或通用数据，选择后再检查真实扩展名。
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
-            switch result {
-            case .success(let url): importFile(url)
-            case .failure(let error):
-                let error = error as NSError
-                if error.domain != NSCocoaErrorDomain || error.code != NSUserCancelledError {
-                    sources.reportFailure("无法打开所选文件。请在「文件」中确认文件可读取后重试。")
-                }
+        .sheet(isPresented: $choosing) {
+            SourceFilePicker { url in
+                choosing = false
+                if let url { importFile(url) }
             }
         }
         .confirmationDialog("移除本机保存的脚本？", isPresented: $confirmRemove) { Button("移除", role: .destructive) { sources.remove() } }
@@ -195,5 +195,33 @@ private struct SourcesView: View {
     private func importFile(_ url: URL) {
         incomingSource = nil
         Task { await sources.importFile(url) }
+    }
+}
+
+private struct SourceFilePicker: UIViewControllerRepresentable {
+    let onSelection: (URL?) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // 由系统复制所选文档到 App；不依赖原文件的访问权限持续到异步验证阶段。
+        // 文件提供方可把 .js 标记为文本或其他类型，由导入逻辑统一检查扩展名。
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) { }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSelection: onSelection) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onSelection: (URL?) -> Void
+        init(onSelection: @escaping (URL?) -> Void) { self.onSelection = onSelection }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onSelection(urls.first)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onSelection(nil) }
     }
 }

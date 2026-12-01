@@ -33,11 +33,42 @@ enum ProtocolSmoke {
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let runtime = LXRuntime(session: URLSession(configuration: config)); defer { runtime.close() }
         let script = try checkSourceFile(file("Tests/fixtures/source.js"), temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
-        let bridge = try String(contentsOf: file("AnhePlayer/Resources/lx-bridge.js"), encoding: .utf8)
+        let bridgeURL = file("AnhePlayer/Resources/lx-bridge.js")
+        let bridge = try String(contentsOf: bridgeURL, encoding: .utf8)
         try await runtime.start(script: script.script, name: script.name, bootstrap: bridge)
         let resolved = try await runtime.resolve(info)
         precondition(resolved.absoluteString == "https://media.invalid/fixture.m4a")
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
+        try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    @MainActor
+    private static func checkSourceActivation(bridge: URL, temp: URL) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let saved = temp.appendingPathComponent("active-source.json")
+        let library = SourceLibrary(storageURL: saved, bridgeURL: bridge)
+        let source = temp.appendingPathComponent("异步音源.js")
+        let declaration = "lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })"
+        let resolver = "lx.on('request', () => 'https://fixture.invalid/song')"
+        try Data("\(declaration); setTimeout(() => \(resolver), 20)".utf8).write(to: source)
+        await library.importFile(source)
+        guard case .imported? = library.feedback, library.name == "异步音源", library.hasSavedScript else {
+            preconditionFailure("异步注册的音源未启用")
+        }
+        let original = try Data(contentsOf: saved)
+        let bad = temp.appendingPathComponent("失败的音源.js")
+        try Data("setTimeout(() => { \(declaration); \(resolver); throw Error('private-token') }, 1)".utf8).write(to: bad)
+        await library.importFile(bad)
+        guard case .failure(let message)? = library.feedback, message.contains("初始化回调"), !message.contains("private-token"),
+              library.name == "异步音源" else { preconditionFailure("初始化异常没有被识别，或覆盖了原音源") }
+        let unchanged = try Data(contentsOf: saved)
+        precondition(unchanged == original)
+        let reopened = SourceLibrary(storageURL: saved, bridgeURL: bridge)
+        await reopened.restore()
+        precondition(reopened.name == "异步音源" && reopened.hasSavedScript)
+        print("音源导入 → 异步初始化 → 失败不覆盖 → 重新读取已保存音源：通过")
     }
 
     private static func checkSourceFile(_ fixture: URL, temp: URL) throws -> SourceScript {
