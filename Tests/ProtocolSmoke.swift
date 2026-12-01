@@ -22,6 +22,10 @@ private final class FixtureProtocol: URLProtocol {
             fixture = (200, "application/json", Data(#"{"status":200,"content":"\#(content)"}"#.utf8))
         case ("music.163.com", "GET", "/api/v6/playlist/detail") where query?.contains(URLQueryItem(name: "id", value: "713")) == true:
             fixture = (200, "application/json", Data(#"{"code":200,"playlist":{"name":"公开歌单","trackCount":4,"trackIds":[{"id":"002"},{"id":9007199254740993},{"id":"002"},{"id":3}],"tracks":[{"id":9007199254740993,"name":"已有详情","ar":[{"name":"甲"}],"dt":12000}]}}"#.utf8))
+        case ("music.163.com", "GET", "/api/search/get/web")
+            where query?.contains(URLQueryItem(name: "s", value: "A+B & 音乐")) == true
+                && query?.contains(URLQueryItem(name: "type", value: "1000")) == true:
+            fixture = (200, "application/json", Data(#"{"code":200,"result":{"playlistCount":1,"playlists":[{"id":713,"name":"测试 &amp; 歌单","creator":{"nickname":"甲"},"trackCount":4}]}}"#.utf8))
         case ("music.163.com", "GET", "/api/song/detail/") where query?.contains(URLQueryItem(name: "ids", value: #"["002","3"]"#)) == true:
             fixture = (200, "application/json", Data(#"{"code":200,"songs":[{"id":"002","name":"补全曲目","artists":[{"name":"乙"}],"duration":23000}]}"#.utf8))
         case ("c.y.qq.com", "GET", "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg")
@@ -173,8 +177,41 @@ enum ProtocolSmoke {
         try await checkNeteasePlaylistImport()
         try await checkQQPlaylistImport(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoPlaylistImport()
+        try await checkPlaylistSearch()
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    private static func checkPlaylistSearch() async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        let result = try await PlaylistSearch.search(" A+B & 音乐 ", platform: .netease, offset: 0, using: session)
+        precondition(result.items.count == 1 && result.nextOffset == nil)
+        let first = result.items[0]
+        precondition(first.id == "wy_713" && first.title == "测试 & 歌单" && first.creator == "甲" && first.songCount == 4)
+        let preview = try await PublicPlaylistImport.load(first, using: session)
+        precondition(preview.title == "公开歌单" && preview.tracks.map(\.id) == ["wy_002", "wy_9007199254740993"])
+
+        let request = try PlaylistSearch.request("A+B", platform: .qq, offset: 15)
+        precondition(request.url?.absoluteString.contains("query=A%2BB") == true && request.url?.query?.contains("page_no=1") == true)
+        let qqPayload = Data(#"{"code":0,"data":{"sum":"31","list":[{"dissid":"000713","dissname":"<em>QQ 歌单</em>","song_count":7},{"dissid":713,"dissname":"重复"},null]}}"#.utf8)
+        let qq = try PlaylistSearch.parse(qqPayload, platform: .qq, offset: 15)
+        precondition(qq.items.count == 1 && qq.items[0].id == "tx_713" && qq.items[0].songCount == 7 && qq.nextOffset == 30)
+        let end = try PlaylistSearch.parse(qqPayload, platform: .qq, offset: 30)
+        precondition(end.nextOffset == nil)
+        let kuwo = try PlaylistSearch.parse(Data(#"{"TOTAL":"16","abslist":[{"playlistid":"9876543210987654321","name":"酷我歌单","nickname":"乙","songnum":3}]}"#.utf8), platform: .kuwo, offset: 0)
+        precondition(kuwo.items.first?.id == "kw_9876543210987654321" && kuwo.items.first?.creator == "乙" && kuwo.nextOffset == 15)
+        let kugou = try PlaylistSearch.parse(Data(#"{"status":1,"errcode":0,"data":{"total":1,"info":[{"specialid":9007199254740993,"specialname":"酷狗歌单","songcount":5}]}}"#.utf8), platform: .kugou, offset: 0)
+        precondition(kugou.items.first?.id == "kg_9007199254740993" && kugou.nextOffset == nil)
+        let empty = try PlaylistSearch.parse(Data(#"{"status":1,"data":{"total":0}}"#.utf8), platform: .kugou, offset: 0)
+        precondition(empty.items.isEmpty && empty.nextOffset == nil)
+        for body in [#"{"code":0,"data":{"sum":4,"list":[]}}"#, #"{"code":0,"data":{"list":[{"dissid":true,"dissname":"无效 ID"}]}}"#, #"{"code":500}"#] {
+            do { _ = try PlaylistSearch.parse(Data(body.utf8), platform: .qq, offset: 0); preconditionFailure("无效结果不能当成空歌单列表") }
+            catch is PlayerIssue { }
+        }
+        do { _ = try PlaylistSearch.request("测试", platform: .qishui, offset: 0); preconditionFailure("汽水不支持歌单搜索") }
+        catch is PlayerIssue { }
+        print("公开歌单搜索：四平台映射、独立分页、精确 ID 与预览通过")
     }
 
     @MainActor

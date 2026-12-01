@@ -38,13 +38,14 @@ struct PlaylistsView: View {
     }
 }
 
-private struct PlaylistImportView: View {
+struct PlaylistImportView: View {
     private enum Input: String, CaseIterable, Identifiable {
         case link = "平台链接", file = "洛雪文件"
         var id: Self { self }
     }
 
     @EnvironmentObject private var playlists: LocalPlaylists
+    @EnvironmentObject private var player: Player
     @Environment(\.dismiss) private var dismiss
     @State private var input: Input = .link
     @State private var address = ""
@@ -56,16 +57,29 @@ private struct PlaylistImportView: View {
     @State private var showFilePicker = false
     @State private var request: Task<Void, Never>?
     @State private var problem: String?
+    let onlineItem: PlaylistSearch.Item?
     private var preview: PlaylistImportPreview? { previews.indices.contains(selectedSheet) ? previews[selectedSheet] : nil }
+
+    init(onlineItem: PlaylistSearch.Item? = nil) { self.onlineItem = onlineItem }
 
     var body: some View {
         NavigationStack {
             Form {
-                Picker("导入方式", selection: $input) {
-                    ForEach(Input.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                if let onlineItem {
+                    Section {
+                        Text(onlineItem.title).font(.headline)
+                        Text(onlineItem.platform.title).foregroundStyle(.secondary)
+                        if problem != nil && preview == nil && request == nil {
+                            Button("重试") { loadOnline(onlineItem) }
+                        }
+                    } footer: { Text("最多预览前 200 首。播放需要支持此平台的洛雪音源。") }
+                } else {
+                    Picker("导入方式", selection: $input) {
+                        ForEach(Input.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                    }
+                    .pickerStyle(.segmented)
+                    inputSection
                 }
-                .pickerStyle(.segmented)
-                inputSection
                 if previews.count > 1 {
                     Picker("选择歌单", selection: $selectedSheet) {
                         ForEach(previews.indices, id: \.self) { index in
@@ -76,7 +90,7 @@ private struct PlaylistImportView: View {
                 }
                 if let preview {
                     Section("预览") {
-                        Text(preview.title).font(.headline)
+                        if onlineItem?.title != preview.title { Text(preview.title).font(.headline) }
                         if preview.total > preview.tracks.count {
                             Text(input == .file
                                  ? "可导入 \(preview.tracks.count) 首，跳过 \(preview.total - preview.tracks.count) 条重复、无效或不支持的曲目。"
@@ -86,7 +100,17 @@ private struct PlaylistImportView: View {
                         if preview.tracks.isEmpty {
                             Text("这张歌单没有可导入的曲目。").foregroundStyle(.secondary)
                         }
-                        ForEach(preview.tracks.prefix(5)) { trackLabel($0) }
+                        if onlineItem != nil {
+                            Button { play(preview.tracks, at: 0) } label: {
+                                Label("按顺序播放这 \(preview.tracks.count) 首", systemImage: "play.fill")
+                            }
+                            .disabled(preview.tracks.isEmpty)
+                            ForEach(preview.tracks.indices, id: \.self) { index in
+                                Button { play(preview.tracks, at: index) } label: { trackLabel(preview.tracks[index]) }
+                            }
+                        } else {
+                            ForEach(preview.tracks.prefix(5)) { trackLabel($0) }
+                        }
                     }
                     if !preview.tracks.isEmpty { destinationSection(preview) }
                 }
@@ -105,7 +129,8 @@ private struct PlaylistImportView: View {
             .onChange(of: idPlatform) { _ in resetPreview() }
             .onChange(of: selectedSheet) { _ in if previews.count > 1 { resetTarget() } }
             .onDisappear { request?.cancel() }
-            .navigationTitle("导入歌单")
+            .task { if let onlineItem, preview == nil, request == nil, problem == nil { loadOnline(onlineItem) } }
+            .navigationTitle(onlineItem == nil ? "导入歌单" : "在线歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
@@ -174,6 +199,17 @@ private struct PlaylistImportView: View {
         read(failure: "无法读取歌单，请检查网络后重试。") {
             [try await PublicPlaylistImport.load(text, idPlatform: platform)]
         }
+    }
+
+    private func loadOnline(_ item: PlaylistSearch.Item) {
+        read(failure: "无法读取在线歌单，请检查网络后重试。") {
+            [try await PublicPlaylistImport.load(item)]
+        }
+    }
+
+    private func play(_ tracks: [Track], at index: Int) {
+        player.play(tracks, from: index)
+        dismiss()
     }
 
     private func loadFile(_ url: URL) {

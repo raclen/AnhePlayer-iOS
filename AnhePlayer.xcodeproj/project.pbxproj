@@ -50,6 +50,10 @@
 			isa = PBXBuildFile;
 			fileRef = 8C78CA5710904C249AB844F2 /* LXPlaylistFile.swift */;
 		};
+		BAB6B803EEA247AB8F5B30AB /* PlaylistSearch.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = AF82E8FF6E324D6E817C8961 /* PlaylistSearch.swift */;
+		};
 		5B97D02E47064B288D402E0A /* PlaylistsView.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */;
@@ -161,6 +165,12 @@
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
 			path = "LXPlaylistFile.swift";
+			sourceTree = "<group>";
+		};
+		AF82E8FF6E324D6E817C8961 /* PlaylistSearch.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "PlaylistSearch.swift";
 			sourceTree = "<group>";
 		};
 		7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */ = {
@@ -280,6 +290,7 @@
 				F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */,
 				6235F31A11BB4227B113E34F /* PublicPlaylistImport.swift */,
 				8C78CA5710904C249AB844F2 /* LXPlaylistFile.swift */,
+				AF82E8FF6E324D6E817C8961 /* PlaylistSearch.swift */,
 				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
 				1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */,
 				D551694B358909EC3499639B /* Web.swift */,
@@ -410,6 +421,7 @@
 				08EE6F56B115441ABE063D71 /* LocalPlaylists.swift */,
 				F5D587FF3A0644E1AD5F22CB /* PublicPlaylistImport.swift */,
 				A84F3AC9AAD044C197CAF662 /* LXPlaylistFile.swift */,
+				BAB6B803EEA247AB8F5B30AB /* PlaylistSearch.swift */,
 				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
 				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,

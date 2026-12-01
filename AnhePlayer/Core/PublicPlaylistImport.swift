@@ -20,6 +20,16 @@ enum PublicPlaylistImport {
         !text.isEmpty && text.utf8.count <= 32 && text.utf8.allSatisfy { (48...57).contains($0) } && text.contains { $0 != "0" }
     }
 
+    static func load(_ item: PlaylistSearch.Item, using session: URLSession = Web.catalog) async throws -> PlaylistImportPreview {
+        guard isID(item.sourceID) else { throw PlayerIssue("歌单 ID 无效。") }
+        switch item.platform {
+        case .netease: return try await NeteasePlaylistImport.load(item.sourceID, using: session)
+        case .qq: return try await QQPlaylistImport.load(id: item.sourceID, using: session)
+        case .kuwo, .kugou: return try await KugouKuwoPlaylistImport.load(id: item.sourceID, platform: item.platform, using: session)
+        case .qishui: throw PlayerIssue("汽水音乐暂不支持在线歌单。")
+        }
+    }
+
     static func load(_ input: String, idPlatform: Platform, using session: URLSession = Web.catalog) async throws -> PlaylistImportPreview {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if isID(text) {

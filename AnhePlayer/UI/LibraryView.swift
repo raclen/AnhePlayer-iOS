@@ -11,14 +11,21 @@ private enum ListeningCollection: Hashable {
 
 struct LibraryView: View {
     private enum Destination: Hashable { case sources, collection(ListeningCollection), playlists, playlist(UUID) }
+    private enum SearchKind: String, CaseIterable, Identifiable {
+        case songs = "歌曲", playlists = "歌单"
+        var id: Self { self }
+    }
 
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var sources: SourceLibrary
     @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("search-platform") private var platform: MusicPlatform = .netease
+    @State private var searchKind: SearchKind = .songs
     @State private var query = ""
     @State private var rows: [Track] = []
+    @State private var playlistRows: [PlaylistSearch.Item] = []
+    @State private var selectedPlaylist: PlaylistSearch.Item?
     @State private var message: String?
     @State private var searching = false
     @State private var nextOffset: Int?
@@ -32,6 +39,7 @@ struct LibraryView: View {
     @State private var newPlaylistTrack: Track?
     @Namespace private var playerTransition
     @FocusState private var editing: Bool
+    private var searchingPlaylists: Bool { searchKind == .playlists && PlaylistSearch.supports(platform) }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -43,25 +51,36 @@ struct LibraryView: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    if PlaylistSearch.supports(platform) {
+                        Picker("搜索内容", selection: $searchKind) {
+                            ForEach(SearchKind.allCases) { kind in Text(kind.rawValue).tag(kind) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("歌名或歌手", text: $query).focused($editing).submitLabel(.search).onSubmit(search)
+                        TextField(searchingPlaylists ? "歌单关键词" : "歌名或歌手", text: $query)
+                            .focused($editing).submitLabel(.search).onSubmit(search)
                         Button("搜索", action: search).buttonStyle(.borderless)
                             .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searching)
                     }
-                    if !rows.isEmpty {
+                    if searchingPlaylists {
+                        ForEach(playlistRows) { item in
+                            Button { editing = false; selectedPlaylist = item } label: { playlistLabel(item) }
+                        }
+                    } else if !rows.isEmpty {
                         Button { player.play(rows, from: 0) } label: { Label("按顺序播放这 \(rows.count) 首", systemImage: "play.fill") }
                         ForEach(rows) { track in
                             Button { if let i = rows.firstIndex(of: track) { player.play(rows, from: i) } } label: { trackLabel(track) }
                                 .contextMenu { TrackActions(track: track, createPlaylist: { createPlaylist($0) }) }
                         }
                     }
-                    if searching { ProgressView(rows.isEmpty ? "正在搜索…" : "正在加载更多…") }
+                    if searching { ProgressView(rows.isEmpty && playlistRows.isEmpty ? "正在搜索…" : "正在加载更多…") }
                     if let message { Text(message).foregroundStyle(.secondary) }
                     if let failedOffset {
                         Button { loadPage(at: failedOffset) } label: { Label("重试", systemImage: "arrow.clockwise") }
                     } else if let nextOffset {
-                        Button { loadPage(at: nextOffset) } label: { Label("加载更多歌曲", systemImage: "arrow.down.circle") }
+                        Button { loadPage(at: nextOffset) } label: { Label(searchingPlaylists ? "加载更多歌单" : "加载更多歌曲", systemImage: "arrow.down.circle") }
                             .disabled(searching)
                     }
                 }
@@ -109,6 +128,7 @@ struct LibraryView: View {
             }
             .onChange(of: query) { _ in resetSearch() }
             .onChange(of: platform) { _ in search() }
+            .onChange(of: searchKind) { _ in search() }
             .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
         }
         .sheet(isPresented: $showNowPlaying) {
@@ -116,6 +136,7 @@ struct LibraryView: View {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(item: $selectedPlaylist) { item in PlaylistImportView(onlineItem: item) }
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
             Button("创建") { playlists.create(playlistName, with: newPlaylistTrack); newPlaylistTrack = nil }
@@ -169,30 +190,56 @@ struct LibraryView: View {
     }
 
     private func resetSearch() {
-        request?.cancel(); request = nil; rows = []; searching = false
+        request?.cancel(); request = nil; rows = []; playlistRows = []; searching = false
         message = nil; nextOffset = nil; failedOffset = nil
     }
 
     private func loadPage(at offset: Int) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !searching else { return }
-        let selectedPlatform = platform
+        let selectedPlatform = platform, playlistsOnly = searchingPlaylists
+        let isCurrent: () -> Bool = {
+            !Task.isCancelled && selectedPlatform == platform && playlistsOnly == searchingPlaylists &&
+            text == query.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         editing = false; searching = true; message = nil; failedOffset = nil
         request = Task { @MainActor in
             do {
-                let result = try await selectedPlatform.search(text, offset: offset)
-                guard !Task.isCancelled, selectedPlatform == platform else { return }
-                var seen = Set(rows.map(\.id))
-                rows.append(contentsOf: result.tracks.filter { seen.insert($0.id).inserted })
-                nextOffset = result.nextOffset
-                if rows.isEmpty && nextOffset == nil { message = "没有找到匹配的歌曲。" }
+                if playlistsOnly {
+                    let result = try await PlaylistSearch.search(text, platform: selectedPlatform, offset: offset)
+                    guard isCurrent() else { return }
+                    var seen = Set(playlistRows.map(\.id))
+                    playlistRows.append(contentsOf: result.items.filter { seen.insert($0.id).inserted })
+                    nextOffset = result.nextOffset
+                    if playlistRows.isEmpty && nextOffset == nil { message = "没有找到匹配的歌单。" }
+                } else {
+                    let result = try await selectedPlatform.search(text, offset: offset)
+                    guard isCurrent() else { return }
+                    var seen = Set(rows.map(\.id))
+                    rows.append(contentsOf: result.tracks.filter { seen.insert($0.id).inserted })
+                    nextOffset = result.nextOffset
+                    if rows.isEmpty && nextOffset == nil { message = "没有找到匹配的歌曲。" }
+                }
             } catch {
-                guard !Task.isCancelled, selectedPlatform == platform else { return }
+                guard isCurrent() else { return }
                 message = (error as? PlayerIssue)?.message ?? "网络请求失败，请检查连接后重试。"
                 failedOffset = offset
             }
             searching = false; request = nil
         }
+    }
+
+    private func playlistLabel(_ item: PlaylistSearch.Item) -> some View {
+        let description = [item.creator, item.songCount.map { "\($0) 首" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: 12) {
+            Image(systemName: "music.note.list").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).foregroundStyle(.primary).lineLimit(2)
+                if !description.isEmpty { Text(description).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+        }.contentShape(Rectangle())
     }
 }
 
