@@ -15,7 +15,7 @@ enum PlaylistSearch {
     }
 
     private typealias Object = [String: Any]
-    private static let pageSize = 15
+    static let pageSize = 15
     private static let maximumOffset = 1500
 
     static func supports(_ platform: MusicPlatform) -> Bool { platform != .qishui }
@@ -85,10 +85,13 @@ enum PlaylistSearch {
             container = result; rowsKey = "info"; totalKey = "total"
         case .qishui: throw issue
         }
-        let total = count(container[totalKey])
+        return try page(container[rowsKey], total: count(container[totalKey]), platform: platform, offset: offset, issue: issue)
+    }
+
+    static func page(_ rawRows: Any?, total: Int?, platform: MusicPlatform, offset: Int, issue: PlayerIssue, ended: Bool = false) throws -> Page {
         let rows: [Any]
-        if let list = container[rowsKey] as? [Any] { rows = list }
-        else if container[rowsKey] == nil, total == 0 { rows = [] }
+        if let list = rawRows as? [Any] { rows = list }
+        else if rawRows == nil, total == 0 { rows = [] }
         else { throw issue }
         var seen = Set<String>()
         let items = rows.prefix(pageSize).compactMap { ($0 as? Object).flatMap { item($0, platform: platform) } }
@@ -96,7 +99,7 @@ enum PlaylistSearch {
         guard rows.isEmpty ? (total.map { $0 <= offset } ?? true) : !items.isEmpty else { throw issue }
         // 平台页跨度与返回/去重结果数无关，QQ 的一页有时不足 15 条。
         let next = offset + pageSize
-        let more = !rows.isEmpty && (total.map { next < $0 } ?? (rows.count >= pageSize))
+        let more = !ended && !rows.isEmpty && (total.map { next < $0 } ?? (rows.count >= pageSize))
         return Page(items: items, nextOffset: more && next <= maximumOffset ? next : nil)
     }
 
@@ -118,19 +121,19 @@ enum PlaylistSearch {
                     creator: MusicText.display(String((creator ?? "").prefix(256))), songCount: count(row[keys.count]))
     }
 
-    private static func text(_ value: Any?) -> String? {
+    static func text(_ value: Any?) -> String? {
         if let value = value as? String { return value }
         // Foundation 保留 JSON 整数的十进制值，不经 Double 中转；布尔值不是 ID 或计数。
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         return number.stringValue
     }
 
-    private static func count(_ value: Any?) -> Int? {
+    static func count(_ value: Any?) -> Int? {
         guard let text = text(value), let number = Int(text), number >= 0 else { return nil }
         return number
     }
 
-    private static func validate(_ platform: MusicPlatform, offset: Int) throws {
+    static func validate(_ platform: MusicPlatform, offset: Int) throws {
         guard supports(platform) else { throw PlayerIssue("汽水音乐只支持搜索歌曲。") }
         guard (0...maximumOffset).contains(offset), offset.isMultiple(of: pageSize) else { throw PlayerIssue("歌单搜索页码超出范围。") }
     }

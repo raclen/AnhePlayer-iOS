@@ -10,7 +10,7 @@ private enum ListeningCollection: Hashable {
 }
 
 struct LibraryView: View {
-    private enum Destination: Hashable { case sources, charts, collection(ListeningCollection), playlists, playlist(UUID) }
+    private enum Destination: Hashable { case sources, charts, popularPlaylists, collection(ListeningCollection), playlists, playlist(UUID) }
     private enum SearchKind: String, CaseIterable, Identifiable {
         case songs = "歌曲", playlists = "歌单"
         var id: Self { self }
@@ -66,7 +66,7 @@ struct LibraryView: View {
                     }
                     if searchingPlaylists {
                         ForEach(playlistRows) { item in
-                            Button { editing = false; selectedPlaylist = item } label: { playlistLabel(item) }
+                            Button { editing = false; selectedPlaylist = item } label: { OnlinePlaylistRow(item: item) }
                         }
                     } else if !rows.isEmpty {
                         Button { player.play(rows, from: 0) } label: { Label("按顺序播放这 \(rows.count) 首", systemImage: "play.fill") }
@@ -86,6 +86,7 @@ struct LibraryView: View {
                 }
                 Section("在线发现") {
                     NavigationLink(value: Destination.charts) { Label("排行榜", systemImage: "chart.bar") }
+                    NavigationLink(value: Destination.popularPlaylists) { Label("热门歌单", systemImage: "music.note.list") }
                 }
                 Section("我的音乐") {
                     NavigationLink(value: Destination.collection(.favorites)) {
@@ -119,6 +120,7 @@ struct LibraryView: View {
                 switch destination {
                 case .sources: SourcesView(incomingSource: $incomingSource)
                 case .charts: ChartsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
+                case .popularPlaylists: PopularPlaylistsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .collection(let collection):
                     ListeningCollectionView(collection: collection, createPlaylist: { createPlaylist($0) })
                         .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
@@ -233,7 +235,12 @@ struct LibraryView: View {
         }
     }
 
-    private func playlistLabel(_ item: PlaylistSearch.Item) -> some View {
+}
+
+struct OnlinePlaylistRow: View {
+    let item: PlaylistSearch.Item
+
+    var body: some View {
         let description = [item.creator, item.songCount.map { "\($0) 首" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(spacing: 12) {
             Image(systemName: "music.note.list").foregroundStyle(.secondary)

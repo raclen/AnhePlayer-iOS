@@ -58,6 +58,26 @@ private final class FixtureProtocol: URLProtocol {
             fixture = (200, "application/json", Data(#"{"status":1,"data":{"total":0,"info":[]}}"#.utf8))
         case ("mobiles.kugou.com", "GET", "/api/v3/rank/song") where query?.contains(.init(name: "rankid", value: "7")) == true:
             fixture = (200, "application/json", Data(#"{"status":1,"data":{"total":3,"info":[]}}"#.utf8))
+        case ("music.163.com", "GET", "/api/playlist/hottags"):
+            fixture = (200, "application/json", Data(#"{"code":200,"tags":[{"name":"流行+A"},{"name":"流行+A"},{"name":"全部"}]}"#.utf8))
+        case ("music.163.com", "GET", "/api/playlist/list")
+            where query?.contains(.init(name: "cat", value: "流行+A")) == true && url.absoluteString.contains("%2B")
+               && query?.contains(.init(name: "order", value: "hot")) == true:
+            fixture = (200, "application/json", Data(#"{"code":200,"total":90,"more":false,"playlists":[{"id":713,"name":"网易热门","trackCount":4}]}"#.utf8))
+        case ("c.y.qq.com", "GET", "/splcloud/fcgi-bin/fcg_get_diss_tag_conf.fcg"):
+            fixture = (200, "application/json", Data(#"{"code":0,"data":{"categories":[{"categoryGroupName":"流派","items":[{"categoryId":10000000,"categoryName":"全部"},{"categoryId":6,"categoryName":"流行"},{"categoryId":"bad","categoryName":"无效"}]}]}}"#.utf8))
+        case ("c.y.qq.com", "GET", "/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg")
+            where query?.contains(.init(name: "categoryId", value: "6")) == true && query?.contains(.init(name: "sin", value: "15")) == true
+               && query?.contains(.init(name: "ein", value: "29")) == true:
+            fixture = (200, "application/json", Data(#"{"code":0,"data":{"sum":42,"list":[{"dissid":"713","dissname":"QQ 热门","creator":{"name":"乙"}}]}}"#.utf8))
+        case ("c.y.qq.com", "GET", "/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg")
+            where query?.contains(.init(name: "categoryId", value: "10000000")) == true:
+            fixture = (200, "application/json", Data(#"{"code":0,"data":{"sum":0,"list":[]}}"#.utf8))
+        case ("mobiles.kugou.com", "GET", "/api/v3/tag/list"):
+            fixture = (200, "application/json", Data(#"{"status":1,"data":{"info":[{"name":"语种","children":[{"name":"华语","special_tag_id":3}]}]}}"#.utf8))
+        case ("mobiles.kugou.com", "GET", "/api/v3/search/special")
+            where query?.contains(.init(name: "keyword", value: "华语")) == true && query?.contains(.init(name: "page", value: "2")) == true:
+            fixture = (200, "application/json", Data(#"{"status":1,"data":{"total":16,"info":[{"specialid":804,"specialname":"酷狗热门"}]}}"#.utf8))
         case ("music.163.com", "GET", "/api/search/get/web")
             where query?.contains(URLQueryItem(name: "s", value: "A+B & 音乐")) == true
                 && query?.contains(URLQueryItem(name: "type", value: "1000")) == true:
@@ -215,8 +235,36 @@ enum ProtocolSmoke {
         try await checkKugouKuwoPlaylistImport()
         try await checkPlaylistSearch()
         try await checkPublicCharts(bridge: bridgeURL)
+        try await checkPopularPlaylists()
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    private static func checkPopularPlaylists() async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        let wyGroups = try await PopularPlaylists.categories(.netease, using: session)
+        let qqGroups = try await PopularPlaylists.categories(.qq, using: session)
+        let kgGroups = try await PopularPlaylists.categories(.kugou, using: session)
+        precondition(wyGroups.count == 1 && wyGroups[0].categories.map(\.title) == ["流行+A"])
+        precondition(qqGroups.count == 1 && qqGroups[0].title == "流派" && qqGroups[0].categories.map(\.sourceID) == ["6"])
+        precondition(kgGroups.count == 1 && kgGroups[0].categories.map(\.title) == ["华语"])
+        let wyCategory = wyGroups[0].categories[0], qqCategory = qqGroups[0].categories[0], kgCategory = kgGroups[0].categories[0]
+        let wy = try await PopularPlaylists.list(.netease, category: wyCategory, offset: 0, using: session)
+        let qq = try await PopularPlaylists.list(.qq, category: qqCategory, offset: 15, using: session)
+        let kg = try await PopularPlaylists.list(.kugou, category: kgCategory, offset: 15, using: session)
+        let empty = try await PopularPlaylists.list(.qq, category: nil, offset: 0, using: session)
+        precondition(wy.items.map(\.id) == ["wy_713"] && wy.nextOffset == nil)
+        precondition(qq.items.map(\.id) == ["tx_713"] && qq.items[0].creator == "乙" && qq.nextOffset == 30)
+        precondition(kg.items.map(\.id) == ["kg_804"] && kg.nextOffset == nil)
+        precondition(empty.items.isEmpty && empty.nextOffset == nil)
+        let preview = try await PublicPlaylistImport.load(qq.items[0], using: session)
+        precondition(preview.tracks.map(\.id) == ["tx_001AbC", "tx_00Def"])
+        do { _ = try await PopularPlaylists.list(.qq, category: wyCategory, offset: 0, using: session); preconditionFailure("不能使用其他平台的分类") }
+        catch is PlayerIssue { }
+        do { _ = try await PopularPlaylists.list(.qq, category: nil, offset: 1, using: session); preconditionFailure("不能请求无效偏移量") }
+        catch is PlayerIssue { }
+        print("热门歌单：三平台分类、全部分类、分页与公开歌单预览通过")
     }
 
     private static func checkPublicCharts(bridge: URL) async throws {

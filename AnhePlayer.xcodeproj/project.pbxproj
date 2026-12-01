@@ -62,6 +62,15 @@
 			isa = PBXBuildFile;
 			fileRef = 8DC9296AB1894F9A984F3D8E /* ChartsView.swift */;
 		};
+		BC543CE7BC4A46FA9A205264 /* PopularPlaylists.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = E772F1397BA2405EB7E2F0E9 /* PopularPlaylists.swift */;
+		};
+
+		68ABCAD43F794547BF12E487 /* PopularPlaylistsView.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 4609224831DD447BAE51EBCC /* PopularPlaylistsView.swift */;
+		};
 		5B97D02E47064B288D402E0A /* PlaylistsView.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */;
@@ -193,6 +202,19 @@
 			path = "ChartsView.swift";
 			sourceTree = "<group>";
 		};
+		E772F1397BA2405EB7E2F0E9 /* PopularPlaylists.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "PopularPlaylists.swift";
+			sourceTree = "<group>";
+		};
+
+		4609224831DD447BAE51EBCC /* PopularPlaylistsView.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "PopularPlaylistsView.swift";
+			sourceTree = "<group>";
+		};
 		7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -312,6 +334,7 @@
 				8C78CA5710904C249AB844F2 /* LXPlaylistFile.swift */,
 				AF82E8FF6E324D6E817C8961 /* PlaylistSearch.swift */,
 				27E8D99418FB42A5B37B73C2 /* PublicCharts.swift */,
+				E772F1397BA2405EB7E2F0E9 /* PopularPlaylists.swift */,
 				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
 				1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */,
 				D551694B358909EC3499639B /* Web.swift */,
@@ -345,6 +368,7 @@
 				FF07E14863A449C6BD2AFE0C /* NowPlayingView.swift */,
 				7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */,
 				8DC9296AB1894F9A984F3D8E /* ChartsView.swift */,
+				4609224831DD447BAE51EBCC /* PopularPlaylistsView.swift */,
 			);
 			path = "UI";
 			sourceTree = "<group>";
@@ -445,6 +469,7 @@
 				A84F3AC9AAD044C197CAF662 /* LXPlaylistFile.swift */,
 				BAB6B803EEA247AB8F5B30AB /* PlaylistSearch.swift */,
 				2A4CD4A9B1A440F88F3E3C2A /* PublicCharts.swift */,
+				BC543CE7BC4A46FA9A205264 /* PopularPlaylists.swift */,
 				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
 				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,
@@ -453,6 +478,7 @@
 				0A7E57BD53C147278842F192 /* NowPlayingView.swift */,
 				5B97D02E47064B288D402E0A /* PlaylistsView.swift */,
 				19AEC1B92FA5440CA2ED5FD4 /* ChartsView.swift */,
+				68ABCAD43F794547BF12E487 /* PopularPlaylistsView.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
