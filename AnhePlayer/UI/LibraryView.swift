@@ -46,7 +46,7 @@ struct LibraryView: View {
                     }
                 } header: { Text("离线试听") } footer: { Text("两段各 12 秒，无需网络或音源。开始播放后即可锁屏试听切歌。") }
             }
-            .navigationTitle("安和音乐")
+            .navigationTitle("AnhePlayer")
             .onChange(of: query) { _ in request?.cancel(); rows = []; searching = false; message = nil }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if player.current != nil { PlayerBar { showQueue = true } }

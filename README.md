@@ -1,4 +1,4 @@
-# 安和音乐 · AnhePlayer iOS
+# AnhePlayer iOS
 
 独立的原生 iPhone 客户端，最低 **iOS 16**。第一版 `0.1.0` 的验收标准是：用 Windows 给自己的 iPhone 安装侧载包，导入自己的洛雪音源，搜索后在锁屏状态连续播放两首歌。它不是安卓版的完整移植，也不需要 App Store、CocoaPods 或第三方 Swift 包。
 

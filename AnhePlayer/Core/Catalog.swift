@@ -16,8 +16,8 @@ struct Track: Identifiable, Equatable {
     var id: String { "\(source)_\(sourceId)" }
 
     static let samples = [
-        Track(source: "demo", sourceId: "dawn", title: "晨光", artist: "安和 · 离线试听 01", seconds: 12, sourceData: nil),
-        Track(source: "demo", sourceId: "dusk", title: "暮色", artist: "安和 · 离线试听 02", seconds: 12, sourceData: nil)
+        Track(source: "demo", sourceId: "dawn", title: "晨光", artist: "AnhePlayer · 离线试听 01", seconds: 12, sourceData: nil),
+        Track(source: "demo", sourceId: "dusk", title: "暮色", artist: "AnhePlayer · 离线试听 02", seconds: 12, sourceData: nil)
     ]
 }
 
