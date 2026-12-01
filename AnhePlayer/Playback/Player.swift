@@ -19,8 +19,13 @@ final class Player: ObservableObject {
     @Published private(set) var elapsed: Double = 0
     @Published private(set) var duration: Double = 0
     @Published private(set) var canSeek = false
+    @Published private var order = PlaybackOrder()
+    var mode: PlaybackMode { order.mode }
     var currentEntry: QueueEntry? { queue.indices.contains(index) ? queue[index] : nil }
     var current: Track? { currentEntry?.track }
+    var canGoBack: Bool { skipTarget(-1) != nil }
+    var canGoForward: Bool { skipTarget(1) != nil }
+    private var entryIDs: [UUID] { queue.map(\.id) }
 
     private struct ResolvedItem {
         let entryID: UUID
@@ -36,7 +41,7 @@ final class Player: ObservableObject {
     private let listening: ListeningLibrary
     private var generation = UUID()
     private var resolved: [ObjectIdentifier: ResolvedItem] = [:]
-    private var nextToLoad = 0
+    private var nextToLoad: UUID?
     private var fetch: Task<Void, Never>?
     private var deferredError: String?
     private var observations: [NSKeyValueObservation] = []
@@ -81,13 +86,13 @@ final class Player: ObservableObject {
             return .success
         }
         commands.append((changePosition, seekToken))
-        if let saved = listening.queue, !saved.tracks.isEmpty {
+        if let saved = listening.queue {
             lastSavedQueue = saved
-            loadQueue(saved.tracks.map { QueueEntry(track: $0) }, at: saved.index, autoplay: false, resumeAt: saved.seconds)
-        } else {
-            lastSavedQueue = listening.queue
-            updateStatus()
-        }
+            let entries = saved.tracks.map { QueueEntry(track: $0) }
+            order = PlaybackOrder(saved.mode ?? .sequential, ids: entries.map(\.id),
+                                  current: entries.isEmpty ? nil : entries[saved.index].id, savedOrder: saved.shuffledPositions)
+            loadQueue(entries, at: saved.index, autoplay: false, resumeAt: saved.seconds)
+        } else { updateStatus() }
     }
 
     private func observe(_ name: Notification.Name, _ action: @escaping @MainActor (Player, Notification) -> Void) {
@@ -104,12 +109,14 @@ final class Player: ObservableObject {
 
     func play(_ list: [Track], from position: Int) {
         guard list.indices.contains(position) else { return }
-        loadQueue(list.map { QueueEntry(track: $0) }, at: position, autoplay: true)
+        let entries = list.map { QueueEntry(track: $0) }
+        order = PlaybackOrder(mode, ids: entries.map(\.id), current: entries[position].id)
+        loadQueue(entries, at: position, autoplay: true)
     }
 
     private func loadQueue(_ entries: [QueueEntry], at position: Int, autoplay: Bool, resumeAt seconds: Double = 0) {
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
-        audio.pause(); audio.removeAllItems(); queue = entries; index = position; nextToLoad = position
+        audio.pause(); audio.removeAllItems(); queue = entries; index = position; nextToLoad = currentEntry?.id
         pendingSeek = nil; elapsed = seconds; finished = false; problem = nil; deferredError = nil; resumeAfterInterruption = false
         resumePoint = currentEntry.flatMap { entry in seconds > 0 ? (entry.id, seconds, false) : nil }
         wantsPlay = autoplay; loading = autoplay
@@ -124,6 +131,19 @@ final class Player: ObservableObject {
 
     private func position(of id: UUID) -> Int? { queue.firstIndex { $0.id == id } }
 
+    private func skipTarget(_ direction: Int) -> UUID? {
+        guard let currentEntry else { return nil }
+        return order.skip(direction, from: currentEntry.id, in: entryIDs)
+    }
+
+    func setMode(_ mode: PlaybackMode) {
+        syncCurrentIndex()
+        guard self.mode != mode else { return }
+        order = PlaybackOrder(mode, ids: entryIDs, current: currentEntry?.id)
+        if let currentEntry { editQueue(queue, keeping: currentEntry.id) }
+        else { updateStatus(); savePlaybackPosition() }
+    }
+
     private func syncCurrentIndex() {
         guard let item = audio.currentItem, let entry = resolved[ObjectIdentifier(item)],
               let position = position(of: entry.entryID), position != index else { return }
@@ -133,10 +153,13 @@ final class Player: ObservableObject {
     func enqueue(_ track: Track, next: Bool) {
         syncCurrentIndex()
         let entry = QueueEntry(track: track)
-        guard let currentEntry else { loadQueue([entry], at: 0, autoplay: false); return }
+        guard let currentEntry else {
+            order = PlaybackOrder(mode, ids: [entry.id], current: entry.id)
+            loadQueue([entry], at: 0, autoplay: false); return
+        }
         var updated = queue
         updated.insert(entry, at: next ? index + 1 : updated.count)
-        editQueue(updated, keeping: currentEntry.id)
+        editQueue(updated, keeping: currentEntry.id, playNext: next ? entry.id : nil)
     }
 
     func removeFromQueue(_ id: UUID) {
@@ -145,50 +168,56 @@ final class Player: ObservableObject {
         var updated = queue
         updated.remove(at: removed)
         if id == currentEntry.id {
-            let replacement = max(0, min(removed, updated.count - 1))
-            loadQueue(updated, at: replacement, autoplay: wantsPlay && removed < updated.count)
+            let successor = skipTarget(1).flatMap { next in updated.firstIndex { $0.id == next } }
+            let position = successor ?? max(0, min(removed, updated.count - 1))
+            order.reconcile(with: updated.map(\.id), current: id)
+            loadQueue(updated, at: position, autoplay: wantsPlay && successor != nil)
         } else {
             editQueue(updated, keeping: currentEntry.id)
         }
     }
 
-    private func editQueue(_ entries: [QueueEntry], keeping currentID: UUID) {
+    private func editQueue(_ entries: [QueueEntry], keeping currentID: UUID, playNext: UUID? = nil) {
         guard let position = entries.firstIndex(where: { $0.id == currentID }) else { return }
-        let previousTarget = queue.indices.contains(nextToLoad) ? queue[nextToLoad].id : nil
+        let previousTarget = nextToLoad
         let submitted = resolved.values.contains { $0.entryID == currentID }
         queue = entries; index = position
-        var next = index + ((submitted || finished) ? 1 : 0)
-        let nextID = entries.indices.contains(next) ? entries[next].id : nil
+        let ids = entryIDs
+        order.reconcile(with: ids, current: currentID, playNext: playNext)
+        let next = submitted || finished ? order.next(after: currentID, in: ids) : currentID
+        var newTarget = next
 
         // 只替换受编辑影响的预取条目，不移除当前 AVPlayerItem 或重置它的进度。
         if let item = audio.currentItem, resolved[ObjectIdentifier(item)]?.entryID == currentID {
             for upcoming in audio.items() where upcoming !== item {
                 let key = ObjectIdentifier(upcoming)
-                if let nextID, resolved[key]?.entryID == nextID { next += 1 }
+                if let next, resolved[key]?.entryID == next { newTarget = order.next(after: next, in: ids) }
                 else { resolved.removeValue(forKey: key); audio.remove(upcoming) }
             }
         }
-        let newTarget = entries.indices.contains(next) ? entries[next].id : nil
         if previousTarget != newTarget {
             generation = UUID(); fetch?.cancel(); fetch = nil; deferredError = nil
         }
-        nextToLoad = next
+        nextToLoad = newTarget
         fill(); updateStatus(); savePlaybackPosition()
     }
 
     func selectQueueEntry(_ id: UUID) {
         syncCurrentIndex()
-        guard let target = position(of: id) else { return }
-        if target == index { toggle() }
-        else { skip(target - index) }
+        if id == currentEntry?.id { toggle() }
+        else { jump(to: id) }
     }
 
     func skip(_ step: Int) {
         syncCurrentIndex()
-        let target = index + step
-        guard queue.indices.contains(target) else { return }
+        guard let target = skipTarget(step) else { return }
+        jump(to: target)
+    }
+
+    private func jump(to id: UUID) {
+        guard let target = position(of: id) else { return }
         let items = audio.items()
-        if step == 1, items.count >= 2, resolved[ObjectIdentifier(items[1])]?.entryID == queue[target].id {
+        if items.count >= 2, resolved[ObjectIdentifier(items[1])]?.entryID == id {
             // 锁屏或耳机切歌直接消费已排好的条目，不重新联网解析同一首。
             resolved.removeValue(forKey: ObjectIdentifier(items[0])); audio.advanceToNextItem()
             index = target; elapsed = 0; resume(); return
@@ -198,9 +227,9 @@ final class Player: ObservableObject {
     func toggle() { wantsPlay ? pause() : resume() }
     func pause() { resumeAfterInterruption = false; wantsPlay = false; audio.pause(); updateStatus(); savePlaybackPosition() }
     func resume() {
-        guard current != nil else { return }
+        guard let currentEntry else { return }
         if finished || problem != nil {
-            let target = finished && queue.indices.contains(index + 1) ? index + 1 : index
+            let target = finished ? (order.next(after: currentEntry.id, in: entryIDs).flatMap { position(of: $0) } ?? index) : index
             let point = resumePoint
             let seconds = point?.entry == queue[target].id ? (point?.seconds ?? 0) : 0
             loadQueue(queue, at: target, autoplay: true, resumeAt: seconds); return
@@ -269,10 +298,12 @@ final class Player: ObservableObject {
     func savePlaybackPosition() { persistQueue(force: true) }
 
     private func persistQueue(force: Bool = false) {
-        if queue.isEmpty, lastSavedQueue == nil { return }
+        if queue.isEmpty, lastSavedQueue == nil, mode == .sequential { return }
         let seconds = finished ? 0 : (resumePoint?.seconds ?? (pendingSeek == nil ? elapsed : (lastSavedQueue?.seconds ?? 0)))
-        let snapshot = ListeningLibrary.QueueSnapshot(tracks: queue.map(\.track), index: index, seconds: seconds)
-        if let saved = lastSavedQueue, snapshot.tracks == saved.tracks, snapshot.index == saved.index {
+        let snapshot = ListeningLibrary.QueueSnapshot(tracks: queue.map(\.track), index: index, seconds: seconds,
+                                                       mode: mode, shuffledPositions: order.savedOrder(in: entryIDs))
+        if let saved = lastSavedQueue, snapshot.tracks == saved.tracks, snapshot.index == saved.index,
+           mode == (saved.mode ?? .sequential), snapshot.shuffledPositions == saved.shuffledPositions {
             let delta = abs(snapshot.seconds - saved.seconds)
             guard delta >= (force ? 0.25 : 5) || finished && saved.seconds != 0 else { return }
         }
@@ -282,29 +313,28 @@ final class Player: ObservableObject {
     // 提前向系统播放器排入下一首。正常切歌不依赖锁屏后主界面重新获得执行时间。
     private func fill() {
         guard fetch == nil, deferredError == nil, problem == nil, !finished,
-              wantsPlay || !audio.items().isEmpty, audio.items().count < 2, queue.indices.contains(nextToLoad) else { return }
-        let token = generation, entry = queue[nextToLoad]
+              wantsPlay || !audio.items().isEmpty, audio.items().count < 2,
+              let nextToLoad, let position = position(of: nextToLoad) else { return }
+        let token = generation, entry = queue[position]
         fetch = Task { [weak self] in
             guard let self else { return }
             do {
                 let address = try await self.sources.playbackAddress(for: entry.track)
                 guard self.generation == token, !Task.isCancelled else { return }
                 self.fetch = nil
-                let position = self.nextToLoad
-                guard self.queue.indices.contains(position), self.queue[position].id == entry.id else { self.fill(); return }
+                guard self.nextToLoad == entry.id else { self.fill(); return }
                 let item = AVPlayerItem(url: address.url)
                 let tail = self.audio.items().last
                 guard self.audio.canInsert(item, after: tail) else { throw PlayerIssue("系统播放器无法接收这首歌。") }
                 self.resolved[ObjectIdentifier(item)] = ResolvedItem(entryID: entry.id, upgradedToHTTPS: address.upgradedToHTTPS)
-                self.nextToLoad = position + 1
+                self.nextToLoad = self.order.next(after: entry.id, in: self.entryIDs)
                 self.audio.insert(item, after: tail)
                 self.startCurrentItem()
                 self.fill()
             } catch {
                 guard self.generation == token, !Task.isCancelled else { return }
                 self.fetch = nil
-                let position = self.nextToLoad
-                guard self.queue.indices.contains(position), self.queue[position].id == entry.id else { self.fill(); return }
+                guard self.nextToLoad == entry.id, let position = self.position(of: entry.id) else { self.fill(); return }
                 let message = (error as? PlayerIssue)?.message ?? "歌曲解析失败，请重试。"
                 self.deferredError = message
                 if self.audio.items().isEmpty { self.index = position; self.stopWithError(message) }
@@ -328,8 +358,8 @@ final class Player: ObservableObject {
                     }
                 }
             }
-        } else if let error = deferredError, problem == nil {
-            index = nextToLoad; stopWithError(error)
+        } else if let error = deferredError, problem == nil, let nextToLoad, let position = position(of: nextToLoad) {
+            index = position; stopWithError(error); return
         }
         fill(); updateStatus()
     }
@@ -337,10 +367,15 @@ final class Player: ObservableObject {
         guard let item = note.object as? AVPlayerItem, let entry = resolved.removeValue(forKey: ObjectIdentifier(item)),
               let position = position(of: entry.entryID) else { return }
         if failed { index = position; stopWithError(entry.failureMessage("播放中断，请检查网络或切换音源后重试。")); return }
-        if position == queue.count - 1 {
+        let successor = order.next(after: entry.entryID, in: entryIDs)
+        let advanced = audio.currentItem.map { $0 !== item && resolved[ObjectIdentifier($0)] != nil } ?? false
+        if successor == nil && !advanced {
+            index = position
             finished = true; wantsPlay = false; loading = false; elapsed = duration > 0 ? duration : Double(queue[position].track.seconds)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        } else if audio.currentItem == nil && problem == nil { index = position + 1; elapsed = 0 }
+        } else if !advanced, problem == nil, let successor, let next = self.position(of: successor) {
+            index = next; elapsed = 0
+        }
         fill(); updateStatus()
     }
     private func stopWithError(_ message: String) {
@@ -362,13 +397,13 @@ final class Player: ObservableObject {
     private func updateStatus() {
         let remote = MPRemoteCommandCenter.shared()
         syncCurrentIndex()
-        let item = audio.currentItem
+        let item = audio.currentItem.flatMap { resolved[ObjectIdentifier($0)] == nil ? nil : $0 }
         if let seek = pendingSeek, seek.item != item.map(ObjectIdentifier.init) { pendingSeek = nil }
         let available = item.map { !seekableRanges(for: $0).isEmpty } ?? false
         if canSeek != available { canSeek = available }
         remote.changePlaybackPositionCommand.isEnabled = canSeek
-        remote.nextTrackCommand.isEnabled = queue.indices.contains(index + 1)
-        remote.previousTrackCommand.isEnabled = queue.indices.contains(index - 1)
+        remote.nextTrackCommand.isEnabled = canGoForward
+        remote.previousTrackCommand.isEnabled = canGoBack
         remote.playCommand.isEnabled = current != nil && !wantsPlay; remote.pauseCommand.isEnabled = wantsPlay
         remote.togglePlayPauseCommand.isEnabled = current != nil
         guard let track = current else { duration = 0; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }

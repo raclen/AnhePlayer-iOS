@@ -24,7 +24,7 @@ struct PlayerBar: View {
                 .accessibilityHint("展开正在播放页面")
                 PlayerControl(symbol: player.wantsPlay ? "pause.fill" : "play.fill", label: player.wantsPlay ? "暂停" : "播放或重试", action: player.toggle)
                 PlayerControl(symbol: "forward.end.fill", label: "下一首") { player.skip(1) }
-                    .disabled(!player.queue.indices.contains(player.index + 1))
+                    .disabled(!player.canGoForward)
             }
             .buttonStyle(.plain)
             if let error = player.problem {
@@ -69,12 +69,15 @@ struct NowPlayingView: View {
                             trackDetails(track)
                             PlaybackTimeline(entryID: entry.id).id(entry.id)
                             transport
-                            if track.source == "wy" {
-                                Button { showLyrics.toggle() } label: {
-                                    Label(showLyrics ? "显示封面" : "显示歌词", systemImage: showLyrics ? "photo" : "quote.bubble")
+                            HStack {
+                                PlaybackModeMenu()
+                                if track.source == "wy" {
+                                    Button { showLyrics.toggle() } label: {
+                                        Label(showLyrics ? "显示封面" : "显示歌词", systemImage: showLyrics ? "photo" : "quote.bubble")
+                                    }
                                 }
-                                .buttonStyle(.bordered)
                             }
+                            .buttonStyle(.bordered)
                             if let error = player.problem {
                                 Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red)
                             }
@@ -131,15 +134,33 @@ struct NowPlayingView: View {
     private var transport: some View {
         HStack(spacing: 20) {
             PlayerControl(symbol: "backward.end.fill", label: "上一首") { player.skip(-1) }
-                .disabled(!player.queue.indices.contains(player.index - 1))
+                .disabled(!player.canGoBack)
             PlayerControl(symbol: player.wantsPlay ? "pause.fill" : "play.fill", label: player.wantsPlay ? "暂停" : "播放或重试", prominent: true, action: player.toggle)
             PlayerControl(symbol: "forward.end.fill", label: "下一首") { player.skip(1) }
-                .disabled(!player.queue.indices.contains(player.index + 1))
+                .disabled(!player.canGoForward)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .modifier(PlayerGlass(cornerRadius: 42))
+    }
+}
+
+struct PlaybackModeMenu: View {
+    @EnvironmentObject private var player: Player
+
+    var body: some View {
+        Menu {
+            Picker("播放模式", selection: Binding(get: { player.mode }, set: { player.setMode($0) })) {
+                ForEach(PlaybackMode.allCases, id: \.self) { mode in
+                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                }
+            }
+        } label: {
+            Label(player.mode.title, systemImage: player.mode.symbol)
+        }
+        .accessibilityLabel("播放模式")
+        .accessibilityValue(player.mode.title)
     }
 }
 

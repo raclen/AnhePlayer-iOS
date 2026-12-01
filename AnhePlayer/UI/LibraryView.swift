@@ -307,6 +307,9 @@ struct QueueView: View {
             }
         }
         .navigationTitle("播放队列").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { PlaybackModeMenu() }
+        }
     }
 }
 

@@ -48,6 +48,7 @@ private final class FixtureProtocol: URLProtocol {
 @main
 enum ProtocolSmoke {
     static func main() async throws {
+        checkPlaybackOrder()
         func file(_ name: String) -> URL { URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(name) }
         let rows = try NeteaseCatalog.parse(Data(contentsOf: file("Tests/fixtures/catalog.json"))).tracks
         precondition(rows.count == 2 && rows[0].artist == "甲 / 乙" && rows[0].sourceId == "9007199254740993" && rows[1].sourceId == "002")
@@ -74,6 +75,29 @@ enum ProtocolSmoke {
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
+    }
+
+    private static func checkPlaybackOrder() {
+        let a = UUID(), b = UUID(), c = UUID(), new = UUID()
+        let ids = [a, b, c]
+        let sequential = PlaybackOrder()
+        precondition(sequential.next(after: b, in: ids) == c && sequential.next(after: c, in: ids) == nil)
+        precondition(sequential.skip(-1, from: a, in: ids) == nil)
+        let repeatAll = PlaybackOrder(.repeatAll)
+        precondition(repeatAll.next(after: c, in: ids) == a && repeatAll.skip(-1, from: a, in: ids) == c)
+        precondition(repeatAll.next(after: a, in: [a]) == a && repeatAll.skip(1, from: a, in: [a]) == nil)
+        let repeatOne = PlaybackOrder(.repeatOne)
+        precondition(repeatOne.next(after: b, in: ids) == b && repeatOne.skip(1, from: b, in: ids) == c)
+        precondition(repeatOne.next(after: new, in: ids) == nil)
+        var shuffle = PlaybackOrder(.shuffle, ids: ids, current: a, savedOrder: [0, 2, 1])
+        precondition(shuffle.next(after: a, in: ids) == c && shuffle.next(after: c, in: ids) == b)
+        precondition(shuffle.next(after: b, in: ids) == a && shuffle.skip(-1, from: a, in: ids) == b)
+        let edited = [a, new, b]
+        shuffle.reconcile(with: edited, current: a, playNext: new)
+        precondition(shuffle.traversal(in: edited) == [a, new, b] && shuffle.savedOrder(in: edited) == [0, 1, 2])
+        let repaired = PlaybackOrder(.shuffle, ids: ids, current: b, savedOrder: [0, 0, 3]).traversal(in: ids)
+        precondition(repaired.first == b && Set(repaired) == Set(ids) && repaired.count == ids.count)
+        print("播放顺序：列表循环、单曲循环、随机顺序恢复与编辑通过")
     }
 
     private static func checkNeteasePlaylistImport() async throws {
@@ -180,7 +204,8 @@ enum ProtocolSmoke {
         precondition(restored.recent.map(\.track) == [tracks[1]] && restored.isFavorite(tracks[0]))
         restored.clearRecent()
         precondition(ListeningLibrary(storageURL: url).recent.isEmpty)
-        let snapshot = ListeningLibrary.QueueSnapshot(tracks: [tracks[1], tracks[0], tracks[0]], index: 2, seconds: 4.5)
+        let snapshot = ListeningLibrary.QueueSnapshot(tracks: [tracks[1], tracks[0], tracks[0]], index: 2, seconds: 4.5,
+                                                       mode: .shuffle, shuffledPositions: [2, 0, 1])
         precondition(restored.storeQueue(snapshot))
         let withQueue = ListeningLibrary(storageURL: url)
         precondition(withQueue.queue == snapshot && withQueue.isFavorite(tracks[0]))
