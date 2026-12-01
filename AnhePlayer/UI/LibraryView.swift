@@ -40,12 +40,13 @@ struct LibraryView: View {
     @Namespace private var playerTransition
     @FocusState private var editing: Bool
     private var searchingPlaylists: Bool { searchKind == .playlists && PlaylistSearch.supports(platform) }
+    private var searchText: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                Section("在线搜索") {
-                    Picker("搜索平台", selection: $platform) {
+                Section {
+                    Picker("在线平台", selection: $platform) {
                         ForEach(MusicPlatform.allCases, id: \.self) { platform in
                             Text(platform.title).tag(platform)
                         }
@@ -59,30 +60,21 @@ struct LibraryView: View {
                     }
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField(searchingPlaylists ? "歌单关键词" : "歌名或歌手", text: $query)
+                        TextField(searchingPlaylists ? "歌单关键词" : "歌名、歌手或专辑", text: $query)
                             .focused($editing).submitLabel(.search).onSubmit(search)
                         Button("搜索", action: search).buttonStyle(.borderless)
-                            .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searching)
+                            .disabled(searchText.isEmpty || searching)
                     }
-                    if searchingPlaylists {
-                        ForEach(playlistRows) { item in
-                            Button { editing = false; selectedPlaylist = item } label: { OnlinePlaylistRow(item: item) }
-                        }
-                    } else if !rows.isEmpty {
-                        Button { player.play(rows, from: 0) } label: { Label("按顺序播放这 \(rows.count) 首", systemImage: "play.fill") }
-                        ForEach(rows) { track in
-                            Button { if let i = rows.firstIndex(of: track) { player.play(rows, from: i) } } label: { trackLabel(track) }
-                                .contextMenu { TrackActions(track: track, createPlaylist: { createPlaylist($0) }) }
-                        }
+                } header: {
+                    Text("搜索")
+                } footer: {
+                    if !searchingPlaylists { Text("输入时查找本地歌曲，点「搜索」查询所选在线平台。") }
+                }
+                if !searchText.isEmpty {
+                    if !searchingPlaylists {
+                        LocalSongSearchResults(query: searchText, play: playSearchResults, createPlaylist: { createPlaylist($0) })
                     }
-                    if searching { ProgressView(rows.isEmpty && playlistRows.isEmpty ? "正在搜索…" : "正在加载更多…") }
-                    if let message { Text(message).foregroundStyle(.secondary) }
-                    if let failedOffset {
-                        Button { loadPage(at: failedOffset) } label: { Label("重试", systemImage: "arrow.clockwise") }
-                    } else if let nextOffset {
-                        Button { loadPage(at: nextOffset) } label: { Label(searchingPlaylists ? "加载更多歌单" : "加载更多歌曲", systemImage: "arrow.down.circle") }
-                            .disabled(searching)
-                    }
+                    onlineResults
                 }
                 Section("在线发现") {
                     NavigationLink(value: Destination.charts) { Label("排行榜", systemImage: "chart.bar") }
@@ -169,6 +161,37 @@ struct LibraryView: View {
         }
     }
 
+    @ViewBuilder private var onlineResults: some View {
+        if searching || !rows.isEmpty || !playlistRows.isEmpty || message != nil || nextOffset != nil {
+            Section(searchingPlaylists ? "在线歌单" : "在线歌曲") {
+                if searchingPlaylists {
+                    ForEach(playlistRows) { item in
+                        Button { editing = false; selectedPlaylist = item } label: { OnlinePlaylistRow(item: item) }
+                    }
+                } else if !rows.isEmpty {
+                    Button { playSearchResults(rows, from: 0) } label: { Label("播放这 \(rows.count) 首在线歌曲", systemImage: "play.fill") }
+                    ForEach(rows) { track in
+                        Button { if let i = rows.firstIndex(of: track) { playSearchResults(rows, from: i) } } label: { trackLabel(track) }
+                            .contextMenu { TrackActions(track: track, createPlaylist: { createPlaylist($0) }) }
+                    }
+                }
+                if searching { ProgressView(rows.isEmpty && playlistRows.isEmpty ? "正在搜索线上目录…" : "正在加载更多…") }
+                if let message { Text(message).foregroundStyle(.secondary) }
+                if let failedOffset {
+                    Button { loadPage(at: failedOffset) } label: { Label("重试在线搜索", systemImage: "arrow.clockwise") }
+                } else if let nextOffset {
+                    Button { loadPage(at: nextOffset) } label: { Label(searchingPlaylists ? "加载更多歌单" : "加载更多歌曲", systemImage: "arrow.down.circle") }
+                        .disabled(searching)
+                }
+            }
+        }
+    }
+
+    private func playSearchResults(_ tracks: [Track], from index: Int) {
+        editing = false
+        player.play(tracks, from: index)
+    }
+
     private func createPlaylist(_ track: Track?) {
         editing = false; playlistName = ""; newPlaylistTrack = track; showCreatePlaylist = true
     }
@@ -206,12 +229,12 @@ struct LibraryView: View {
     }
 
     private func loadPage(at offset: Int) {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = searchText
         guard !text.isEmpty, !searching else { return }
         let selectedPlatform = platform, playlistsOnly = searchingPlaylists
         let isCurrent: () -> Bool = {
             !Task.isCancelled && selectedPlatform == platform && playlistsOnly == searchingPlaylists &&
-            text == query.trimmingCharacters(in: .whitespacesAndNewlines)
+            text == searchText
         }
         editing = false; searching = true; message = nil; failedOffset = nil
         request = Task { @MainActor in
@@ -240,6 +263,35 @@ struct LibraryView: View {
         }
     }
 
+}
+
+private struct LocalSongSearchResults: View {
+    @EnvironmentObject private var library: LocalMusic
+    let query: String
+    let play: ([Track], Int) -> Void
+    let createPlaylist: (Track) -> Void
+
+    var body: some View {
+        let songs = LocalSong.matching(query, in: library.songs)
+        Section("本地歌曲（\(songs.count) 首）") {
+            if !songs.isEmpty {
+                Button { play(songs.map(\.track), 0) } label: { Label("播放这 \(songs.count) 首本地歌曲", systemImage: "play.fill") }
+                ForEach(songs) { song in
+                    Button {
+                        if let index = songs.firstIndex(where: { $0.id == song.id }) { play(songs.map(\.track), index) }
+                    } label: { localSongLabel(song) }
+                    .contextMenu { TrackActions(track: song.track, createPlaylist: createPlaylist) }
+                }
+            } else if library.loaded {
+                Text("没有匹配的本地歌曲。").foregroundStyle(.secondary)
+            } else if let problem = library.problem, !library.busy {
+                Text(problem).foregroundStyle(.secondary)
+                Button { Task { await library.reload() } } label: { Label("重试读取曲库", systemImage: "arrow.clockwise") }
+            } else {
+                ProgressView("正在读取本地曲库…")
+            }
+        }
+    }
 }
 
 struct OnlinePlaylistRow: View {

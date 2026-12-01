@@ -288,7 +288,16 @@ enum ProtocolSmoke {
         precondition(report.added.map(\.format) == [.mp3, .flac, .m4a] && report.duplicates == 1 && report.rejected.count == 2)
         let tagged = report.added[0]
         precondition(tagged.title == "Fixture Sunrise" && tagged.artist == "Fixture Artist" && tagged.album == "Fixture Album")
-        precondition(tagged.matches("sunrise ALBUM") && !tagged.matches("sunrise missing"))
+        precondition(report.added.allSatisfy { $0.folderComponents == nil })
+        precondition(LocalSong.matching(" sunrise\tALBUM ", in: report.added) == [tagged])
+        precondition(LocalSong.matching("fixture artist", in: report.added) == [tagged])
+        precondition(LocalSong.matching("sunrise missing", in: report.added).isEmpty)
+        precondition(LocalSong.matching(" \n ", in: report.added) == report.added)
+        let untagged = LocalSong(id: "other", title: "音频", artist: "", album: "", seconds: 1, format: .m4a)
+        let albums = LocalSongGroup.collect([untagged, tagged], by: .album)
+        let artists = LocalSongGroup.collect([untagged, tagged], by: .artist)
+        precondition(albums.map(\.id.title) == ["Fixture Album", "未知专辑"] && albums.first?.id.contains(tagged) == true)
+        precondition(artists.map(\.id.title) == ["Fixture Artist", "未知歌手"] && artists.last?.id.contains(untagged) == true)
         precondition(report.added[2].title == "dawn" && report.added[2].seconds == 12)
         let originalAfterImport = try Data(contentsOf: renamed)
         precondition(original == originalAfterImport && tagged.track.sourceData == nil && tagged.track.isLocal)
@@ -346,6 +355,13 @@ enum ProtocolSmoke {
         precondition(folderReport.added.count == 3 && folderReport.duplicates == 0 && folderReport.lyricsAdded == 1,
                      "文件夹样本：音频 \(folderReport.added.map(\.format))，重复 \(folderReport.duplicates)，歌词 \(folderReport.lyricsAdded)，拒绝 \(folderReport.rejected)")
         precondition(folderReport.rejected.map(\.name) == ["Twilight.lrc"])
+        let groupedSongs = try folderLibrary.scan().songs
+        let groups = LocalSongGroup.collect(groupedSongs, by: .folder)
+        let topLabels = ["选中的文件夹"], subLabels = ["选中的文件夹", "子目录"]
+        precondition(groups.count == 2 && groups.first { $0.id.labels == topLabels }?.count == 1)
+        let subGroup = groups.first { $0.id.labels == subLabels }!
+        precondition(subGroup.count == 2 && Set(groupedSongs.filter { subGroup.id.contains($0) }.map(\.track.id)) == [tracks[0].id, tracks[2].id])
+        precondition(Set(groupedSongs.map(\.track.id)) == Set(tracks.map(\.id)))
         let copiedLyrics = try folderLibrary.lyrics(for: tagged.track)
         guard case .timed(let lines)? = copiedLyrics else { preconditionFailure("应从同目录的 UTF-16 LRC 得到时间轴") }
         precondition(lines.map(\.text) == ["第一行", "第二行"] && copiedLyrics?.activeIndex(at: 0.5) == 1)
@@ -354,15 +370,25 @@ enum ProtocolSmoke {
         try Data("[00:00.20]不覆盖已导入的歌词".utf8).write(to: lyricsURL)
         let repeatedFolder = try await folderLibrary.importFolder(folder)
         let afterRepeat = try folderLibrary.lyrics(for: tagged.track)
-        precondition(repeatedFolder.duplicates == 3 && repeatedFolder.lyricsAdded == 0 && afterRepeat == copiedLyrics)
+        precondition(repeatedFolder.duplicates == 3 && repeatedFolder.lyricsAdded == 0 && repeatedFolder.foldersAssigned == 0 && afterRepeat == copiedLyrics)
         let supplemented = try await restarted.importFolder(folder)
         let supplementedLyrics = try restarted.lyrics(for: tagged.track)
-        precondition(supplemented.duplicates == 3 && supplemented.lyricsAdded == 1 && supplementedLyrics != nil)
+        precondition(supplemented.duplicates == 3 && supplemented.added.isEmpty && supplemented.foldersAssigned == 3 && supplemented.lyricsAdded == 1 && supplementedLyrics != nil)
+        let supplementedSongs = try restarted.scan().songs
+        precondition(supplementedSongs.first { $0.id == tagged.id }?.folderComponents == subLabels)
+        precondition(supplementedSongs.first { $0.id == tagged.id }?.track == tagged.track)
+        let otherFolder = temp.appendingPathComponent("同内容的另一个文件夹", isDirectory: true)
+        try fm.createDirectory(at: otherFolder, withIntermediateDirectories: false)
+        try fm.copyItem(at: mp3, to: otherFolder.appendingPathComponent("same.mp3"))
+        let otherReport = try await restarted.importFolder(otherFolder)
+        let afterOtherImport = try restarted.scan().songs
+        precondition(otherReport.duplicates == 1 && otherReport.foldersAssigned == 0 && Set(afterOtherImport.map(\.id)) == Set(tracks.map(\.sourceId)))
+        precondition(afterOtherImport.first { $0.id == tagged.id }?.folderComponents == subLabels)
         try checkM3U(folderLibrary: folderLibrary, tracks: tracks, temp: temp)
         let forged = Track(source: "local", sourceId: "../另一个文件名.MP3", title: "非法路径", artist: "", seconds: 1, sourceData: nil)
         do { _ = try restarted.playbackAddress(for: forged); preconditionFailure("不应按队列中的任意路径访问文件") }
         catch is PlayerIssue { }
-        print("本地音乐：MP3/M4A/FLAC、离线队列、文件夹和 LRC 关联验证通过")
+        print("本地音乐：MP3/M4A/FLAC、离线队列、曲库搜索、文件夹分类和 LRC 关联验证通过")
     }
 
     @MainActor private static func checkM3U(folderLibrary: LocalMusicFiles, tracks: [Track], temp: URL) throws {
@@ -394,9 +420,10 @@ enum ProtocolSmoke {
             preconditionFailure("不要将 HLS 当作本地歌单")
         } catch let error as PlayerIssue { precondition(error.message.contains("HLS")) }
         let legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(song)) as! [String: Any]
-        let withoutOriginal = try JSONSerialization.data(withJSONObject: legacy.filter { $0.key != "originalName" })
-        let restored = try JSONDecoder().decode(LocalSong.self, from: withoutOriginal)
-        precondition(restored.originalName == nil)
+        let oldRecord = try JSONSerialization.data(withJSONObject: legacy.filter { $0.key != "originalName" && $0.key != "folderComponents" })
+        let restored = try JSONDecoder().decode(LocalSong.self, from: oldRecord)
+        precondition(restored.originalName == nil && restored.folderComponents == nil && restored.track == song.track)
+        precondition(LocalSongGroup.collect([restored], by: .folder).first?.id.title == "未分文件夹")
         print("本地 M3U：曲库匹配、原顺序、歧义跳过与 HLS 拒绝通过")
     }
 

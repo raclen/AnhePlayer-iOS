@@ -5,6 +5,8 @@ struct LocalMusicView: View {
     @EnvironmentObject private var library: LocalMusic
     @EnvironmentObject private var player: Player
     @State private var query = ""
+    @State private var grouping: LocalSongGroup.Kind?
+    @State private var selectedGroup: LocalSongGroup.ID?
     @State private var showImporter = false
     @State private var choosingFolder = false
     @State private var pickerProblem: String?
@@ -12,8 +14,7 @@ struct LocalMusicView: View {
     let createPlaylist: (Track) -> Void
 
     var body: some View {
-        let songs = library.songs.filter { $0.matches(query) }
-        let tracks = songs.map(\.track)
+        let songs = LocalSong.matching(query, in: library.songs)
         List {
             Section {
                 Button { choosingFolder = false; showImporter = true } label: { Label("从「文件」导入音频", systemImage: "waveform") }
@@ -34,6 +35,7 @@ struct LocalMusicView: View {
                 Section("导入结果") {
                     Text("导入 \(report.added.count) 首 · 跳过重复 \(report.duplicates) 首 · 失败 \(report.rejected.count) 个")
                     if report.lyricsAdded > 0 { Text("关联歌词 \(report.lyricsAdded) 份").foregroundStyle(.secondary) }
+                    if report.foldersAssigned > 0 { Text("补记文件夹 \(report.foldersAssigned) 首").foregroundStyle(.secondary) }
                     ForEach(report.rejected.indices, id: \.self) { index in
                         let rejection = report.rejected[index]
                         VStack(alignment: .leading, spacing: 4) {
@@ -44,38 +46,29 @@ struct LocalMusicView: View {
                 }
             }
 
-            Section("本地歌曲（\(songs.count) 首）") {
-                if songs.isEmpty && !library.busy {
-                    Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "还没有本地歌曲。" : "没有匹配的本地歌曲。")
-                        .foregroundStyle(.secondary)
-                } else if !songs.isEmpty {
-                    Button { player.play(tracks, from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
-                    ForEach(songs) { song in
-                        let track = song.track
-                        Button {
-                            if let index = songs.firstIndex(where: { $0.id == song.id }) { player.play(tracks, from: index) }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                trackLabel(track)
-                                if !song.album.isEmpty { Text(song.album).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
-                            }
-                        }
-                        .contextMenu {
-                            TrackActions(track: track, createPlaylist: createPlaylist)
-                            Button(role: .destructive) { confirmRemove = song } label: { Label("移除应用副本", systemImage: "trash") }
-                                .disabled(library.busy)
-                        }
-                        .swipeActions(allowsFullSwipe: false) {
-                            Button(role: .destructive) { confirmRemove = song } label: { Label("移除副本", systemImage: "trash") }
-                                .disabled(library.busy)
-                        }
+            Section("浏览方式") {
+                Picker("浏览方式", selection: $grouping) {
+                    Text("全部").tag(nil as LocalSongGroup.Kind?)
+                    ForEach(LocalSongGroup.Kind.allCases, id: \.self) { kind in
+                        Text(kind.rawValue).tag(Optional(kind))
                     }
                 }
+                .pickerStyle(.segmented)
+            }
+            if let grouping {
+                if let selectedGroup, selectedGroup.kind == grouping {
+                    songsSection(songs.filter { selectedGroup.contains($0) }, title: selectedGroup.title)
+                } else {
+                    groupsSection(LocalSongGroup.collect(songs, by: grouping), kind: grouping)
+                }
+            } else {
+                songsSection(songs, title: "本地歌曲")
             }
         }
         .navigationTitle("本地音乐")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "歌名、歌手或专辑")
+        .onChange(of: grouping) { _ in selectedGroup = nil }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -110,4 +103,60 @@ struct LocalMusicView: View {
             else { Text("不会删除原文件。歌单、收藏和历史里的条目会保留，重新导入同一文件后可再次播放。") }
         }
     }
+
+    private func groupsSection(_ groups: [LocalSongGroup], kind: LocalSongGroup.Kind) -> some View {
+        Section("\(kind.rawValue)（\(groups.count) 组）") {
+            if groups.isEmpty && !library.busy { emptyMessage(inGroup: false) }
+            ForEach(groups) { group in
+                Button { selectedGroup = group.id } label: {
+                    HStack {
+                        Text(group.id.title).foregroundStyle(.primary).lineLimit(2)
+                        Spacer()
+                        Text("\(group.count) 首").font(.caption).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
+                    }.contentShape(Rectangle())
+                }
+            }
+        }
+    }
+
+    private func songsSection(_ songs: [LocalSong], title: String) -> some View {
+        Section("\(title)（\(songs.count) 首）") {
+            if let grouping, selectedGroup?.kind == grouping {
+                Button { selectedGroup = nil } label: { Label("返回\(grouping.rawValue)列表", systemImage: "chevron.backward") }
+            }
+            if songs.isEmpty && !library.busy { emptyMessage(inGroup: grouping != nil) }
+            if !songs.isEmpty {
+                Button { player.play(songs.map(\.track), from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
+                ForEach(songs) { song in
+                    let track = song.track
+                    Button {
+                        if let index = songs.firstIndex(where: { $0.id == song.id }) { player.play(songs.map(\.track), from: index) }
+                    } label: { localSongLabel(song) }
+                    .contextMenu {
+                        TrackActions(track: track, createPlaylist: createPlaylist)
+                        Button(role: .destructive) { confirmRemove = song } label: { Label("移除应用副本", systemImage: "trash") }
+                            .disabled(library.busy)
+                    }
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button(role: .destructive) { confirmRemove = song } label: { Label("移除副本", systemImage: "trash") }
+                            .disabled(library.busy)
+                    }
+                }
+            }
+        }
+    }
+
+    private func emptyMessage(inGroup: Bool) -> some View {
+        let hasQuery = query.contains { !$0.isWhitespace }
+        return Text(hasQuery ? "没有匹配的本地歌曲。" : (inGroup ? "此分类暂无歌曲。" : "还没有本地歌曲。"))
+            .foregroundStyle(.secondary)
+    }
+}
+
+func localSongLabel(_ song: LocalSong) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+        trackLabel(song.track)
+        if !song.album.isEmpty { Text(song.album).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+    }.contentShape(Rectangle())
 }

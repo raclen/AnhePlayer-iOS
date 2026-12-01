@@ -26,6 +26,7 @@ struct AnhePlayerApp: App {
                 .environmentObject(state.playlists).environmentObject(state.radioFavorites).environmentObject(state.localMusic)
                 .onReceive(state.radioFavorites.$stations) { state.player.updateRadioFavorites($0) }
                 .task { await state.sources.restore() }
+                .task { await state.localMusic.reload() }
                 .onChange(of: scenePhase) { phase in
                     if phase != .active { state.player.savePlaybackPosition() }
                 }

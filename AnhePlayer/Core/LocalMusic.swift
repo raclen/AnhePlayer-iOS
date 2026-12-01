@@ -10,15 +10,62 @@ struct LocalSong: Identifiable, Codable, Equatable {
     let seconds: Int
     let format: Format
     var originalName: String? = nil
+    var folderComponents: [String]? = nil
 
     var track: Track {
         .init(source: "local", sourceId: id, title: title, artist: artist, seconds: seconds, sourceData: nil)
     }
 
-    func matches(_ query: String) -> Bool {
-        let words = query.split(whereSeparator: \.isWhitespace)
-        let fields = [title, artist, album]
-        return words.allSatisfy { word in fields.contains { $0.localizedStandardContains(String(word)) } }
+    static func matching(_ query: String, in songs: [Self]) -> [Self] {
+        let words = query.split(whereSeparator: \.isWhitespace).map { String($0) }
+        guard !words.isEmpty else { return songs }
+        return songs.filter { song in
+            let fields = [song.title, song.artist, song.album]
+            return words.allSatisfy { word in fields.contains { $0.localizedStandardContains(word) } }
+        }
+    }
+}
+
+struct LocalSongGroup: Identifiable {
+    enum Kind: String, CaseIterable, Hashable {
+        case folder = "文件夹", album = "专辑", artist = "歌手"
+    }
+
+    struct ID: Hashable {
+        let kind: Kind
+        let labels: [String]
+
+        init(kind: Kind, song: LocalSong) {
+            self.kind = kind
+            switch kind {
+            case .folder: labels = song.folderComponents ?? []
+            case .album: labels = song.album.isEmpty ? [] : [song.album]
+            case .artist: labels = song.artist.isEmpty ? [] : [song.artist]
+            }
+        }
+
+        var title: String {
+            if !labels.isEmpty { return labels.joined(separator: " / ") }
+            switch kind {
+            case .folder: return "未分文件夹"
+            case .album: return "未知专辑"
+            case .artist: return "未知歌手"
+            }
+        }
+
+        func contains(_ song: LocalSong) -> Bool { self == ID(kind: kind, song: song) }
+    }
+
+    let id: ID
+    let count: Int
+
+    static func collect(_ songs: [LocalSong], by kind: Kind) -> [Self] {
+        let counts = songs.reduce(into: [ID: Int]()) { $0[ID(kind: kind, song: $1), default: 0] += 1 }
+        return counts.map { Self(id: $0.key, count: $0.value) }.sorted { first, second in
+            if first.id.labels.isEmpty != second.id.labels.isEmpty { return !first.id.labels.isEmpty }
+            let order = first.id.title.localizedStandardCompare(second.id.title)
+            return order == .orderedSame ? first.id.labels.lexicographicallyPrecedes(second.id.labels) : order == .orderedAscending
+        }
     }
 }
 
@@ -31,12 +78,14 @@ struct LocalMusicFiles: Sendable {
         var added: [LocalSong] = []
         var duplicates = 0
         var lyricsAdded = 0
+        var foldersAssigned = 0
         var rejected: [Rejection] = []
     }
 
     private struct Input {
         let audio: URL
         var lyrics: URL? = nil
+        var folderComponents: [String]? = nil
     }
 
     struct Scan {
@@ -47,6 +96,7 @@ struct LocalMusicFiles: Sendable {
     private let directory: URL?
     private static let maximumFileSize = 512 * 1024 * 1024
     private static let maximumLyricsSize = 512 * 1024
+    private static let maximumRecordSize = 32 * 1024
     static let batchLimit = 100
     private static let missing = PlayerIssue("本地音频不可读或已移除。可重新导入相同文件后重试。")
 
@@ -73,7 +123,7 @@ struct LocalMusicFiles: Sendable {
         guard url.isFileURL else { throw PlayerIssue("请选择本地文件夹。") }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let (root, inputs) = try coordinated(url, read: discoverFolder)
+        let (root, inputs) = try coordinated(url) { try discoverFolder($0, displayName: url.lastPathComponent) }
         guard !inputs.isEmpty else { throw PlayerIssue("文件夹内没有 MP3、M4A 或 FLAC 音频。") }
         return try await importInputs(inputs, within: root)
     }
@@ -84,17 +134,29 @@ struct LocalMusicFiles: Sendable {
         var report = ImportReport()
         for input in inputs {
             try Task.checkCancellation()
-            let song: LocalSong
+            let result: (song: LocalSong, added: Bool)
             do {
-                let result = try await importFile(input.audio, to: root, within: folder)
-                song = result.song
-                if result.added { report.added.append(song) }
-                else { report.duplicates += 1 }
+                result = try await importFile(input, to: root, within: folder)
             } catch is CancellationError { throw CancellationError() }
             catch {
                 report.rejected.append(rejection(input.audio, error))
                 continue
             }
+            var song = result.song
+            if song.folderComponents == nil, let labels = input.folderComponents {
+                // 旧记录或单文件导入可以补分类；保留已记录的文件夹和内容 ID。
+                var updated = song
+                updated.folderComponents = labels
+                do {
+                    try Task.checkCancellation()
+                    try writeSong(updated, in: root.appendingPathComponent(song.id, isDirectory: true))
+                    song = updated
+                    report.foldersAssigned += 1
+                } catch is CancellationError { throw CancellationError() }
+                catch { report.rejected.append(rejection(input.audio, PlayerIssue("未能补记文件夹，已有音频不变。"))) }
+            }
+            if result.added { report.added.append(song) }
+            else { report.duplicates += 1 }
             if let lyrics = input.lyrics {
                 do {
                     if try attachLyrics(lyrics, to: song, within: folder) { report.lyricsAdded += 1 }
@@ -167,7 +229,7 @@ struct LocalMusicFiles: Sendable {
         return (text, lyrics)
     }
 
-    private func discoverFolder(_ folder: URL) throws -> (URL, [Input]) {
+    private func discoverFolder(_ folder: URL, displayName: String) throws -> (URL, [Input]) {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isPackageKey]
         let rootInfo = try folder.resourceValues(forKeys: keys)
         guard rootInfo.isDirectory == true, rootInfo.isSymbolicLink != true else { throw PlayerIssue("请选择文件夹，不支持链接。") }
@@ -202,7 +264,21 @@ struct LocalMusicFiles: Sendable {
                 }
             }
         }
-        return (root, audio.sorted { $0.path < $1.path }.map { Input(audio: $0, lyrics: lyrics[matchingKey($0)]) })
+        let rootDepth = root.pathComponents.count
+        let inputs = audio.sorted { $0.path < $1.path }.map { url in
+            // 只保留所选目录名称和内部层级，不把原始路径拼回 URL。
+            let relativeParents = url.standardizedFileURL.pathComponents.dropFirst(rootDepth).dropLast()
+            return Input(audio: url, lyrics: lyrics[matchingKey(url)], folderComponents: Self.folderLabels([displayName] + Array(relativeParents)))
+        }
+        return (root, inputs)
+    }
+
+    private static func folderLabels(_ components: [String]) -> [String]? {
+        guard (1...32).contains(components.count) else { return nil }
+        let labels = components.map(clean)
+        guard labels.reduce(0, { $0 + $1.utf8.count }) <= 2048,
+              labels.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") && !$0.contains("\\") }) else { return nil }
+        return labels
     }
 
     private static func checkContained(_ file: URL, within folder: URL?) throws {
@@ -227,7 +303,8 @@ struct LocalMusicFiles: Sendable {
             .appendingPathComponent("LocalMusic", isDirectory: true)
     }
 
-    private func importFile(_ url: URL, to root: URL, within folder: URL?) async throws -> (song: LocalSong, added: Bool) {
+    private func importFile(_ input: Input, to root: URL, within folder: URL?) async throws -> (song: LocalSong, added: Bool) {
+        let url = input.audio
         guard url.isFileURL, let format = LocalSong.Format(rawValue: url.pathExtension.lowercased()) else {
             throw PlayerIssue("暂只支持 MP3、M4A 和 FLAC 文件。")
         }
@@ -255,13 +332,19 @@ struct LocalMusicFiles: Sendable {
                 return (indexed, true)
             }
         }
-        let song = try await inspect(media, id: id, format: format, nameHint: url.deletingPathExtension().lastPathComponent)
+        var song = try await inspect(media, id: id, format: format, nameHint: url.deletingPathExtension().lastPathComponent)
+        song.folderComponents = input.folderComponents
         try Task.checkCancellation()
-        let data = try JSONEncoder().encode(song)
-        try data.write(to: stage.appendingPathComponent("song.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try writeSong(song, in: stage)
         // 同一个目录内原子移入；曲库不会看到只完成一半的音频或元数据。
         try fm.moveItem(at: stage, to: entry)
         return (song, true)
+    }
+
+    private func writeSong(_ song: LocalSong, in entry: URL) throws {
+        let data = try JSONEncoder().encode(song)
+        guard data.count <= Self.maximumRecordSize else { throw PlayerIssue("音频元数据过长，未保存。") }
+        try data.write(to: entry.appendingPathComponent("song.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     private func coordinated<T>(_ url: URL, read: (URL) throws -> T) throws -> T {
@@ -363,7 +446,7 @@ struct LocalMusicFiles: Sendable {
             let folder = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             let record = try metadata.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             guard folder.isDirectory == true, folder.isSymbolicLink != true, record.isRegularFile == true,
-                  record.isSymbolicLink != true, let size = record.fileSize, (1...(32 * 1024)).contains(size) else { throw Self.missing }
+                  record.isSymbolicLink != true, let size = record.fileSize, (1...Self.maximumRecordSize).contains(size) else { throw Self.missing }
             let song = try JSONDecoder().decode(LocalSong.self, from: Data(contentsOf: metadata))
             guard song.id == id, !song.title.isEmpty, (1...Int(Int32.max)).contains(song.seconds) else { throw Self.missing }
             return song
@@ -378,7 +461,7 @@ final class LocalMusic: ObservableObject {
     @Published private(set) var unavailable = 0
     @Published private(set) var problem: String?
     @Published private(set) var report: LocalMusicFiles.ImportReport?
-    private var loaded = false
+    @Published private(set) var loaded = false
     let files: LocalMusicFiles
 
     init(files: LocalMusicFiles = LocalMusicFiles()) { self.files = files }
