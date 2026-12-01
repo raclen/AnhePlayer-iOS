@@ -6,6 +6,25 @@ struct PlayerIssue: LocalizedError {
     var errorDescription: String? { message }
 }
 
+enum MusicPlatform: String, CaseIterable, Codable, Hashable {
+    case netease = "wy"
+    case qq = "tx"
+
+    var title: String { self == .netease ? "网易云" : "QQ 音乐" }
+
+    func search(_ query: String, offset: Int) async throws -> CatalogPage {
+        switch self {
+        case .netease: return try await NeteaseCatalog.search(query, offset: offset)
+        case .qq: return try await QQCatalog.search(query, offset: offset)
+        }
+    }
+}
+
+struct CatalogPage {
+    let tracks: [Track]
+    let nextOffset: Int?
+}
+
 struct Track: Identifiable, Codable, Equatable {
     let source: String
     let sourceId: String
@@ -30,18 +49,16 @@ struct MusicInfo: Codable, Equatable {
         let albumId: String?
         let qualitys: [Quality]
         let _qualitys: [String: QualityInfo]
+        var picUrl: String? = nil
     }
-    let id, songmid, name, singer, source, interval, musicId: String
+    let id, songmid, name, singer, source, interval: String
+    var musicId: String? = nil
     let meta: Meta
+    var mid: String? = nil
 }
 
 enum NeteaseCatalog {
     typealias Object = [String: Any]
-
-    struct Page {
-        let tracks: [Track]
-        let nextOffset: Int?
-    }
 
     private static let pageSize = 15
     private static let maximumOffset = 1500
@@ -62,20 +79,20 @@ enum NeteaseCatalog {
         return req
     }
 
-    static func search(_ query: String, offset: Int) async throws -> Page {
+    static func search(_ query: String, offset: Int) async throws -> CatalogPage {
         let (data, response) = try await Web.read(request(for: query, offset: offset), using: Web.catalog)
         guard (200..<300).contains(response.statusCode) else { throw PlayerIssue("网易云搜索失败（HTTP \(response.statusCode)）。") }
         return try parse(data, offset: offset)
     }
 
-    static func parse(_ data: Data, offset: Int = 0) throws -> Page {
+    static func parse(_ data: Data, offset: Int = 0) throws -> CatalogPage {
         guard (0...maximumOffset).contains(offset) else { throw PlayerIssue("搜索页码超出范围。") }
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? Object,
               root["code"] as? Int == 200, let result = root["result"] as? Object else {
             throw PlayerIssue("网易云搜索暂不可用，请稍后重试。")
         }
         guard let rows = result["songs"] as? [Object] else {
-            if result["songCount"] as? Int == 0 { return Page(tracks: [], nextOffset: nil) }
+            if result["songCount"] as? Int == 0 { return CatalogPage(tracks: [], nextOffset: nil) }
             throw PlayerIssue("网易云返回的数据中缺少歌曲列表。")
         }
         var seen = Set<String>()
@@ -84,7 +101,7 @@ enum NeteaseCatalog {
         // 偏移量按服务端原始条目推进，不能按过滤或去重后的曲目数推进。
         let next = offset + pageRows.count
         let hasMore = (result["songCount"] as? Int).map { next < $0 } ?? (pageRows.count == pageSize)
-        return Page(tracks: tracks, nextOffset: !pageRows.isEmpty && hasMore && next <= maximumOffset ? next : nil)
+        return CatalogPage(tracks: tracks, nextOffset: !pageRows.isEmpty && hasMore && next <= maximumOffset ? next : nil)
     }
 
     static func identifier(_ value: Any?) -> String? {
@@ -103,5 +120,83 @@ enum NeteaseCatalog {
                              meta: .init(songId: id, albumName: album?["name"] as? String ?? "", albumId: identifier(album?["id"]),
                                          qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()]))
         return Track(source: "wy", sourceId: id, title: title, artist: singer, seconds: seconds, sourceData: info)
+    }
+}
+
+enum QQCatalog {
+    private typealias Object = [String: Any]
+    private static let pageSize = 15
+    private static let maximumOffset = 1500
+
+    static func request(for query: String, offset: Int) throws -> URLRequest {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { throw PlayerIssue("请输入歌名或歌手。") }
+        guard (0...maximumOffset).contains(offset), offset.isMultiple(of: pageSize) else { throw PlayerIssue("搜索页码超出范围。") }
+        var parts = URLComponents()
+        parts.scheme = "https"; parts.host = "c.y.qq.com"; parts.path = "/soso/fcgi-bin/client_search_cp"
+        parts.queryItems = [("p", String(offset / pageSize + 1)), ("n", String(pageSize)), ("w", keyword), ("format", "json")]
+            .map { URLQueryItem(name: $0.0, value: $0.1) }
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = parts.url else { throw PlayerIssue("搜索关键词无效。") }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    static func search(_ query: String, offset: Int) async throws -> CatalogPage {
+        let (data, response) = try await Web.read(request(for: query, offset: offset), using: Web.catalog)
+        guard (200..<300).contains(response.statusCode) else { throw PlayerIssue("QQ 音乐搜索失败（HTTP \(response.statusCode)）。") }
+        return try parse(data, offset: offset)
+    }
+
+    static func parse(_ data: Data, offset: Int) throws -> CatalogPage {
+        guard (0...maximumOffset).contains(offset), offset.isMultiple(of: pageSize) else { throw PlayerIssue("搜索页码超出范围。") }
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? Object,
+              integer(root["code"]) == 0, let payload = root["data"] as? Object, let song = payload["song"] as? Object,
+              let rows = song["list"] as? [Object] else { throw PlayerIssue("QQ 音乐搜索暂不可用，请稍后重试。") }
+        var seen = Set<String>()
+        let tracks = rows.prefix(pageSize).compactMap { track(from: $0) }.filter { seen.insert($0.sourceId).inserted }
+        // QQ 音乐用页码而不是记录偏移量，过滤后的数量不参与计算。
+        let next = offset + pageSize
+        let hasMore = integer(song["totalnum"]).map { next < $0 } ?? (rows.count >= pageSize)
+        return CatalogPage(tracks: tracks, nextOffset: !rows.isEmpty && hasMore && next <= maximumOffset ? next : nil)
+    }
+
+    private static func integer(_ value: Any?) -> Int? {
+        (value as? Int) ?? (value as? String).flatMap { Int($0) }
+    }
+
+    private static func validMID(_ text: String) -> Bool {
+        (1...32).contains(text.utf8.count) && text.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+        }
+    }
+
+    private static func display(_ value: String) -> String {
+        var text = value
+        for (encoded, decoded) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] {
+            text = text.replacingOccurrences(of: encoded, with: decoded)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func track(from row: Object) -> Track? {
+        guard let mid = (row["songmid"] ?? row["mid"]) as? String, validMID(mid),
+              let rawTitle = (row["songname"] ?? row["title"] ?? row["name"]) as? String else { return nil }
+        let title = display(rawTitle)
+        guard !title.isEmpty else { return nil }
+        let album = row["album"] as? Object
+        let albumMID = (row["albummid"] ?? album?["mid"]) as? String
+        let cover = albumMID.flatMap { validMID($0) ? "https://y.gtimg.cn/music/photo_new/T002R500x500M000\($0).jpg" : nil }
+        let singer = (row["singer"] as? [Object] ?? []).compactMap { $0["name"] as? String }.map(display).joined(separator: " / ")
+        let seconds = max(0, integer(row["interval"]) ?? 0)
+        let source = MusicPlatform.qq.rawValue
+        let info = MusicInfo(id: "\(source)_\(mid)", songmid: mid, name: title, singer: singer, source: source,
+                             interval: String(format: "%02d:%02d", seconds / 60, seconds % 60),
+                             meta: .init(songId: mid, albumName: display((row["albumname"] ?? album?["name"]) as? String ?? ""),
+                                         albumId: NeteaseCatalog.identifier(row["albumid"] ?? album?["id"]),
+                                         qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()], picUrl: cover), mid: mid)
+        return Track(source: source, sourceId: mid, title: title, artist: singer, seconds: seconds, sourceData: info)
     }
 }

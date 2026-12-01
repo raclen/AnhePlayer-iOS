@@ -281,7 +281,7 @@ private struct PlaybackArtwork: View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .accessibilityHidden(true)
             .task {
-                guard loadRemote, let data = try? await NeteasePresentation.artwork(for: track), !Task.isCancelled else { return }
+                guard loadRemote, let data = try? await SongArtwork.load(for: track), !Task.isCancelled else { return }
                 cover = UIImage(data: data)
             }
     }

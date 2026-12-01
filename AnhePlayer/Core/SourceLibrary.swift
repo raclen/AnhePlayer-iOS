@@ -198,10 +198,12 @@ final class SourceLibrary: ObservableObject {
         if track.source == "demo", let url = Bundle.main.url(forResource: track.sourceId, withExtension: "m4a") {
             return PlaybackAddress(url: url, upgradedToHTTPS: false)
         }
-        guard let info = track.sourceData, info.source == "wy" else { throw PlayerIssue("无法识别歌曲来源。") }
+        guard let info = track.sourceData, info.source == track.source, let platform = MusicPlatform(rawValue: info.source) else {
+            throw PlayerIssue("无法识别歌曲来源。")
+        }
         await restore()
         try Task.checkCancellation()
-        guard let runtime else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入支持网易云的音源脚本。") }
+        guard let runtime else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入支持\(platform.title)的音源脚本。") }
         do { return try await runtime.resolve(info) }
         catch {
             // 切换关闭旧运行时可能取消正在取流的请求；如果仍需播放，用新的音源再解析一次。

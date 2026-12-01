@@ -59,6 +59,40 @@ test('HTTP 播放地址原样交给原生端，不由桥发起播放请求', asy
   await done; assert.deepEqual(r.finished[1], ['a', true, url]); assert.equal(r.http.length, 1)
 })
 
+test('QQ 音乐使用独立平台能力与字符串 MID，不借用网易云解析', async () => {
+  const r = runtime()
+  r.run(`
+    lx.on('request', ({ source, action, info }) => {
+      if (source !== 'tx' || action !== 'musicUrl' || info.type !== '128k' ||
+          info.musicInfo.mid !== '001AbC' || info.musicInfo.songmid !== '001AbC') throw Error('bad arguments')
+      return 'https://media.invalid/qq.mp3'
+    })
+    lx.send('inited', { sources: { tx: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+  `)
+  assert.deepEqual(r.finished[0], ['init', true, ''])
+  await r.bridge.resolve('qq', JSON.stringify({ ...info, source: 'tx', mid: '001AbC', songmid: '001AbC' }))
+  assert.deepEqual(r.finished[1], ['qq', true, 'https://media.invalid/qq.mp3'])
+  await r.bridge.resolve('wy', JSON.stringify(info))
+  assert.equal(r.finished[2][1], false)
+  assert.match(r.finished[2][2], /不支持 网易云/)
+})
+
+test('聚合音源只为具有共同音质的平台启用解析', async () => {
+  const r = runtime()
+  r.run(`
+    lx.on('request', () => 'https://media.invalid/fixture.mp3')
+    lx.send('inited', { sources: {
+      wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] },
+      tx: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] }
+    } })
+  `)
+  assert.equal(r.bridge.ready(), true)
+  await r.bridge.resolve('tx', JSON.stringify({ ...info, source: 'tx' }))
+  await r.bridge.resolve('wy', JSON.stringify(info))
+  assert.equal(r.finished[1][1], false)
+  assert.equal(r.finished[2][1], true)
+})
+
 test('不透传错误正文或 token，不接收非网络地址或异常播放结果', async () => {
   for (const payload of ['file:///private/song', 'ftp://unsafe.invalid/a', '//unsafe.invalid/a', { url: 'https://unsafe.invalid/a' }, 'https://unsafe.invalid/' + 'a'.repeat(8192), 'error']) {
     const r = runtime(); r.run(fixture); r.bridge.tick(r.ticks[0]); const done = r.bridge.resolve('a', JSON.stringify(info))

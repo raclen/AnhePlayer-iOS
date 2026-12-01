@@ -2,13 +2,13 @@
 (function (host, meta) {
   'use strict'
   const events = Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' })
-  const callbacks = new Map(), timers = new Map()
-  let serial = 0, handler, qualities, initialized = false, readySent = false
+  const callbacks = new Map(), timers = new Map(), platforms = new Map([['wy', '网易云'], ['tx', 'QQ 音乐']])
+  let serial = 0, handler, capabilities, initialized = false, readySent = false
   const next = () => String(++serial)
   function fail(message) { throw new Error(message) }
   function finishInitIfReady() {
     // 声明和注册可以分别由不同的异步回调完成。
-    if (readySent || !qualities || typeof handler !== 'function') return
+    if (readySent || !capabilities || typeof handler !== 'function') return
     readySent = true
     host.finish('init', true, '')
   }
@@ -76,15 +76,19 @@
       if (data?.status === false) {
         host.finish('init', false, '脚本报告初始化失败。请检查音源版本或网络后重试。'); return
       }
-      const wy = data?.sources?.wy
-      if (!wy || wy.type !== 'music' || !Array.isArray(wy.actions) || !wy.actions.includes('musicUrl')) {
-        host.finish('init', false, '此音源未声明网易云（wy）的 musicUrl 能力。'); return
+      const supported = new Map()
+      let hasPlaybackSource = false
+      for (const source of platforms.keys()) {
+        const entry = data?.sources?.[source]
+        if (!entry || entry.type !== 'music' || !Array.isArray(entry.actions) || !entry.actions.includes('musicUrl')) continue
+        hasPlaybackSource = true
+        const declared = Array.isArray(entry.qualitys) ? entry.qualitys.filter(q => typeof q === 'string') : []
+        if (!declared.length || declared.includes('128k')) supported.set(source, declared)
       }
-      const declared = Array.isArray(wy.qualitys) ? wy.qualitys.filter(q => typeof q === 'string') : []
-      if (declared.length && !declared.includes('128k')) {
-        host.finish('init', false, '此音源与当前网易云目录没有共同音质（128k）。'); return
+      if (!supported.size) {
+        host.finish('init', false, hasPlaybackSource ? '此音源与当前目录没有共同音质（128k）。' : '此音源未声明网易云或 QQ 音乐的 musicUrl 能力。'); return
       }
-      qualities = declared
+      capabilities = supported
       finishInitIfReady()
     },
     request(url, options, callback) {
@@ -103,7 +107,7 @@
   }
   globalThis.clearTimeout = id => { if (timers.delete(String(id))) host.cancel(String(id)) }
   return {
-    ready() { return !!qualities && typeof handler === 'function' },
+    ready() { return !!capabilities && typeof handler === 'function' },
     tick(id) { const fn = timers.get(id); timers.delete(id); if (fn) fn() },
     reply(id, error, json) {
       const cb = callbacks.get(id); callbacks.delete(id); if (!cb) return
@@ -112,8 +116,13 @@
     },
     async resolve(id, json) {
       try {
-        if (!qualities || !handler) fail('音源尚未就绪')
+        if (!capabilities || !handler) fail('音源尚未就绪')
         const musicInfo = JSON.parse(json), meta = musicInfo.meta
+        const qualities = capabilities.get(musicInfo.source)
+        if (!qualities) {
+          const platform = platforms.get(musicInfo.source)
+          host.finish(id, false, platform ? `当前音源不支持 ${platform} 的播放，请切换兼容音源。` : '此平台尚不支持播放。'); return
+        }
         const available = [...meta.qualitys.map(q => q.type), ...Object.keys(meta._qualitys)]
         const type = available.find(q => qualities.length === 0 || qualities.includes(q))
         if (!type) fail('没有共同音质')

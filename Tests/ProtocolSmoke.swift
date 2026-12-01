@@ -72,10 +72,59 @@ enum ProtocolSmoke {
         let resolved = try await runtime.resolve(info)
         precondition(resolved.url.absoluteString == "https://media.invalid/fixture.m4a" && !resolved.upgradedToHTTPS)
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
+        try await checkQQCatalogAndPlayback(bridge: bridgeURL, netease: info,
+                                            temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
+    }
+
+    @MainActor
+    private static func checkQQCatalogAndPlayback(bridge: URL, netease: MusicInfo, temp: URL) async throws {
+        let request = try QQCatalog.request(for: " A+B & 音乐 ", offset: 15)
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
+        precondition(request.url?.host == "c.y.qq.com" && request.url?.absoluteString.contains("A%2BB") == true)
+        precondition(query?.queryItems?.contains(URLQueryItem(name: "p", value: "2")) == true)
+        let payload = Data(#"{"code":0,"data":{"song":{"totalnum":"30","list":[{"songmid":"001AbC","songname":"测试 &amp; 回归","singer":[{"name":"甲"},{"name":"乙"}],"interval":120,"albummid":"00Album","albumname":"测试集","albumid":7},{"mid":"001AbC","title":"重复"},{"mid":"../bogus","title":"无效"}]}}}"#.utf8)
+        let first = try QQCatalog.parse(payload, offset: 0)
+        let last = try QQCatalog.parse(payload, offset: 15)
+        precondition(first.nextOffset == 15 && last.nextOffset == nil && first.tracks.count == 1)
+        let track = first.tracks[0]
+        precondition(track.id == "tx_001AbC" && track.title == "测试 & 回归" && track.artist == "甲 / 乙" && track.seconds == 120)
+        let info = track.sourceData!
+        precondition(info.songmid == "001AbC" && info.mid == "001AbC" && info.musicId == nil && info.meta.songId == "001AbC")
+        precondition(info.meta.picUrl == "https://y.gtimg.cn/music/photo_new/T002R500x500M00000Album.jpg")
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let source = temp.appendingPathComponent("qq-fixture.js")
+        try Data("""
+            lx.on('request', ({ source, action, info }) => {
+                const song = info.musicInfo
+                if (source !== 'tx' || action !== 'musicUrl' || info.type !== '128k' ||
+                    song.songmid !== '001AbC' || song.mid !== '001AbC' || song.meta.songId !== '001AbC') throw Error('unexpected metadata')
+                return 'http://media.invalid/qq.mp3'
+            })
+            lx.send('inited', { sources: { tx: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+            """.utf8).write(to: source)
+        let sources = SourceLibrary(storageURL: temp.appendingPathComponent("active-source.json"), bridgeURL: bridge)
+        await sources.importFile(source)
+        precondition(sources.activeID != nil)
+        let libraryURL = temp.appendingPathComponent("listening-library.json")
+        let library = ListeningLibrary(storageURL: libraryURL)
+        library.toggleFavorite(track)
+        let restored = ListeningLibrary(storageURL: libraryURL).favorites.first!
+        let playback = try await sources.playbackAddress(for: restored)
+        precondition(playback.url.absoluteString == "https://media.invalid/qq.mp3" && playback.upgradedToHTTPS)
+        let unsupported = Track(source: netease.source, sourceId: netease.songmid, title: netease.name, artist: netease.singer,
+                                seconds: 12, sourceData: netease)
+        do {
+            _ = try await sources.playbackAddress(for: unsupported)
+            preconditionFailure("不应把网易云曲目交给只支持 QQ 音乐的脚本")
+        } catch let issue as PlayerIssue { precondition(issue.message.contains("网易云")) }
+        print("QQ 音乐搜索映射、来源持久化、原生取流和平台隔离：通过")
     }
 
     private static func checkPlaybackOrder() {

@@ -129,3 +129,18 @@ enum NeteasePresentation {
         return try await read(URLRequest(url: url, timeoutInterval: 12), image: true)
     }
 }
+
+enum SongArtwork {
+    static func load(for track: Track) async throws -> Data? {
+        if track.source == MusicPlatform.netease.rawValue { return try await NeteasePresentation.artwork(for: track) }
+        guard track.source == MusicPlatform.qq.rawValue, let text = track.sourceData?.meta.picUrl,
+              let url = Web.secureURL(text), url.host == "y.gtimg.cn", url.port == nil,
+              url.path.hasPrefix("/music/photo_new/") else { return nil }
+        let (data, _) = try await Web.read(URLRequest(url: url, timeoutInterval: 12), using: Web.catalog) { response in
+            guard (200..<300).contains(response.statusCode), response.mimeType?.hasPrefix("image/") == true else {
+                throw PlayerIssue("无法读取 QQ 音乐封面。")
+            }
+        }
+        return data
+    }
+}

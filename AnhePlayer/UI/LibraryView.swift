@@ -16,6 +16,7 @@ struct LibraryView: View {
     @EnvironmentObject private var sources: SourceLibrary
     @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("search-platform") private var platform: MusicPlatform = .netease
     @State private var query = ""
     @State private var rows: [Track] = []
     @State private var message: String?
@@ -35,7 +36,13 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                Section("在线搜索 · 网易云") {
+                Section("在线搜索") {
+                    Picker("搜索平台", selection: $platform) {
+                        ForEach(MusicPlatform.allCases, id: \.self) { platform in
+                            Text(platform.title).tag(platform)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("歌名或歌手", text: $query).focused($editing).submitLabel(.search).onSubmit(search)
@@ -101,6 +108,7 @@ struct LibraryView: View {
                 }
             }
             .onChange(of: query) { _ in resetSearch() }
+            .onChange(of: platform) { _ in search() }
             .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
         }
         .sheet(isPresented: $showNowPlaying) {
@@ -168,17 +176,18 @@ struct LibraryView: View {
     private func loadPage(at offset: Int) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !searching else { return }
+        let selectedPlatform = platform
         editing = false; searching = true; message = nil; failedOffset = nil
         request = Task { @MainActor in
             do {
-                let result = try await NeteaseCatalog.search(text, offset: offset)
-                guard !Task.isCancelled else { return }
+                let result = try await selectedPlatform.search(text, offset: offset)
+                guard !Task.isCancelled, selectedPlatform == platform else { return }
                 var seen = Set(rows.map(\.id))
                 rows.append(contentsOf: result.tracks.filter { seen.insert($0.id).inserted })
                 nextOffset = result.nextOffset
                 if rows.isEmpty && nextOffset == nil { message = "没有找到匹配的歌曲。" }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, selectedPlatform == platform else { return }
                 message = (error as? PlayerIssue)?.message ?? "网络请求失败，请检查连接后重试。"
                 failedOffset = offset
             }
@@ -385,7 +394,7 @@ private struct SourcesView: View {
                 } label: {
                     Label("从链接导入", systemImage: "link")
                 }
-            } footer: { Text("最多保存 8 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。当前支持网易云（wy）musicUrl。") }
+            } footer: { Text("最多保存 8 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。播放网易云或 QQ 音乐，需音源支持对应平台。") }
                 .disabled(sources.busy || sources.unreadableStore)
             if sources.unreadableStore {
                 Section {
