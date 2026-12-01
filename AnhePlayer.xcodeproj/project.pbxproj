@@ -26,6 +26,10 @@
 			isa = PBXBuildFile;
 			fileRef = F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */;
 		};
+		F5D587FF3A0644E1AD5F22CB /* NeteasePlaylistImport.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 6235F31A11BB4227B113E34F /* NeteasePlaylistImport.swift */;
+		};
 		5B97D02E47064B288D402E0A /* PlaylistsView.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */;
@@ -101,6 +105,12 @@
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
 			path = "LocalPlaylists.swift";
+			sourceTree = "<group>";
+		};
+		6235F31A11BB4227B113E34F /* NeteasePlaylistImport.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "NeteasePlaylistImport.swift";
 			sourceTree = "<group>";
 		};
 		7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */ = {
@@ -214,6 +224,7 @@
 				08D2ECE9DFA04B6A8C4ACB21 /* ListeningLibrary.swift */,
 				B9FC7EBB24964B3094D5132B /* NeteasePresentation.swift */,
 				F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */,
+				6235F31A11BB4227B113E34F /* NeteasePlaylistImport.swift */,
 				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
 				1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */,
 				D551694B358909EC3499639B /* Web.swift */,
@@ -338,6 +349,7 @@
 				BC08E27C24B5412CA0652251 /* ListeningLibrary.swift */,
 				0BB6A5582851424CAC684F86 /* NeteasePresentation.swift */,
 				08EE6F56B115441ABE063D71 /* LocalPlaylists.swift */,
+				F5D587FF3A0644E1AD5F22CB /* NeteasePlaylistImport.swift */,
 				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
 				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,
@@ -383,7 +395,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
@@ -401,7 +413,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";

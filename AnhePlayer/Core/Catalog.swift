@@ -36,6 +36,8 @@ struct MusicInfo: Codable, Equatable {
 }
 
 enum NeteaseCatalog {
+    typealias Object = [String: Any]
+
     struct Page {
         let tracks: [Track]
         let nextOffset: Int?
@@ -67,7 +69,6 @@ enum NeteaseCatalog {
     }
 
     static func parse(_ data: Data, offset: Int = 0) throws -> Page {
-        typealias Object = [String: Any]
         guard (0...maximumOffset).contains(offset) else { throw PlayerIssue("搜索页码超出范围。") }
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? Object,
               root["code"] as? Int == 200, let result = root["result"] as? Object else {
@@ -77,28 +78,30 @@ enum NeteaseCatalog {
             if result["songCount"] as? Int == 0 { return Page(tracks: [], nextOffset: nil) }
             throw PlayerIssue("网易云返回的数据中缺少歌曲列表。")
         }
-        func identifier(_ value: Any?) -> String? {
-            if let value = value as? String { return value.isEmpty ? nil : value }
-            return (value as? NSNumber)?.stringValue
-        }
         var seen = Set<String>()
         let pageRows = rows.prefix(pageSize)
-        let tracks = pageRows.compactMap { row -> Track? in
-            guard let id = identifier(row["id"]), let title = row["name"] as? String, !title.isEmpty,
-                  seen.insert(id).inserted else { return nil }
-            let album = (row["album"] ?? row["al"]) as? Object
-            let artists = (row["artists"] ?? row["ar"]) as? [Object] ?? []
-            let singer = artists.compactMap { $0["name"] as? String }.joined(separator: " / ")
-            let seconds = max(0, ((row["duration"] ?? row["dt"]) as? Int ?? 0) / 1000)
-            let info = MusicInfo(id: "wy_\(id)", songmid: id, name: title, singer: singer, source: "wy",
-                                 interval: String(format: "%02d:%02d", seconds / 60, seconds % 60), musicId: id,
-                                 meta: .init(songId: id, albumName: album?["name"] as? String ?? "", albumId: identifier(album?["id"]),
-                                             qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()]))
-            return Track(source: "wy", sourceId: id, title: title, artist: singer, seconds: seconds, sourceData: info)
-        }
+        let tracks = pageRows.compactMap { track(from: $0) }.filter { seen.insert($0.sourceId).inserted }
         // 偏移量按服务端原始条目推进，不能按过滤或去重后的曲目数推进。
         let next = offset + pageRows.count
         let hasMore = (result["songCount"] as? Int).map { next < $0 } ?? (pageRows.count == pageSize)
         return Page(tracks: tracks, nextOffset: !pageRows.isEmpty && hasMore && next <= maximumOffset ? next : nil)
+    }
+
+    static func identifier(_ value: Any?) -> String? {
+        if let value = value as? String { return value.isEmpty ? nil : value }
+        return (value as? NSNumber)?.stringValue
+    }
+
+    static func track(from row: Object) -> Track? {
+        guard let id = identifier(row["id"]), let title = row["name"] as? String, !title.isEmpty else { return nil }
+        let album = (row["album"] ?? row["al"]) as? Object
+        let artists = (row["artists"] ?? row["ar"]) as? [Object] ?? []
+        let singer = artists.compactMap { $0["name"] as? String }.joined(separator: " / ")
+        let seconds = max(0, ((row["duration"] ?? row["dt"]) as? Int ?? 0) / 1000)
+        let info = MusicInfo(id: "wy_\(id)", songmid: id, name: title, singer: singer, source: "wy",
+                             interval: String(format: "%02d:%02d", seconds / 60, seconds % 60), musicId: id,
+                             meta: .init(songId: id, albumName: album?["name"] as? String ?? "", albumId: identifier(album?["id"]),
+                                         qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()]))
+        return Track(source: "wy", sourceId: id, title: title, artist: singer, seconds: seconds, sourceData: info)
     }
 }

@@ -5,28 +5,34 @@ private final class FixtureProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let url = request.url, url.scheme == "https", url.host == "fixture.invalid", url.user == nil else {
+        guard let url = request.url, url.scheme == "https", url.user == nil else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
         }
         let fixture: (status: Int, mime: String, body: Data)
-        switch (request.httpMethod ?? "", url.path) {
-        case ("POST", "/resolve") where request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-www-form-urlencoded") == true:
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let query = components?.queryItems
+        switch (url.host ?? "", request.httpMethod ?? "", components?.path ?? "") {
+        case ("music.163.com", "GET", "/api/v6/playlist/detail") where query?.contains(URLQueryItem(name: "id", value: "713")) == true:
+            fixture = (200, "application/json", Data(#"{"code":200,"playlist":{"name":"公开歌单","trackCount":4,"trackIds":[{"id":"002"},{"id":9007199254740993},{"id":"002"},{"id":3}],"tracks":[{"id":9007199254740993,"name":"已有详情","ar":[{"name":"甲"}],"dt":12000}]}}"#.utf8))
+        case ("music.163.com", "GET", "/api/song/detail/") where query?.contains(URLQueryItem(name: "ids", value: #"["002","3"]"#)) == true:
+            fixture = (200, "application/json", Data(#"{"code":200,"songs":[{"id":"002","name":"补全曲目","artists":[{"name":"乙"}],"duration":23000}]}"#.utf8))
+        case ("fixture.invalid", "POST", "/resolve") where request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-www-form-urlencoded") == true:
             fixture = (200, "application/json", Data(#"{"url":"https://media.invalid/fixture.m4a"}"#.utf8))
-        case ("GET", "/download") where url.query == "version=1":
+        case ("fixture.invalid", "GET", "/download") where url.query == "version=1":
             fixture = (200, "text/plain", Data("""
                 // @name 链接音源
                 lx.on('request', () => 'http://media.invalid/a%2Fb.mp3?sig=a%2Bb%2Fc&v=1')
                 lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
                 """.utf8))
-        case ("GET", "/page.js"):
+        case ("fixture.invalid", "GET", "/page.js"):
             fixture = (200, "text/html", Data("<!doctype html><title>预览</title>".utf8))
-        case ("GET", "/missing.js"):
+        case ("fixture.invalid", "GET", "/missing.js"):
             fixture = (404, "text/plain", Data())
-        case ("GET", "/invalid-encoding"):
+        case ("fixture.invalid", "GET", "/invalid-encoding"):
             fixture = (200, "application/octet-stream", Data([0xff]))
-        case ("GET", "/oversize"):
+        case ("fixture.invalid", "GET", "/oversize"):
             fixture = (200, "application/javascript", Data(repeating: 0x41, count: 2 * 1024 * 1024 + 1))
-        case ("GET", "/incompatible"):
+        case ("fixture.invalid", "GET", "/incompatible"):
             fixture = (200, "application/javascript", Data("throw Error('private-token')".utf8))
         default:
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
@@ -67,6 +73,25 @@ enum ProtocolSmoke {
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkNeteasePlaylistImport()
+    }
+
+    private static func checkNeteasePlaylistImport() async throws {
+        let link = "https://music.163.com/#/playlist?id=713"
+        for input in [" 713 ", link, "http://music.163.com/playlist?id=713", "https://y.music.163.com/m/playlist/713"] {
+            precondition(NeteasePlaylistImport.playlistID(input) == "713")
+        }
+        for input in ["0", "https://music.163.com.example/playlist?id=713", "https://music.163.com/song?id=713",
+                      "https://music.163.com/playlist?id=713&id=714", "https://user@music.163.com/playlist?id=713"] {
+            precondition(NeteasePlaylistImport.playlistID(input) == nil)
+        }
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        let preview = try await NeteasePlaylistImport.load(link, using: session)
+        precondition(preview.title == "公开歌单" && preview.total == 4)
+        precondition(preview.tracks.map(\.sourceId) == ["002", "9007199254740993"])
+        precondition(preview.tracks.first?.sourceData?.musicId == "002")
+        print("网易云公开歌单识别、曲目补全和原排序：通过")
     }
 
     @MainActor

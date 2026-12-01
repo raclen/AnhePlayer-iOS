@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PlaylistsView: View {
     @EnvironmentObject private var playlists: LocalPlaylists
+    @State private var showImport = false
     let open: (UUID) -> Void
     let create: () -> Void
 
@@ -27,9 +28,75 @@ struct PlaylistsView: View {
         }
         .navigationTitle("我的歌单").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { showImport = true } label: { Label("导入网易云歌单", systemImage: "square.and.arrow.down") }
                 Button(action: create) { Label("新建歌单", systemImage: "plus") }
             }
+        }
+        .sheet(isPresented: $showImport) { PlaylistImportView() }
+    }
+}
+
+private struct PlaylistImportView: View {
+    @EnvironmentObject private var playlists: LocalPlaylists
+    @Environment(\.dismiss) private var dismiss
+    @State private var address = ""
+    @State private var name = ""
+    @State private var preview: NeteasePlaylistImport.Preview?
+    @State private var request: Task<Void, Never>?
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("网易云歌单链接或 ID", text: $address)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("读取歌单", action: load)
+                        .disabled(request != nil || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if request != nil { ProgressView("正在读取歌单…") }
+                    if let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+                } footer: { Text("支持网易云公开歌单。最多导入前 200 首，只保存曲目信息，不下载音频。") }
+                if let preview {
+                    Section("预览") {
+                        TextField("本地歌单名称", text: $name)
+                        if preview.total > preview.tracks.count {
+                            Text("原歌单 \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(preview.tracks.prefix(5)) { trackLabel($0) }
+                        Button("导入 \(preview.tracks.count) 首") {
+                            if playlists.create(name, tracks: preview.tracks) { dismiss() }
+                            else { problem = playlists.problem }
+                        }
+                    }
+                }
+            }
+            .onChange(of: address) { _ in
+                request?.cancel(); request = nil; preview = nil; problem = nil
+            }
+            .onDisappear { request?.cancel() }
+            .navigationTitle("导入网易云歌单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            }
+        }
+    }
+
+    private func load() {
+        let input = address
+        preview = nil; problem = nil
+        request = Task { @MainActor in
+            do {
+                let result = try await NeteasePlaylistImport.load(input)
+                guard !Task.isCancelled else { return }
+                name = String(result.title.prefix(80)); preview = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                problem = (error as? PlayerIssue)?.message ?? "无法读取歌单，请检查网络后重试。"
+            }
+            request = nil
         }
     }
 }

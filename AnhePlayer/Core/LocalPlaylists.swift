@@ -62,7 +62,14 @@ final class LocalPlaylists: ObservableObject {
     }
 
     @discardableResult func create(_ name: String, with track: Track? = nil) -> Bool {
-        edit { $0.append(Playlist(id: UUID(), name: try Self.title(name), tracks: track.map { [$0] } ?? [])) }
+        create(name, tracks: track.map { [$0] } ?? [])
+    }
+
+    @discardableResult func create(_ name: String, tracks: [Track]) -> Bool {
+        edit {
+            var seen = Set<String>()
+            $0.append(Playlist(id: UUID(), name: try Self.title(name), tracks: tracks.filter { seen.insert($0.id).inserted }))
+        }
     }
 
     @discardableResult func rename(_ id: UUID, to name: String) -> Bool {
