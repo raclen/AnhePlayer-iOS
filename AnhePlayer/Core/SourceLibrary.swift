@@ -219,7 +219,8 @@ final class SourceLibrary: ObservableObject {
         } catch { reportFailure("无法清除损坏的音源数据。") }
     }
 
-    func playbackAddress(for track: Track) async throws -> PlaybackAddress {
+    func playbackAddress(for track: Track, offlineDownloads: OfflineDownloadFiles? = nil) async throws -> PlaybackAddress {
+        if let address = offlineDownloads?.address(for: track) { return address }
         if track.source == "demo", let url = Bundle.main.url(forResource: track.sourceId, withExtension: "m4a") {
             return PlaybackAddress(url: url, upgradedToHTTPS: false)
         }

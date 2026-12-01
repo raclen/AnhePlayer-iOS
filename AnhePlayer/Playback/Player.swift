@@ -61,6 +61,7 @@ final class Player: ObservableObject {
     private let sources: SourceLibrary
     private let listening: ListeningLibrary
     private let localMusic: LocalMusicFiles
+    private let offlineDownloads: OfflineDownloadFiles
     private var generation = UUID()
     private var resolved: [ObjectIdentifier: ResolvedItem] = [:]
     private var nextToLoad: UUID?
@@ -83,10 +84,11 @@ final class Player: ObservableObject {
 
     var canSleepAfterTrack: Bool { !isRadio && currentEntry != nil && !finished && problem == nil }
 
-    init(sources: SourceLibrary, listening: ListeningLibrary, localMusic: LocalMusicFiles) {
+    init(sources: SourceLibrary, listening: ListeningLibrary, localMusic: LocalMusicFiles, offlineDownloads: OfflineDownloadFiles) {
         self.sources = sources
         self.listening = listening
         self.localMusic = localMusic
+        self.offlineDownloads = offlineDownloads
         audio.actionAtItemEnd = .advance
         observations.append(audio.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.itemChanged() }
@@ -471,11 +473,11 @@ final class Player: ObservableObject {
                 let address: PlaybackAddress
                 if entry.track.isRadio { address = try await RadioCatalog.resolve(entry.track) }
                 else if entry.track.isLocal { address = try self.localMusic.playbackAddress(for: entry.track) }
-                else { address = try await self.sources.playbackAddress(for: entry.track) }
+                else { address = try await self.sources.playbackAddress(for: entry.track, offlineDownloads: self.offlineDownloads) }
                 guard self.generation == token, !Task.isCancelled else { return }
                 self.fetch = nil
                 guard self.nextToLoad == entry.id else { self.fill(); return }
-                let item = entry.track.isLocal ? AVPlayerItem(asset: LocalMusicFiles.asset(at: address.url)) : AVPlayerItem(url: address.url)
+                let item = address.url.isFileURL ? AVPlayerItem(asset: LocalMusicFiles.asset(at: address.url)) : AVPlayerItem(url: address.url)
                 let tail = self.audio.items().last
                 guard self.audio.canInsert(item, after: tail) else { throw PlayerIssue("系统播放器无法接收这首歌。") }
                 self.resolved[ObjectIdentifier(item)] = ResolvedItem(entryID: entry.id, upgradedToHTTPS: address.upgradedToHTTPS)

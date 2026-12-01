@@ -163,6 +163,42 @@ private final class FixtureProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class OfflineAudioFixture: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, url.scheme == "https", url.host == "offline.fixture.invalid",
+              url.query == "sig=do-not-persist", request.httpMethod == "GET",
+              request.value(forHTTPHeaderField: "Accept-Encoding") == "identity",
+              request.value(forHTTPHeaderField: "Cookie") == nil, request.value(forHTTPHeaderField: "Authorization") == nil else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let audio: Data
+        do { audio = try Data(contentsOf: directory.appendingPathComponent("AnhePlayer/Resources/\(url.path == "/second" ? "dusk" : "dawn").m4a")) }
+        catch { client?.urlProtocol(self, didFailWithError: error); return }
+        var body = audio, status = 200
+        var headers = ["Content-Type": "application/octet-stream", "Content-Length": "\(audio.count)"]
+        switch url.path {
+        case "/first", "/second": break
+        case "/no-store": headers["Cache-Control"] = "private, no-store"
+        case "/partial": status = 206; headers["Content-Range"] = "bytes 0-\(audio.count - 1)/\(audio.count + 1)"
+        case "/short-body": headers["Content-Length"] = "\(audio.count + 10)"
+        case "/oversize": headers.removeValue(forKey: "Content-Length")
+        case "/playlist":
+            body = Data("#EXTM3U\n#EXT-X-VERSION:3\nhttps://offline.fixture.invalid/first\n".utf8)
+            headers["Content-Length"] = "\(body.count)"
+        default: client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 private actor QishuiFixture {
     let payload: Data
     let alwaysRejectToken: Bool
@@ -265,8 +301,108 @@ enum ProtocolSmoke {
         try await checkRadioCatalog(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalMusic(mp3: file("Tests/fixtures/local/tagged.mp3"), flac: file("Tests/fixtures/local/sample.flac"),
                                   m4a: file("AnhePlayer/Resources/dawn.m4a"), temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkOfflineDownloads(bridge: bridgeURL, tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    @MainActor private static func checkOfflineDownloads(bridge: URL, tracks: [Track], temp: URL) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let root = temp.appendingPathComponent("离线副本", isDirectory: true)
+        let files = OfflineDownloadFiles(directory: root)
+        let initial = try files.scan()
+        precondition(initial.items.isEmpty && !OfflineDownloadFiles.canDownload(Track.samples[0]))
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [OfflineAudioFixture.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        func url(_ path: String) -> URL { URL(string: "https://offline.fixture.invalid/\(path)?sig=do-not-persist")! }
+        func withDuration(_ track: Track, _ seconds: Int) -> Track {
+            .init(source: track.source, sourceId: track.sourceId, title: track.title, artist: track.artist, seconds: seconds, sourceData: track.sourceData)
+        }
+        let first = tracks[0], second = withDuration(tracks[1], 12)
+        func expectRejected(_ track: Track, path: String, issue: String? = nil, using store: OfflineDownloadFiles? = nil) async throws {
+            do {
+                let store = store ?? files
+                let staged = try await store.stage(track, from: url(path), using: session)
+                store.discard(staged)
+                preconditionFailure("不应保存此响应：\(path)")
+            } catch let error as PlayerIssue {
+                if let issue { precondition(error.message.contains(issue), error.message) }
+            } catch let error as URLError where path == "short-body" && error.code != .badURL {
+                // URLSession 也可以在下载器收到结尾前先报告传输截断。
+            }
+        }
+        try await expectRejected(first, path: "no-store", issue: "不保存")
+        try await expectRejected(first, path: "partial", issue: "206")
+        try await expectRejected(first, path: "short-body")
+        try await expectRejected(first, path: "playlist", issue: "分段流")
+        try await expectRejected(withDuration(first, 120), path: "first", issue: "试听片段")
+        try await expectRejected(first, path: "oversize", issue: "128 MiB", using: .init(directory: root, byteLimit: 16_000))
+
+        let cancel = Task {
+            try await files.stage(first, from: url("first"), using: session) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        do { _ = try await cancel.value; preconditionFailure("取消后不能保留暂存副本") }
+        catch is CancellationError { }
+        let afterFailures = try fm.contentsOfDirectory(atPath: root.path)
+        precondition(afterFailures.isEmpty)
+
+        let listeningURL = temp.appendingPathComponent("listening.json"), playlistURL = temp.appendingPathComponent("playlists.json")
+        let listening = ListeningLibrary(storageURL: listeningURL), playlists = LocalPlaylists(storageURL: playlistURL)
+        listening.toggleFavorite(first)
+        precondition(playlists.create("离线两首", tracks: [first, second]))
+        precondition(listening.storeQueue(.init(tracks: [first, second], index: 0, seconds: 1.5)))
+
+        let stage = try await files.stage(first, from: url("first"), using: session)
+        defer { files.discard(stage) }
+        precondition(files.address(for: first) == nil)
+        let saved = try files.commit(stage)
+        precondition(saved.record.track == first && saved.available && saved.record.format == .m4a)
+
+        // 走真实音源回调、下载状态和发布流程，而不使用真实的外部服务。
+        let script = temp.appendingPathComponent("offline-fixture.js")
+        try Data("""
+            lx.on(lx.EVENT_NAMES.request, () => 'https://offline.fixture.invalid/second?sig=do-not-persist');
+            lx.send(lx.EVENT_NAMES.inited, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } });
+            """.utf8).write(to: script)
+        let sources = SourceLibrary(storageURL: temp.appendingPathComponent("active.json"), bridgeURL: bridge)
+        await sources.importFile(script)
+        guard case .imported? = sources.feedback else { preconditionFailure("测试音源未启用") }
+        let downloader = OfflineDownloads(sources: sources, files: files, session: session)
+        await downloader.reload()
+        downloader.start(second)
+        for _ in 0..<400 where downloader.job != nil { try await Task.sleep(nanoseconds: 25_000_000) }
+        precondition(downloader.job == nil && downloader.failure == nil && downloader.items.count == 2,
+                     downloader.failure?.message ?? "下载未完成")
+
+        let restarted = OfflineDownloadFiles(directory: root)
+        let scan = try restarted.scan()
+        precondition(scan.unreadable == 0 && Set(scan.items.map(\.id)) == Set([first.id, second.id]))
+        let restoredPlaylist = LocalPlaylists(storageURL: playlistURL).lists[0].tracks
+        let restoredLibrary = ListeningLibrary(storageURL: listeningURL)
+        precondition(restoredPlaylist == [first, second] && restoredLibrary.favorites == [first] && restoredLibrary.queue?.tracks == restoredPlaylist)
+        let offline = SourceLibrary(storageURL: temp.appendingPathComponent("empty.json"))
+        for track in restoredPlaylist {
+            let address = try await offline.playbackAddress(for: track, offlineDownloads: restarted)
+            precondition(address.url.isFileURL && !address.upgradedToHTTPS)
+            let audio = try await LocalMusicFiles.asset(at: address.url).loadTracks(withMediaType: .audio)
+            precondition(!audio.isEmpty)
+            let json = try String(contentsOf: address.url.deletingLastPathComponent().appendingPathComponent("song.json"), encoding: .utf8)
+            precondition(!json.contains("do-not-persist") && !json.contains("offline.fixture.invalid"))
+        }
+        let firstFile = restarted.address(for: first)!.url
+        try Data([0x00]).write(to: firstFile)
+        let unavailable = try restarted.scan().items.first { $0.id == first.id }
+        precondition(unavailable?.available == false && restarted.address(for: first) == nil)
+        try restarted.remove(saved.record)
+        precondition(restarted.address(for: first) == nil && restarted.address(for: second) != nil)
+        let fallback = try await sources.playbackAddress(for: first, offlineDownloads: restarted)
+        precondition(!fallback.url.isFileURL)
+        precondition(LocalPlaylists(storageURL: playlistURL).lists[0].tracks == restoredPlaylist && ListeningLibrary(storageURL: listeningURL).favorites == [first])
+        print("单曲下载：HTTPS 流式校验、失败清理、取消、原歌单及队列离线解析、副本移除与在线回退验证通过")
     }
 
     @MainActor private static func checkLocalMusic(mp3: URL, flac: URL, m4a: URL, temp: URL) async throws {

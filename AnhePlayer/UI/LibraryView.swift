@@ -10,7 +10,7 @@ private enum ListeningCollection: Hashable {
 }
 
 struct LibraryView: View {
-    private enum Destination: Hashable { case sources, charts, popularPlaylists, radio, localMusic, collection(ListeningCollection), playlists, playlist(UUID) }
+    private enum Destination: Hashable { case sources, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID) }
     private enum SearchKind: String, CaseIterable, Identifiable {
         case songs = "歌曲", playlists = "歌单"
         var id: Self { self }
@@ -83,6 +83,7 @@ struct LibraryView: View {
                 }
                 Section("我的音乐") {
                     NavigationLink(value: Destination.localMusic) { Label("本地音乐", systemImage: "folder") }
+                    NavigationLink(value: Destination.downloads) { OfflineDownloadsLinkLabel() }
                     NavigationLink(value: Destination.collection(.favorites)) {
                         Label(ListeningCollection.favorites.title, systemImage: ListeningCollection.favorites.symbol)
                     }
@@ -118,6 +119,8 @@ struct LibraryView: View {
                 case .radio: RadioView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .localMusic:
                     LocalMusicView(createPlaylist: { createPlaylist($0) }).safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
+                case .downloads:
+                    OfflineDownloadsView(createPlaylist: { createPlaylist($0) }).safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 case .collection(let collection):
                     ListeningCollectionView(collection: collection, createPlaylist: { createPlaylist($0) })
                         .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
@@ -325,6 +328,7 @@ struct TrackActions: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var listening: ListeningLibrary
     @EnvironmentObject private var playlists: LocalPlaylists
+    @EnvironmentObject private var downloads: OfflineDownloads
     let track: Track
     let createPlaylist: (Track) -> Void
 
@@ -333,6 +337,19 @@ struct TrackActions: View {
             .disabled(player.isRadio)
         Button { player.enqueue(track, next: false) } label: { Label("加入播放队列", systemImage: "text.badge.plus") }
             .disabled(player.isRadio)
+        if OfflineDownloadFiles.canDownload(track) {
+            if let item = downloads.item(for: track) {
+                Button {} label: { Label(item.available ? "已下载" : "副本不可用，请到「已下载」处理", systemImage: item.available ? "checkmark.circle" : "exclamationmark.circle") }
+                    .disabled(true)
+            } else if let job = downloads.job, job.track.id == track.id {
+                Button { downloads.cancel() } label: { Label(job.cancelling ? "正在取消…" : "取消下载", systemImage: "xmark.circle") }
+                    .disabled(job.cancelling)
+            } else {
+                let retry = downloads.failure?.track.id == track.id
+                Button { downloads.start(track) } label: { Label(retry ? "重新下载" : "下载歌曲", systemImage: "arrow.down.circle") }
+                    .disabled(downloads.loading || downloads.job != nil)
+            }
+        }
         if track.source != "demo" {
             let favorite = listening.isFavorite(track)
             Button { listening.toggleFavorite(track) } label: {

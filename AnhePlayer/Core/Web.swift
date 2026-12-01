@@ -33,10 +33,10 @@ enum Web {
         }
     }
 
-    static func session(allowsRedirects: Bool = true) -> URLSession {
+    static func session(allowsRedirects: Bool = true, resourceTimeout: TimeInterval = 35) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
-        config.httpShouldSetCookies = false; config.timeoutIntervalForResource = 35
+        config.httpShouldSetCookies = false; config.timeoutIntervalForResource = resourceTimeout
         return URLSession(configuration: config, delegate: RedirectPolicy(allowsRedirects: allowsRedirects), delegateQueue: nil)
     }
 
