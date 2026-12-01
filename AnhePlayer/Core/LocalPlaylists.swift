@@ -80,9 +80,14 @@ final class LocalPlaylists: ObservableObject {
     }
 
     @discardableResult func add(_ track: Track, to id: UUID) -> Bool {
+        add([track], to: id)
+    }
+
+    @discardableResult func add(_ tracks: [Track], to id: UUID) -> Bool {
         edit {
             guard let index = $0.firstIndex(where: { $0.id == id }) else { throw PlayerIssue("找不到该歌单。") }
-            if !$0[index].tracks.contains(where: { $0.id == track.id }) { $0[index].tracks.append(track) }
+            var seen = Set($0[index].tracks.map(\.id))
+            $0[index].tracks.append(contentsOf: tracks.filter { seen.insert($0.id).inserted })
         }
     }
 

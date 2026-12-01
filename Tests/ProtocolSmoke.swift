@@ -24,6 +24,10 @@ private final class FixtureProtocol: URLProtocol {
             fixture = (200, "application/json", Data(#"{"code":200,"playlist":{"name":"公开歌单","trackCount":4,"trackIds":[{"id":"002"},{"id":9007199254740993},{"id":"002"},{"id":3}],"tracks":[{"id":9007199254740993,"name":"已有详情","ar":[{"name":"甲"}],"dt":12000}]}}"#.utf8))
         case ("music.163.com", "GET", "/api/song/detail/") where query?.contains(URLQueryItem(name: "ids", value: #"["002","3"]"#)) == true:
             fixture = (200, "application/json", Data(#"{"code":200,"songs":[{"id":"002","name":"补全曲目","artists":[{"name":"乙"}],"duration":23000}]}"#.utf8))
+        case ("c.y.qq.com", "GET", "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg")
+            where query?.contains(URLQueryItem(name: "disstid", value: "713")) == true
+                && request.value(forHTTPHeaderField: "Referer") == "https://y.qq.com/":
+            fixture = (200, "application/json", Data(#"{"code":0,"cdlist":[{"disstid":700,"songlist":[]},{"disstid":713,"dissname":"QQ &amp; 公开歌单","total_song_num":"6","songlist":[{"songmid":"001AbC","songname":"首曲","singer":[{"name":"乙"}],"interval":100,"albummid":"00Album","albumid":7,"pay":{"token":"not-saved"}},null,{"songmid":"../invalid","songname":"无效"},{"songmid":"00Def","songname":"第二曲","interval":75},{"songmid":"001AbC","songname":"重复"}]}]}"#.utf8))
         case ("fixture.invalid", "POST", "/resolve") where request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-www-form-urlencoded") == true:
             fixture = (200, "application/json", Data(#"{"url":"https://media.invalid/fixture.m4a"}"#.utf8))
         case ("fixture.invalid", "GET", "/download") where url.query == "version=1":
@@ -147,6 +151,7 @@ enum ProtocolSmoke {
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
+        try await checkQQPlaylistImport(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
     }
 
     private static func checkQishuiCatalog(bridge: URL, legacy: MusicInfo) async throws {
@@ -387,11 +392,53 @@ enum ProtocolSmoke {
         }
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
-        let preview = try await NeteasePlaylistImport.load(link, using: session)
+        let preview = try await PublicPlaylistImport.load(link, idPlatform: .qq, using: session)
         precondition(preview.title == "公开歌单" && preview.total == 4)
         precondition(preview.tracks.map(\.sourceId) == ["002", "9007199254740993"])
         precondition(preview.tracks.first?.sourceData?.musicId == "002")
         print("网易云公开歌单识别、曲目补全和原排序：通过")
+    }
+
+    @MainActor
+    private static func checkQQPlaylistImport(temp: URL) async throws {
+        let link = "https://y.qq.com/n/ryqq/playlist/713"
+        for input in [link, "http://y.qq.com/playlist/713", "https://i.y.qq.com/n2/m/share/details/taoge.html?id=713&ADTAG=share",
+                      "https://y.qq.com/n/m/detail/taoge/index.html?disstid=713"] {
+            precondition(QQPlaylistImport.playlistID(input) == "713")
+        }
+        for input in ["https://y.qq.com.example/n/ryqq/playlist/713", "https://y.qq.com/n/ryqq/songDetail/713",
+                      "https://i.y.qq.com/n2/m/share/details/taoge.html?id=713&disstid=714", "https://user@y.qq.com/playlist/713",
+                      "https://y.qq.com/playlist/0", "https://c6.y.qq.com/base/fcgi-bin/u?__=123"] {
+            precondition(QQPlaylistImport.playlistID(input) == nil)
+        }
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        let preview = try await PublicPlaylistImport.load(link, idPlatform: .netease, using: session)
+        let numeric = try await PublicPlaylistImport.load(" 00713 ", idPlatform: .qq, using: session)
+        precondition(preview.title == "QQ & 公开歌单" && preview.total == 6 && preview.tracks == numeric.tracks)
+        precondition(preview.tracks.map(\.id) == ["tx_001AbC", "tx_00Def"])
+        precondition(preview.tracks[0].sourceData?.mid == "001AbC" && preview.tracks[0].sourceData?.meta.albumId == "7")
+        do {
+            _ = try QQPlaylistImport.parse(Data(#"{"code":0,"cdlist":[{"disstid":714,"songlist":[]}]}"#.utf8), id: "713")
+            preconditionFailure("不能把另一张歌单当作当前结果")
+        } catch is PlayerIssue {}
+        let many = (1...205).map { #"{"songmid":"mid\#($0)","songname":"曲目"}"# }.joined(separator: ",")
+        let capped = try QQPlaylistImport.parse(Data(#"{"code":0,"cdlist":[{"disstid":"713","songlist":[\#(many)]}]}"#.utf8), id: "713")
+        precondition(capped.total == 205 && capped.tracks.count == 200 && capped.tracks.last?.sourceId == "mid200")
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let url = temp.appendingPathComponent("local-playlists.json")
+        let store = LocalPlaylists(storageURL: url)
+        precondition(store.create("已有歌单", with: preview.tracks[1]))
+        let id = store.lists[0].id
+        precondition(store.add(preview.tracks, to: id) && store.add(preview.tracks, to: id))
+        precondition(LocalPlaylists(storageURL: url).lists.first?.tracks == [preview.tracks[1], preview.tracks[0]])
+        precondition(!store.add(preview.tracks, to: UUID()))
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        precondition(!saved.contains("not-saved"))
+        print("QQ 音乐公开歌单识别、目录映射、导入上限与追加去重：通过")
     }
 
     @MainActor

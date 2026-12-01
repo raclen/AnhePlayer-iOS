@@ -198,7 +198,7 @@ enum QQCatalog {
         }
     }
 
-    private static func track(from row: Object) -> Track? {
+    static func track(from row: [String: Any]) -> Track? {
         guard let mid = (row["songmid"] ?? row["mid"]) as? String, validMID(mid),
               let rawTitle = (row["songname"] ?? row["title"] ?? row["name"]) as? String else { return nil }
         let title = MusicText.display(rawTitle)

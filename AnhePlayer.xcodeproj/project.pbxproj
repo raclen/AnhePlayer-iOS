@@ -42,9 +42,9 @@
 			isa = PBXBuildFile;
 			fileRef = F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */;
 		};
-		F5D587FF3A0644E1AD5F22CB /* NeteasePlaylistImport.swift */ = {
+		F5D587FF3A0644E1AD5F22CB /* PublicPlaylistImport.swift */ = {
 			isa = PBXBuildFile;
-			fileRef = 6235F31A11BB4227B113E34F /* NeteasePlaylistImport.swift */;
+			fileRef = 6235F31A11BB4227B113E34F /* PublicPlaylistImport.swift */;
 		};
 		5B97D02E47064B288D402E0A /* PlaylistsView.swift */ = {
 			isa = PBXBuildFile;
@@ -147,10 +147,10 @@
 			path = "LocalPlaylists.swift";
 			sourceTree = "<group>";
 		};
-		6235F31A11BB4227B113E34F /* NeteasePlaylistImport.swift */ = {
+		6235F31A11BB4227B113E34F /* PublicPlaylistImport.swift */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
-			path = "NeteasePlaylistImport.swift";
+			path = "PublicPlaylistImport.swift";
 			sourceTree = "<group>";
 		};
 		7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */ = {
@@ -268,7 +268,7 @@
 				E84B2E4683084D5187CBFBB1 /* KugouKuwoLyrics.swift */,
 				B9FC7EBB24964B3094D5132B /* NeteasePresentation.swift */,
 				F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */,
-				6235F31A11BB4227B113E34F /* NeteasePlaylistImport.swift */,
+				6235F31A11BB4227B113E34F /* PublicPlaylistImport.swift */,
 				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
 				1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */,
 				D551694B358909EC3499639B /* Web.swift */,
@@ -397,7 +397,7 @@
 				415E249B52D04A6CAD2EB6ED /* KugouKuwoLyrics.swift */,
 				0BB6A5582851424CAC684F86 /* NeteasePresentation.swift */,
 				08EE6F56B115441ABE063D71 /* LocalPlaylists.swift */,
-				F5D587FF3A0644E1AD5F22CB /* NeteasePlaylistImport.swift */,
+				F5D587FF3A0644E1AD5F22CB /* PublicPlaylistImport.swift */,
 				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
 				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,
@@ -443,11 +443,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.7;
+				MARKETING_VERSION = 0.1.8;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -461,11 +461,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.7;
+				MARKETING_VERSION = 0.1.8;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

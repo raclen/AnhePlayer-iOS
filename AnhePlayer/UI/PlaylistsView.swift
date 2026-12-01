@@ -29,7 +29,7 @@ struct PlaylistsView: View {
         .navigationTitle("我的歌单").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { showImport = true } label: { Label("导入网易云歌单", systemImage: "square.and.arrow.down") }
+                Button { showImport = true } label: { Label("导入歌单", systemImage: "square.and.arrow.down") }
                 Button(action: create) { Label("新建歌单", systemImage: "plus") }
             }
         }
@@ -42,7 +42,9 @@ private struct PlaylistImportView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
     @State private var name = ""
-    @State private var preview: NeteasePlaylistImport.Preview?
+    @State private var idPlatform: PublicPlaylistImport.Platform = .netease
+    @State private var target: UUID?
+    @State private var preview: PublicPlaylistImport.Preview?
     @State private var request: Task<Void, Never>?
     @State private var problem: String?
 
@@ -50,33 +52,51 @@ private struct PlaylistImportView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("网易云歌单链接或 ID", text: $address)
+                    TextField("歌单完整链接或 ID", text: $address)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if PublicPlaylistImport.isID(address.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        Picker("ID 所属平台", selection: $idPlatform) {
+                            ForEach(PublicPlaylistImport.Platform.allCases) { platform in Text(platform.title).tag(platform) }
+                        }
+                    }
                     Button("读取歌单", action: load)
                         .disabled(request != nil || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if request != nil { ProgressView("正在读取歌单…") }
-                    if let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
-                } footer: { Text("支持网易云公开歌单。最多导入前 200 首，只保存曲目信息，不下载音频。") }
+                    if preview == nil, let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+                } footer: { Text("支持网易云和 QQ 音乐公开歌单，不支持短链接。最多导入前 200 首，只保存曲目信息，不下载音频。") }
                 if let preview {
                     Section("预览") {
-                        TextField("本地歌单名称", text: $name)
                         if preview.total > preview.tracks.count {
                             Text("原歌单 \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         ForEach(preview.tracks.prefix(5)) { trackLabel($0) }
-                        Button("导入 \(preview.tracks.count) 首") {
-                            if playlists.create(name, tracks: preview.tracks) { dismiss() }
-                            else { problem = playlists.problem }
+                    }
+                    Section("导入到") {
+                        if !playlists.lists.isEmpty {
+                            Picker("目标歌单", selection: $target) {
+                                Text("新建歌单").tag(nil as UUID?)
+                                ForEach(playlists.lists) { playlist in Text(playlist.name).tag(Optional(playlist.id)) }
+                            }
                         }
+                        if target == nil { TextField("本地歌单名称", text: $name) }
+                        let count = additionCount(preview)
+                        if count == 0 { Text("目标歌单已包含这些歌曲。").foregroundStyle(.secondary) }
+                        Button(target == nil ? "导入 \(count) 首" : "追加 \(count) 首") {
+                            let saved = target.map { playlists.add(preview.tracks, to: $0) }
+                                ?? playlists.create(name, tracks: preview.tracks)
+                            if saved { dismiss() } else { problem = playlists.problem }
+                        }
+                        .disabled(count == 0)
+                        if let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
                     }
                 }
             }
-            .onChange(of: address) { _ in
-                request?.cancel(); request = nil; preview = nil; problem = nil
-            }
+            .onChange(of: address) { _ in resetPreview() }
+            .onChange(of: idPlatform) { _ in resetPreview() }
+            .onChange(of: target) { _ in problem = nil }
             .onDisappear { request?.cancel() }
-            .navigationTitle("导入网易云歌单")
+            .navigationTitle("导入公开歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
@@ -84,14 +104,25 @@ private struct PlaylistImportView: View {
         }
     }
 
+    private func additionCount(_ preview: PublicPlaylistImport.Preview) -> Int {
+        guard let target else { return preview.tracks.count }
+        guard let playlist = playlists.lists.first(where: { $0.id == target }) else { return 0 }
+        let existing = Set(playlist.tracks.map(\.id))
+        return preview.tracks.lazy.filter { !existing.contains($0.id) }.count
+    }
+
+    private func resetPreview() {
+        request?.cancel(); request = nil; preview = nil; problem = nil
+    }
+
     private func load() {
-        let input = address
+        let input = address, platform = idPlatform
         preview = nil; problem = nil
         request = Task { @MainActor in
             do {
-                let result = try await NeteasePlaylistImport.load(input)
+                let result = try await PublicPlaylistImport.load(input, idPlatform: platform)
                 guard !Task.isCancelled else { return }
-                name = String(result.title.prefix(80)); preview = result
+                name = String(result.title.prefix(80)); target = nil; preview = result
             } catch {
                 guard !Task.isCancelled else { return }
                 problem = (error as? PlayerIssue)?.message ?? "无法读取歌单，请检查网络后重试。"
