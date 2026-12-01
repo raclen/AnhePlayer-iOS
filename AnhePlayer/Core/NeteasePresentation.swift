@@ -9,6 +9,14 @@ enum SongLyrics: Equatable {
     case timed([Line])
     case plain(String)
 
+    static func load(for track: Track) async throws -> SongLyrics? {
+        switch MusicPlatform(rawValue: track.source) {
+        case .netease: return try await NeteasePresentation.lyrics(for: track)
+        case .qq: return try await QQPresentation.lyrics(for: track)
+        case nil: return nil
+        }
+    }
+
     func activeIndex(at seconds: Double) -> Int? {
         guard case .timed(let lines) = self, seconds.isFinite else { return nil }
         var low = 0, high = lines.count
@@ -127,6 +135,67 @@ enum NeteasePresentation {
         let data = try await read(request)
         guard let url = try parseArtworkURL(data) else { return nil }
         return try await read(URLRequest(url: url, timeoutInterval: 12), image: true)
+    }
+}
+
+enum QQPresentation {
+    static func lyricsRequest(for track: Track) -> URLRequest? {
+        guard track.source == MusicPlatform.qq.rawValue, QQCatalog.validMID(track.sourceId) else { return nil }
+        var parts = URLComponents()
+        parts.scheme = "https"; parts.host = "c.y.qq.com"; parts.path = "/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
+        parts.queryItems = [("songmid", track.sourceId), ("format", "json"), ("nobase64", "1"), ("g_tk", "5381")]
+            .map { URLQueryItem(name: $0.0, value: $0.1) }
+        guard let url = parts.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    private static let entity = try! NSRegularExpression(pattern: #"&(amp|lt|gt|quot|apos|nbsp|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});"#)
+
+    private static func decodeEntities(_ raw: String) -> String {
+        let names = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": " "]
+        var output = "", cursor = raw.startIndex
+        // 一次解码，不把返回内容作为 HTML 渲染。
+        for match in entity.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)) {
+            guard let tokenRange = Range(match.range(at: 1), in: raw), let range = Range(match.range, in: raw) else { continue }
+            output.append(contentsOf: raw[cursor..<range.lowerBound])
+            let token = String(raw[tokenRange])
+            if let value = names[token] { output.append(value) }
+            else {
+                let digits = token.dropFirst()
+                let hex = digits.first == "x" || digits.first == "X"
+                if let code = UInt32(hex ? digits.dropFirst() : digits, radix: hex ? 16 : 10), let scalar = Unicode.Scalar(code) {
+                    output.unicodeScalars.append(scalar)
+                } else { output.append(contentsOf: raw[range]) }
+            }
+            cursor = range.upperBound
+        }
+        output.append(contentsOf: raw[cursor...])
+        return output
+    }
+
+    static func parseLyrics(_ data: Data) throws -> SongLyrics? {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any], root["code"] as? Int == 0,
+              (root["retcode"] as? Int ?? 0) == 0 else { throw PlayerIssue("QQ 音乐暂时未返回歌词。") }
+        guard let raw = root["lyric"] as? String else { return nil }
+        let payload = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !payload.isEmpty, payload.utf8.count <= 512 * 1024 else { return nil }
+        let text: String
+        if !payload.contains("["), let data = Data(base64Encoded: payload.filter { !$0.isWhitespace }),
+           let decoded = String(data: data, encoding: .utf8), decoded.contains("[") {
+            text = decoded
+        } else { text = payload }
+        return SongLyrics.parse(decodeEntities(text))
+    }
+
+    static func lyrics(for track: Track) async throws -> SongLyrics? {
+        guard let request = lyricsRequest(for: track) else { return nil }
+        let (data, _) = try await Web.read(request, using: Web.catalog) { response in
+            guard (200..<300).contains(response.statusCode) else { throw PlayerIssue("无法读取 QQ 音乐歌词。") }
+        }
+        return try parseLyrics(data)
     }
 }
 

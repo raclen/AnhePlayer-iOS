@@ -55,8 +55,9 @@ struct NowPlayingView: View {
                 ScrollView {
                     if let entry = player.currentEntry {
                         let track = entry.track
+                        let supportsLyrics = MusicPlatform(rawValue: track.source) != nil
                         VStack(spacing: 24) {
-                            if showLyrics, track.source == "wy" {
+                            if showLyrics, supportsLyrics {
                                 PlaybackLyrics(track: track, entryID: entry.id).id(track.id)
                                     .frame(height: 300)
                             } else {
@@ -71,7 +72,7 @@ struct NowPlayingView: View {
                             transport
                             HStack {
                                 PlaybackModeMenu()
-                                if track.source == "wy" {
+                                if supportsLyrics {
                                     Button { showLyrics.toggle() } label: {
                                         Label(showLyrics ? "显示封面" : "显示歌词", systemImage: showLyrics ? "photo" : "quote.bubble")
                                     }
@@ -319,7 +320,7 @@ private struct PlaybackLyrics: View {
         .modifier(PlayerGlass(cornerRadius: 24))
         .task(id: retry) {
             do {
-                let result = try await NeteasePresentation.lyrics(for: track)
+                let result = try await SongLyrics.load(for: track)
                 guard !Task.isCancelled else { return }
                 lyrics = result; failed = false; loading = false
             } catch {

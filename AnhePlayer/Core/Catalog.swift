@@ -167,7 +167,7 @@ enum QQCatalog {
         (value as? Int) ?? (value as? String).flatMap { Int($0) }
     }
 
-    private static func validMID(_ text: String) -> Bool {
+    static func validMID(_ text: String) -> Bool {
         (1...32).contains(text.utf8.count) && text.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
         }

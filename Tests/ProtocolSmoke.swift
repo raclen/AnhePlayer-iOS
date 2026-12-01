@@ -95,6 +95,7 @@ enum ProtocolSmoke {
         let info = track.sourceData!
         precondition(info.songmid == "001AbC" && info.mid == "001AbC" && info.musicId == nil && info.meta.songId == "001AbC")
         precondition(info.meta.picUrl == "https://y.gtimg.cn/music/photo_new/T002R500x500M00000Album.jpg")
+        try checkQQLyrics(track: track)
 
         let fm = FileManager.default
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
@@ -125,6 +126,22 @@ enum ProtocolSmoke {
             preconditionFailure("不应把网易云曲目交给只支持 QQ 音乐的脚本")
         } catch let issue as PlayerIssue { precondition(issue.message.contains("网易云")) }
         print("QQ 音乐搜索映射、来源持久化、原生取流和平台隔离：通过")
+    }
+
+    private static func checkQQLyrics(track: Track) throws {
+        let request = QQPresentation.lyricsRequest(for: track)
+        precondition(request?.url?.host == "c.y.qq.com" && request?.url?.query?.contains("songmid=001AbC") == true)
+        precondition(QQPresentation.lyricsRequest(for: Track.samples[0]) == nil)
+        let raw = Data(#"{"code":0,"retcode":0,"lyric":"[ti:测试]&#10;[00:01.50]A &amp; B&#x0a;[00:02]&#x97F3;&#20048;"}"#.utf8)
+        let timed = try QQPresentation.parseLyrics(raw)
+        precondition(timed == .timed([.init(seconds: 1.5, text: "A & B"), .init(seconds: 2, text: "音乐")]))
+        let encoded = Data("[00:03.5]QQ &lt;测试&gt;".utf8).base64EncodedString()
+        let payload = try JSONSerialization.data(withJSONObject: ["code": 0, "lyric": encoded])
+        let decoded = try QQPresentation.parseLyrics(payload)
+        precondition(decoded == .timed([.init(seconds: 3.5, text: "QQ <测试>")]))
+        let absent = try QQPresentation.parseLyrics(Data(#"{"code":0,"lyric":""}"#.utf8))
+        precondition(absent == nil)
+        print("QQ 音乐歌词请求、转义及 Base64 解析：通过")
     }
 
     private static func checkPlaybackOrder() {
