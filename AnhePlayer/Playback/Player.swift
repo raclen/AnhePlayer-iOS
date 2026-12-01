@@ -25,6 +25,7 @@ final class Player: ObservableObject {
     @Published private(set) var duration: Double = 0
     @Published private(set) var canSeek = false
     @Published private(set) var sleepTimer: SleepTimer?
+    @Published private(set) var offlineOnly = false
     @Published private var order = PlaybackOrder()
     var mode: PlaybackMode { order.mode }
     var currentEntry: QueueEntry? { queue.indices.contains(index) ? queue[index] : nil }
@@ -55,13 +56,13 @@ final class Player: ObservableObject {
         let index: Int
         let seconds: Double
         let order: PlaybackOrder
+        let offlineOnly: Bool
     }
 
     private let audio = AVQueuePlayer()
     private let sources: SourceLibrary
     private let listening: ListeningLibrary
-    private let localMusic: LocalMusicFiles
-    private let offlineDownloads: OfflineDownloadFiles
+    private let offlineFiles: OfflinePlaybackFiles
     private var generation = UUID()
     private var resolved: [ObjectIdentifier: ResolvedItem] = [:]
     private var nextToLoad: UUID?
@@ -87,8 +88,7 @@ final class Player: ObservableObject {
     init(sources: SourceLibrary, listening: ListeningLibrary, localMusic: LocalMusicFiles, offlineDownloads: OfflineDownloadFiles) {
         self.sources = sources
         self.listening = listening
-        self.localMusic = localMusic
-        self.offlineDownloads = offlineDownloads
+        offlineFiles = OfflinePlaybackFiles(local: localMusic, downloads: offlineDownloads)
         audio.actionAtItemEnd = .advance
         observations.append(audio.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.itemChanged() }
@@ -119,6 +119,7 @@ final class Player: ObservableObject {
         commands.append((changePosition, seekToken))
         if let saved = listening.queue {
             lastSavedQueue = saved
+            offlineOnly = saved.offlineOnly == true
             let entries = saved.tracks.map { QueueEntry(track: $0) }
             order = PlaybackOrder(saved.mode ?? .sequential, ids: entries.map(\.id),
                                   current: entries.isEmpty ? nil : entries[saved.index].id, savedOrder: saved.shuffledPositions)
@@ -139,10 +140,24 @@ final class Player: ObservableObject {
     }
 
     func play(_ list: [Track], from position: Int) {
+        startMusic(list, from: position, offlineOnly: false)
+    }
+
+    func playOffline(_ list: [Track]) async -> Int? {
+        let token = generation, files = offlineFiles
+        let work = Task.detached(priority: .userInitiated) { files.availableTracks(in: list) }
+        let available = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard !Task.isCancelled, generation == token else { return nil }
+        if !available.isEmpty { startMusic(available, from: 0, offlineOnly: true) }
+        return available.count
+    }
+
+    private func startMusic(_ list: [Track], from position: Int, offlineOnly: Bool) {
         guard list.indices.contains(position), !list.contains(where: \.isRadio) else { return }
         let entries = list.map { QueueEntry(track: $0) }
         let musicMode = suspendedMusic?.order.mode ?? mode
         suspendedMusic = nil; radioFavoriteIDs = nil; radioStations = [:]
+        self.offlineOnly = offlineOnly
         order = PlaybackOrder(musicMode, ids: entries.map(\.id), current: entries[position].id)
         loadQueue(entries, at: position, autoplay: true)
     }
@@ -155,8 +170,9 @@ final class Player: ObservableObject {
         if !isRadio {
             syncCurrentIndex()
             savePlaybackPosition()
-            suspendedMusic = SuspendedMusic(entries: queue, index: index, seconds: savedSeconds, order: order)
+            suspendedMusic = SuspendedMusic(entries: queue, index: index, seconds: savedSeconds, order: order, offlineOnly: offlineOnly)
         }
+        offlineOnly = false
         radioStations = Dictionary(uniqueKeysWithValues: zip(entries.map(\.track.id), unique))
         radioFavoriteIDs = fromFavorites ? Set(entries.map(\.track.id)) : nil
         // 手动切台可循环，但直播中断或暂停后不会自行连到另一台。
@@ -182,10 +198,12 @@ final class Player: ObservableObject {
         guard let music = suspendedMusic else { return }
         suspendedMusic = nil; radioFavoriteIDs = nil; radioStations = [:]
         order = music.order
+        offlineOnly = music.offlineOnly
         loadQueue(music.entries, at: music.index, autoplay: false, resumeAt: music.seconds)
     }
 
     private func loadQueue(_ entries: [QueueEntry], at position: Int, autoplay: Bool, resumeAt seconds: Double = 0) {
+        if entries.isEmpty { offlineOnly = false }
         if case .endOfTrack(let expected)? = sleepTimer, !entries.indices.contains(position) || entries[position].id != expected {
             cancelSleepTimer()
         }
@@ -233,8 +251,12 @@ final class Player: ObservableObject {
         index = position; elapsed = 0
     }
 
+    func canEnqueue(_ track: Track) -> Bool {
+        !isRadio && !track.isRadio && (!offlineOnly || (try? offlineFiles.address(for: track)) != nil)
+    }
+
     func enqueue(_ track: Track, next: Bool) {
-        guard !isRadio, !track.isRadio else { return }
+        guard canEnqueue(track) else { return }
         syncCurrentIndex()
         let entry = QueueEntry(track: track)
         guard let currentEntry else {
@@ -452,9 +474,11 @@ final class Player: ObservableObject {
         if queue.isEmpty, lastSavedQueue == nil, mode == .sequential { return }
         let seconds = savedSeconds
         let snapshot = ListeningLibrary.QueueSnapshot(tracks: queue.map(\.track), index: index, seconds: seconds,
-                                                       mode: mode, shuffledPositions: order.savedOrder(in: entryIDs))
+                                                       mode: mode, shuffledPositions: order.savedOrder(in: entryIDs),
+                                                       offlineOnly: offlineOnly ? true : nil)
         if let saved = lastSavedQueue, snapshot.tracks == saved.tracks, snapshot.index == saved.index,
-           mode == (saved.mode ?? .sequential), snapshot.shuffledPositions == saved.shuffledPositions {
+           mode == (saved.mode ?? .sequential), snapshot.shuffledPositions == saved.shuffledPositions,
+           snapshot.offlineOnly == saved.offlineOnly {
             let delta = abs(snapshot.seconds - saved.seconds)
             guard delta >= (force ? 0.25 : 5) || finished && saved.seconds != 0 else { return }
         }
@@ -472,8 +496,8 @@ final class Player: ObservableObject {
             do {
                 let address: PlaybackAddress
                 if entry.track.isRadio { address = try await RadioCatalog.resolve(entry.track) }
-                else if entry.track.isLocal { address = try self.localMusic.playbackAddress(for: entry.track) }
-                else { address = try await self.sources.playbackAddress(for: entry.track, offlineDownloads: self.offlineDownloads) }
+                else if self.offlineOnly || entry.track.isLocal { address = try self.offlineFiles.address(for: entry.track) }
+                else { address = try await self.sources.playbackAddress(for: entry.track, offlineDownloads: self.offlineFiles.downloads) }
                 guard self.generation == token, !Task.isCancelled else { return }
                 self.fetch = nil
                 guard self.nextToLoad == entry.id else { self.fill(); return }

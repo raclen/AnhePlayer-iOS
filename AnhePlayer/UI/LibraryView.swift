@@ -333,10 +333,11 @@ struct TrackActions: View {
     let createPlaylist: (Track) -> Void
 
     var body: some View {
+        let canEnqueue = player.canEnqueue(track)
         Button { player.enqueue(track, next: true) } label: { Label("接下来播放", systemImage: "text.insert") }
-            .disabled(player.isRadio)
+            .disabled(!canEnqueue)
         Button { player.enqueue(track, next: false) } label: { Label("加入播放队列", systemImage: "text.badge.plus") }
-            .disabled(player.isRadio)
+            .disabled(!canEnqueue)
         if OfflineDownloadFiles.canDownload(track) {
             if let item = downloads.item(for: track) {
                 Button {} label: { Label(item.available ? "已下载" : "副本不可用，请到「已下载」处理", systemImage: item.available ? "checkmark.circle" : "exclamationmark.circle") }
@@ -344,12 +345,10 @@ struct TrackActions: View {
             } else if let job = downloads.job, job.track.id == track.id {
                 Button { downloads.cancel(job.id) } label: { Label(job.cancelling ? "正在取消…" : "取消下载", systemImage: "xmark.circle") }
                     .disabled(job.cancelling)
-            } else if downloads.waiting.contains(where: { $0.id == track.id }) {
-                Button { downloads.removeWaiting(track.id) } label: { Label("移出下载队列", systemImage: "xmark.circle") }
             } else {
-                let retry = downloads.failures.contains { $0.id == track.id }
-                Button { downloads.enqueue([track]) } label: { Label(retry ? "重新下载" : "下载歌曲", systemImage: "arrow.down.circle") }
-                    .disabled(!downloads.canEnqueue || downloads.remainingCapacity == 0)
+                let title = downloads.job != nil ? "请等当前歌曲下载结束" : (downloads.failure?.track.id == track.id ? "重新下载" : "下载歌曲")
+                Button { downloads.start(track) } label: { Label(title, systemImage: "arrow.down.circle") }
+                    .disabled(!downloads.canStart)
             }
         }
         if track.source != "demo" {
@@ -435,6 +434,10 @@ struct QueueView: View {
     var body: some View {
         List {
             if player.queue.isEmpty { Text("播放队列为空").foregroundStyle(.secondary) }
+            if player.offlineOnly {
+                Label("此队列只使用离线音频，不会转为在线取流。", systemImage: "wifi.slash")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(player.visibleQueue) { entry in
                 let isCurrent = player.currentEntry?.id == entry.id
                 Button { player.selectQueueEntry(entry.id) } label: {

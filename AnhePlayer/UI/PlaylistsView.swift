@@ -283,6 +283,8 @@ struct PlaylistDetailView: View {
     @State private var renamed = ""
     @State private var showRename = false
     @State private var showDelete = false
+    @State private var offlineRequest: Task<Void, Never>?
+    @State private var showOfflineEmpty = false
     let id: UUID
     let createPlaylist: (Track) -> Void
     let close: () -> Void
@@ -300,7 +302,10 @@ struct PlaylistDetailView: View {
                     Text("长按搜索结果里的歌曲，即可将它加入这个歌单。").foregroundStyle(.secondary)
                 } else {
                     Button { player.play(tracks, from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
-                    PlaylistDownloadButton(tracks: tracks)
+                    Button { playOffline(tracks) } label: {
+                        if offlineRequest == nil { Label("只播放离线可用歌曲", systemImage: "wifi.slash") }
+                        else { ProgressView("正在检查离线歌曲…") }
+                    }.disabled(offlineRequest != nil)
                     ForEach(tracks) { track in
                         Button {
                             if let position = tracks.firstIndex(where: { $0.id == track.id }) { player.play(tracks, from: position) }
@@ -333,6 +338,9 @@ struct PlaylistDetailView: View {
             Button("保存") { playlists.rename(id, to: renamed) }
             Button("取消", role: .cancel) { }
         }
+        .alert("没有离线可用歌曲", isPresented: $showOfflineEmpty) {
+            Button("知道了", role: .cancel) { }
+        } message: { Text("可先导入本地音频，或长按在线曲目逐首下载。当前播放未改变。") }
         .confirmationDialog("删除歌单？", isPresented: $showDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
                 playlists.remove(id)
@@ -340,33 +348,20 @@ struct PlaylistDetailView: View {
             }
             Button("取消", role: .cancel) { }
         } message: { Text("这不会删除收藏、播放历史或当前队列中的歌曲。") }
-    }
-}
-
-private struct PlaylistDownloadButton: View {
-    @EnvironmentObject private var downloads: OfflineDownloads
-    @State private var confirmation: OfflineDownloads.Batch?
-    let tracks: [Track]
-
-    var body: some View {
-        Button { confirmation = downloads.preview(tracks) } label: { Label("批量下载", systemImage: "arrow.down.circle") }
-            .disabled(!downloads.canEnqueue)
-            .confirmationDialog("批量下载歌曲", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
-                                titleVisibility: .visible, presenting: confirmation) { batch in
-                if !batch.tracks.isEmpty {
-                    Button("将 \(batch.tracks.count) 首加入下载队列") { downloads.enqueue(batch.tracks) }
-                }
-                Button(batch.tracks.isEmpty ? "关闭" : "取消", role: .cancel) { confirmation = nil }
-            } message: { batch in
-                Text(summary(batch))
-            }
+        .onDisappear(perform: cancelOfflineRequest)
+        .onChange(of: playlist?.tracks) { _ in cancelOfflineRequest() }
     }
 
-    private func summary(_ batch: OfflineDownloads.Batch) -> String {
-        let skipped = [(batch.saved, "已下载"), (batch.queued, "已在下载队列中"), (batch.unsupported, "不支持下载"),
-                       (batch.unavailable, "副本不可用，请先移除"), (batch.duplicates, "重复"), (batch.overCapacity, "超出队列容量")]
-            .compactMap { count, reason in count > 0 ? "\(reason) \(count) 首" : nil }
-        let firstLine = batch.tracks.isEmpty ? "当前没有可加入下载队列的歌曲。" : "将按歌单顺序添加 \(batch.tracks.count) 首。请仅保存获准下载的音频。"
-        return skipped.isEmpty ? firstLine : firstLine + "\n未加入：" + skipped.joined(separator: "、") + "。"
+    private func playOffline(_ tracks: [Track]) {
+        offlineRequest = Task { @MainActor in
+            let count = await player.playOffline(tracks)
+            guard !Task.isCancelled else { return }
+            offlineRequest = nil
+            if count == 0 { showOfflineEmpty = true }
+        }
+    }
+
+    private func cancelOfflineRequest() {
+        offlineRequest?.cancel(); offlineRequest = nil
     }
 }

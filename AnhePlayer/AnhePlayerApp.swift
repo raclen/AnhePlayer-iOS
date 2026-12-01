@@ -33,7 +33,6 @@ struct AnhePlayerApp: App {
                 .task { await state.localMusic.reload() }
                 .task { await state.downloads.reload() }
                 .onChange(of: scenePhase) { phase in
-                    state.downloads.setForeground(phase == .active)
                     if phase != .active { state.player.savePlaybackPosition() }
                 }
         }

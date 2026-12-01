@@ -15,6 +15,7 @@ final class ListeningLibrary: ObservableObject {
         let seconds: Double
         var mode: PlaybackMode? = nil
         var shuffledPositions: [Int]? = nil
+        var offlineOnly: Bool? = nil
 
         var isValid: Bool {
             seconds.isFinite && seconds >= 0 && seconds <= Double(Int32.max)
