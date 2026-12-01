@@ -174,7 +174,7 @@ enum ProtocolSmoke {
         let resolver = "lx.on('request', () => 'https://fixture.invalid/song')"
         try Data("\(declaration); setTimeout(() => \(resolver), 20)".utf8).write(to: source)
         await library.importFile(source)
-        guard case .imported? = library.feedback, library.name == "异步音源", library.hasSavedScript else {
+        guard case .imported? = library.feedback, library.name == "异步音源", library.savedSources.count == 1 else {
             preconditionFailure("异步注册的音源未启用")
         }
         let original = try Data(contentsOf: saved)
@@ -187,17 +187,21 @@ enum ProtocolSmoke {
         precondition(unchanged == original)
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let session = URLSession(configuration: config)
+        let legacy = try JSONEncoder().encode(SourceScript.read(from: source))
+        try legacy.write(to: saved, options: .atomic)
         let online = SourceLibrary(storageURL: saved, bridgeURL: bridge, downloadSession: session)
         await online.restore()
-        precondition(online.name == "异步音源" && online.hasSavedScript)
-        print("音源文件导入 → 异步初始化 → 失败不覆盖 → 重新读取已保存音源：通过")
+        precondition(online.name == "异步音源" && online.savedSources.count == 1)
+        let legacyAfterRead = try Data(contentsOf: saved)
+        precondition(legacyAfterRead == legacy)
+        print("音源文件导入 → 异步初始化 → 失败不覆盖 → 恢复旧格式音源：通过")
 
         await online.importLink(" \nhttps://fixture.invalid/download?version=1\t")
-        guard case .imported? = online.feedback, online.name == "链接音源", online.hasSavedScript, !online.busy else {
+        guard case .imported? = online.feedback, online.name == "链接音源", online.savedSources.count == 2, !online.busy else {
             preconditionFailure("无 .js 后缀的脚本直链未启用")
         }
         let downloaded = try Data(contentsOf: saved)
-        precondition(downloaded != original)
+        precondition(downloaded != legacy)
         for (address, expected) in [
             ("http://fixture.invalid/download", "有效的 HTTPS"),
             ("https://user@fixture.invalid/download", "有效的 HTTPS"),
@@ -216,12 +220,38 @@ enum ProtocolSmoke {
         }
         let active = try await online.playbackAddress(for: track)
         precondition(active.url.absoluteString == "https://media.invalid/a%2Fb.mp3?sig=a%2Bb%2Fc&v=1" && active.upgradedToHTTPS)
+        let onlineID = online.activeID!
+        await online.importLink("https://fixture.invalid/download?version=1")
+        precondition(online.activeID == onlineID && online.savedSources.count == 2)
         let offline = SourceLibrary(storageURL: saved, bridgeURL: bridge, downloadSession: session)
         session.invalidateAndCancel()
-        await offline.restore()
         let restored = try await offline.playbackAddress(for: track)
-        precondition(offline.name == "链接音源" && restored.url == active.url && restored.upgradedToHTTPS)
-        print("音源链接下载 → 验证启用 → 失败不覆盖 → 本地恢复 → 返回升级后的 HTTPS 播放地址：通过")
+        precondition(offline.activeID == onlineID && restored.url == active.url && restored.upgradedToHTTPS)
+        let firstID = offline.savedSources.first { $0.name == "异步音源" }!.id
+        await offline.select(firstID)
+        let switched = try await offline.playbackAddress(for: track)
+        precondition(offline.activeID == firstID && switched.url.absoluteString == "https://fixture.invalid/song")
+        let relaunched = SourceLibrary(storageURL: saved, bridgeURL: bridge, downloadSession: session)
+        await relaunched.restore()
+        precondition(relaunched.activeID == firstID && relaunched.savedSources.count == 2)
+        relaunched.remove(onlineID)
+        precondition(relaunched.activeID == firstID && relaunched.savedSources.count == 1)
+        relaunched.remove(firstID)
+        let empty = SourceLibrary(storageURL: saved, bridgeURL: bridge)
+        await empty.restore()
+        precondition(empty.activeID == nil && empty.savedSources.isEmpty)
+        let invalidStore = Data("invalid-source-list".utf8)
+        try invalidStore.write(to: saved, options: .atomic)
+        let damaged = SourceLibrary(storageURL: saved, bridgeURL: bridge)
+        await damaged.restore()
+        await damaged.importFile(source)
+        let dataAfterImport = try Data(contentsOf: saved)
+        precondition(damaged.unreadableStore && dataAfterImport == invalidStore)
+        damaged.resetUnreadableStore()
+        let afterReset = SourceLibrary(storageURL: saved, bridgeURL: bridge)
+        await afterReset.restore()
+        precondition(!afterReset.unreadableStore && afterReset.savedSources.isEmpty)
+        print("多音源保存与去重 → 离线恢复和切换 → 移除 → HTTPS 播放地址：通过")
     }
 
     private static func checkSourceFile(_ fixture: URL, temp: URL) throws -> SourceScript {

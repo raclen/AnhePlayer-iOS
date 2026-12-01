@@ -278,6 +278,7 @@ private struct SourcesView: View {
     @State private var showLinkPrompt = false
     @State private var linkAddress = ""
     @State private var confirmRemove = false
+    @State private var pendingRemoval: SourceLibrary.SourceSummary?
     var body: some View {
         Form {
             Section("当前音源") {
@@ -286,6 +287,7 @@ private struct SourcesView: View {
                 if let feedback = sources.feedback {
                     switch feedback {
                     case .imported: Label("音源已导入并启用", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .switched: Label("已切换音源", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     case .failure(let message): Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
                     }
                 }
@@ -298,20 +300,48 @@ private struct SourcesView: View {
                 } header: { Text("收到音源文件") } footer: { Text("只有确认后才会执行脚本。请确认文件来自你信任的来源。") }
                     .disabled(sources.busy)
             }
+            if !sources.savedSources.isEmpty {
+                Section {
+                    ForEach(sources.savedSources) { source in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(source.name)
+                                if !source.version.isEmpty { Text(source.version).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Spacer()
+                            if sources.activeID == source.id {
+                                Label("使用中", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+                            } else {
+                                Button("切换") { Task { await sources.select(source.id) } }.buttonStyle(.borderless)
+                            }
+                        }
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                pendingRemoval = source; confirmRemove = true
+                            } label: { Label("移除", systemImage: "trash") }
+                        }
+                    }
+                } header: { Text("已导入音源") } footer: { Text("一次只启用一个音源。向左滑动可移除；移除当前音源后，可手动切换到其他音源。") }
+                    .disabled(sources.busy)
+            }
             Section {
                 Button {
                     choosing = true
                 } label: {
-                    Label(sources.hasSavedScript ? "替换音源 .js" : "从「文件」导入 .js", systemImage: "folder")
+                    Label("从「文件」导入 .js", systemImage: "folder")
                 }
                 Button {
                     showLinkPrompt = true
                 } label: {
                     Label("从链接导入", systemImage: "link")
                 }
-                if sources.hasSavedScript { Button("移除音源", role: .destructive) { confirmRemove = true } }
-            } footer: { Text("请选择 .js 文件或粘贴 HTTPS 脚本直链，脚本须为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；新音源验证失败不会覆盖原设置。当前支持网易云（wy）musicUrl。") }
-                .disabled(sources.busy)
+            } footer: { Text("最多保存 8 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。当前支持网易云（wy）musicUrl。") }
+                .disabled(sources.busy || sources.unreadableStore)
+            if sources.unreadableStore {
+                Section {
+                    Button("清除损坏的音源数据", role: .destructive) { pendingRemoval = nil; confirmRemove = true }
+                }
+            }
             if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
                let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
                 Text("AnhePlayer \(version) (\(build))").font(.caption).foregroundStyle(.secondary)
@@ -334,7 +364,16 @@ private struct SourcesView: View {
         } message: {
             Text("粘贴可信音源脚本的 HTTPS 直链（如 GitHub Raw）。确认后会下载并执行脚本。")
         }
-        .confirmationDialog("移除本机保存的脚本？", isPresented: $confirmRemove) { Button("移除", role: .destructive) { sources.remove() } }
+        .confirmationDialog(pendingRemoval == nil ? "清除损坏的音源数据？" : "移除这个音源？", isPresented: $confirmRemove, titleVisibility: .visible) {
+            if let pendingRemoval {
+                Button("移除", role: .destructive) { sources.remove(pendingRemoval.id) }
+            } else {
+                Button("清除", role: .destructive) { sources.resetUnreadableStore() }
+            }
+            Button("取消", role: .cancel) { }
+        } message: {
+            Text(pendingRemoval?.name ?? "清除后需要重新导入音源。")
+        }
     }
 
     private func importFile(_ url: URL) {

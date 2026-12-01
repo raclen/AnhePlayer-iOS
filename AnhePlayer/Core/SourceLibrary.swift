@@ -4,15 +4,38 @@ import Foundation
 @MainActor
 final class SourceLibrary: ObservableObject {
     @Published private(set) var name: String?
-    @Published private(set) var hasSavedScript = false
+    @Published private var store = Store()
+    @Published private(set) var unreadableStore = false
     @Published private(set) var activity: Activity?
     @Published private(set) var feedback: Feedback?
     var busy: Bool { activity != nil }
+    var activeID: UUID? { name == nil ? nil : store.activeID }
+    var savedSources: [SourceSummary] {
+        store.entries.map { SourceSummary(id: $0.id, name: $0.source.name, version: annotation("version", $0.source.script)) }
+    }
     private var runtime: LXRuntime?
     private var restored = false
+    private var restoration: Task<Void, Never>?
     private let storageURL: URL?
     private let bridgeURL: URL?
     private let downloadSession: URLSession
+    private static let maximumSources = 8
+
+    struct SourceSummary: Identifiable {
+        let id: UUID
+        let name, version: String
+    }
+
+    private struct Entry: Codable {
+        let id: UUID
+        let source: SourceScript
+    }
+
+    private struct Store: Codable {
+        var version = 1
+        var entries: [Entry] = []
+        var activeID: UUID?
+    }
 
     enum Activity: String {
         case reading = "正在读取文件…"
@@ -21,6 +44,7 @@ final class SourceLibrary: ObservableObject {
     }
     enum Feedback {
         case imported
+        case switched
         case failure(String)
     }
 
@@ -38,13 +62,40 @@ final class SourceLibrary: ObservableObject {
     }
 
     func restore() async {
-        guard !restored else { return }; restored = true
+        if let restoration { await restoration.value; return }
+        guard !restored else { return }
+        let task = Task { await restoreSavedSources() }
+        restoration = task
+        await task.value
+        restored = true; restoration = nil
+    }
+
+    private func restoreSavedSources() async {
+        let saved: Store
         do {
             let url = try location()
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
-            activity = .validating; hasSavedScript = true; defer { activity = nil }
-            let saved = try JSONDecoder().decode(SourceScript.self, from: Data(contentsOf: url))
-            try await activate(saved, persist: false)
+            let data = try Data(contentsOf: url)
+            let decoder = JSONDecoder()
+            if let legacy = try? decoder.decode(SourceScript.self, from: data) {
+                let id = UUID()
+                saved = Store(entries: [Entry(id: id, source: legacy)], activeID: id)
+            } else {
+                saved = try decoder.decode(Store.self, from: data)
+            }
+            let ids = Set(saved.entries.map(\.id))
+            guard saved.version == 1, saved.entries.count <= Self.maximumSources, ids.count == saved.entries.count,
+                  saved.activeID.map({ ids.contains($0) }) ?? true else { throw CocoaError(.fileReadCorruptFile) }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return
+        } catch {
+            unreadableStore = true; reportFailure("无法读取已保存的音源；原数据未更改。"); return
+        }
+        store = saved
+        guard let entry = saved.entries.first(where: { $0.id == saved.activeID }) else { return }
+        activity = .validating; defer { activity = nil }
+        do {
+            let candidate = try await prepare(entry.source)
+            install(candidate, name: entry.source.name)
         } catch { reportFailure((error as? PlayerIssue)?.message ?? "已保存的音源无法恢复，可移除后重新导入。") }
     }
 
@@ -63,34 +114,84 @@ final class SourceLibrary: ObservableObject {
     private func importScript(_ initialActivity: Activity, load: () async throws -> SourceScript) async {
         await restore()
         guard !busy else { reportFailure("当前正在处理另一个音源，请稍后重试。"); return }
+        guard !unreadableStore else { reportFailure("音源列表不可读取，请先处理损坏的音源数据。"); return }
         feedback = nil; activity = initialActivity; defer { activity = nil }
         do {
             let saved = try await load()
+            var updated = store
+            let entry: Entry
+            if let existing = store.entries.first(where: { $0.source.script == saved.script }) {
+                entry = existing
+            } else {
+                guard updated.entries.count < Self.maximumSources else { throw PlayerIssue("最多保存 8 个音源，请先移除一个旧音源。") }
+                entry = Entry(id: UUID(), source: saved)
+                updated.entries.insert(entry, at: 0)
+            }
+            updated.activeID = entry.id
             activity = .validating
-            try await activate(saved, persist: true)
+            try await activate(entry.source, saving: updated)
             feedback = .imported
         } catch { reportFailure((error as? PlayerIssue)?.message ?? "无法保存音源；原有音源未更改。") }
     }
 
     func reportFailure(_ message: String) { feedback = .failure(message) }
 
-    private func activate(_ saved: SourceScript, persist: Bool) async throws {
+    private func prepare(_ saved: SourceScript) async throws -> LXRuntime {
         guard let bridgeURL else { throw PlayerIssue("安装包缺少音源桥。") }
         let candidate = LXRuntime()
         do {
             try await candidate.start(script: saved.script, name: saved.name, bootstrap: String(contentsOf: bridgeURL, encoding: .utf8))
-            if persist { try JSONEncoder().encode(saved).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+            return candidate
         } catch { candidate.close(); throw error }
-        runtime?.close(); runtime = candidate; name = saved.name; hasSavedScript = true
     }
 
-    func remove() {
-        guard !busy else { return }
+    private func install(_ candidate: LXRuntime?, name: String?) {
+        runtime?.close(); runtime = candidate; self.name = name
+    }
+
+    private func persist(_ updated: Store) throws {
+        try JSONEncoder().encode(updated).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        store = updated
+    }
+
+    private func activate(_ source: SourceScript, saving updated: Store) async throws {
+        let candidate = try await prepare(source)
+        do { try persist(updated) }
+        catch { candidate.close(); throw error }
+        install(candidate, name: source.name)
+    }
+
+    func select(_ id: UUID) async {
+        await restore()
+        guard !busy, id != activeID, let entry = store.entries.first(where: { $0.id == id }) else { return }
+        feedback = nil; activity = .validating; defer { activity = nil }
         do {
-            let url = try location()
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-            runtime?.close(); runtime = nil; name = nil; hasSavedScript = false; feedback = nil
+            var updated = store
+            updated.activeID = id
+            try await activate(entry.source, saving: updated)
+            feedback = .switched
+        } catch { reportFailure((error as? PlayerIssue)?.message ?? "无法切换音源；原有音源未更改。") }
+    }
+
+    func remove(_ id: UUID) {
+        guard !busy, store.entries.contains(where: { $0.id == id }) else { return }
+        var updated = store
+        updated.entries.removeAll { $0.id == id }
+        let wasActive = updated.activeID == id
+        if wasActive { updated.activeID = nil }
+        do {
+            try persist(updated)
+            if wasActive { install(nil, name: nil) }
+            feedback = nil
         } catch { reportFailure("无法移除已保存的音源。") }
+    }
+
+    func resetUnreadableStore() {
+        guard !busy, unreadableStore else { return }
+        do {
+            try persist(Store())
+            unreadableStore = false; feedback = nil
+        } catch { reportFailure("无法清除损坏的音源数据。") }
     }
 
     func playbackAddress(for track: Track) async throws -> PlaybackAddress {
@@ -98,8 +199,15 @@ final class SourceLibrary: ObservableObject {
             return PlaybackAddress(url: url, upgradedToHTTPS: false)
         }
         guard let info = track.sourceData, info.source == "wy" else { throw PlayerIssue("无法识别歌曲来源。") }
+        await restore()
+        try Task.checkCancellation()
         guard let runtime else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入支持网易云的音源脚本。") }
-        return try await runtime.resolve(info)
+        do { return try await runtime.resolve(info) }
+        catch {
+            // 切换关闭旧运行时可能取消正在取流的请求；如果仍需播放，用新的音源再解析一次。
+            guard !Task.isCancelled, let replacement = self.runtime, replacement !== runtime else { throw error }
+            return try await replacement.resolve(info)
+        }
     }
 }
 
