@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+sdk_version=$(xcrun --sdk iphoneos --show-sdk-version)
+if (( ${sdk_version%%.*} < 26 )); then
+  echo '需要选择带有 iOS 26 SDK 的 Xcode（App 最低仍支持 iOS 16）。' >&2
+  exit 1
+fi
 mkdir -p build
 work=$(mktemp -d "$PWD/build/ipa.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -10,7 +15,9 @@ xcodebuild -project AnhePlayer.xcodeproj -scheme AnhePlayer -configuration Relea
 app="$PWD/build/DerivedData/Build/Products/Release-iphoneos/AnhePlayer.app"
 plist="$app/Info.plist"
 test "$(/usr/libexec/PlistBuddy -c 'Print :DTPlatformName' "$plist")" = iphoneos
+test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$plist")" = 16.0
 test "$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$plist")" = audio
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes:0' "$plist")" = com.netscape.javascript-source
 exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
 test -x "$app/$exe"
 xcrun lipo "$app/$exe" -verify_arch arm64

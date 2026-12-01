@@ -2,18 +2,24 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
+    private enum Destination: Hashable { case sources }
+
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var sources: SourceLibrary
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
     @State private var rows: [Track] = []
     @State private var message: String?
     @State private var searching = false
     @State private var request: Task<Void, Never>?
-    @State private var showQueue = false
+    @State private var path: [Destination] = []
+    @State private var incomingSource: URL?
+    @State private var showNowPlaying = false
+    @Namespace private var playerTransition
     @FocusState private var editing: Bool
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 Section("在线搜索 · 网易云") {
                     HStack {
@@ -32,10 +38,10 @@ struct LibraryView: View {
                     }
                 }
                 Section("音源") {
-                    NavigationLink { SourcesView() } label: {
+                    NavigationLink(value: Destination.sources) {
                         VStack(alignment: .leading, spacing: 4) {
                             Label("洛雪音源", systemImage: "waveform.path.ecg")
-                            Text(sources.name ?? (sources.busy ? "正在初始化…" : "未启用 · 在线播放前请先导入"))
+                            Text(sources.activity?.rawValue ?? sources.name ?? "未启用 · 在线播放前请先导入")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -47,11 +53,49 @@ struct LibraryView: View {
                 } header: { Text("离线试听") } footer: { Text("两段各 12 秒，无需网络或音源。开始播放后即可锁屏试听切歌。") }
             }
             .navigationTitle("AnhePlayer")
+            .navigationDestination(for: Destination.self) { _ in SourcesView(incomingSource: $incomingSource) }
             .onChange(of: query) { _ in request?.cancel(); rows = []; searching = false; message = nil }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if player.current != nil { PlayerBar { showQueue = true } }
+                if let track = player.current {
+                    miniPlayer(track)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                }
             }
-            .sheet(isPresented: $showQueue) { QueueView() }
+        }
+        .sheet(isPresented: $showNowPlaying) {
+            nowPlaying
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            editing = false
+            showNowPlaying = false
+            if SourceScript.accepts(url) {
+                incomingSource = url
+            } else {
+                incomingSource = nil
+                sources.reportFailure("请选择 .js 格式的洛雪音源。")
+            }
+            if path.isEmpty { path.append(.sources) }
+        }
+    }
+
+    @ViewBuilder private func miniPlayer(_ track: Track) -> some View {
+        let bar = PlayerBar(track: track) { editing = false; showNowPlaying = true }
+        if #available(iOS 18.0, *), !reduceMotion {
+            bar.matchedTransitionSource(id: "mini-player", in: playerTransition)
+        } else {
+            bar
+        }
+    }
+
+    @ViewBuilder private var nowPlaying: some View {
+        if #available(iOS 18.0, *), !reduceMotion {
+            NowPlayingView().navigationTransition(.zoom(sourceID: "mini-player", in: playerTransition))
+        } else {
+            NowPlayingView()
         }
     }
 
@@ -83,80 +127,73 @@ private func trackLabel(_ track: Track) -> some View {
     }.contentShape(Rectangle())
 }
 
-private func clockText(_ value: Double) -> String {
-    let n = Int(max(0, value)); return String(format: "%d:%02d", n / 60, n % 60)
-}
-
-private struct PlayerBar: View {
-    @EnvironmentObject var player: Player
-    let open: () -> Void
+struct QueueView: View {
+    @EnvironmentObject private var player: Player
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let error = player.problem { Text(error).font(.caption).foregroundStyle(.red) }
-            HStack {
-                Button(action: open) {
-                    HStack {
-                        Image(systemName: "music.note.list")
-                        VStack(alignment: .leading) {
-                            Text(player.current?.title ?? "").font(.headline).lineLimit(1)
-                            Text(player.loading ? "正在准备播放…" : (player.finished ? "队列已播完" : "\(player.index + 1) / \(player.tracks.count) · \(clockText(player.elapsed))"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }.buttonStyle(.plain).accessibilityHint("打开播放队列")
-                Spacer()
-                Button(action: player.toggle) { Image(systemName: player.wantsPlay ? "pause.fill" : "play.fill").frame(minWidth: 44, minHeight: 44) }
-                    .accessibilityLabel(player.wantsPlay ? "暂停" : "播放或重试")
-                Button { player.skip(1) } label: { Image(systemName: "forward.end.fill").frame(minWidth: 44, minHeight: 44) }
-                    .disabled(!player.tracks.indices.contains(player.index + 1)).accessibilityLabel("下一首")
-            }
-        }.padding(.horizontal).padding(.vertical, 6).background(.regularMaterial)
-    }
-}
-
-private struct QueueView: View {
-    @EnvironmentObject var player: Player
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            List(player.tracks.indices, id: \.self) { index in
-                Button { player.play(player.tracks, from: index) } label: {
-                    HStack {
-                        Image(systemName: index == player.index ? "speaker.wave.2.fill" : "music.note").frame(width: 24)
-                        trackLabel(player.tracks[index])
-                    }
+        List(player.tracks.indices, id: \.self) { index in
+            Button { player.play(player.tracks, from: index) } label: {
+                HStack {
+                    Image(systemName: index == player.index ? "speaker.wave.2.fill" : "music.note").frame(width: 24)
+                    trackLabel(player.tracks[index])
                 }
             }
-            .navigationTitle("播放队列").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { dismiss() } }
         }
+        .navigationTitle("播放队列").navigationBarTitleDisplayMode(.inline)
     }
 }
 
 private struct SourcesView: View {
     @EnvironmentObject var sources: SourceLibrary
+    @Binding var incomingSource: URL?
     @State private var choosing = false
     @State private var confirmRemove = false
     var body: some View {
         Form {
             Section("当前音源") {
                 Text(sources.name ?? "未启用")
-                if sources.busy { ProgressView("正在验证音源…") }
-                if let notice = sources.notice { Text(notice).foregroundStyle(.red) }
+                if let activity = sources.activity { ProgressView(activity.rawValue) }
+                if let feedback = sources.feedback {
+                    switch feedback {
+                    case .imported: Label("音源已导入并启用", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .failure(let message): Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                    }
+                }
+            }
+            if let incomingSource {
+                Section {
+                    Label(incomingSource.lastPathComponent, systemImage: "doc.text")
+                    Button("导入并验证") { importFile(incomingSource) }
+                    Button("忽略") { self.incomingSource = nil }
+                } header: { Text("收到音源文件") } footer: { Text("只有确认后才会执行脚本。请确认文件来自你信任的来源。") }
+                    .disabled(sources.busy)
             }
             Section {
-                Button(sources.name == nil ? "从‘文件’导入 .js" : "替换音源 .js") { choosing = true }
+                Button {
+                    choosing = true
+                } label: {
+                    Label(sources.hasSavedScript ? "替换音源 .js" : "从「文件」导入 .js", systemImage: "folder")
+                }
                 if sources.hasSavedScript { Button("移除音源", role: .destructive) { confirmRemove = true } }
-            } footer: { Text("只导入信任的脚本。脚本能联网并收到待播放歌曲的信息。首版支持网易云（wy）musicUrl 和 HTTPS；新脚本初始化失败不会覆盖原设置。") }
-            .disabled(sources.busy)
+            } footer: { Text("请选择不超过 2 MB 的 UTF-8 .js 文件。只导入信任的脚本；新音源验证失败不会覆盖原设置。当前支持网易云（wy）musicUrl 和 HTTPS。") }
+                .disabled(sources.busy)
         }
         .navigationTitle("洛雪音源")
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [UTType(filenameExtension: "js") ?? .javaScript]) { result in
+        // 文件提供方可能把 .js 标记为普通文本或通用数据，选择后再检查真实扩展名。
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data]) { result in
             switch result {
-            case .success(let url): Task { await sources.importFile(url) }
-            case .failure(let error): if (error as NSError).code != NSUserCancelledError { sources.notice = "无法打开所选文件。" }
+            case .success(let url): importFile(url)
+            case .failure(let error):
+                let error = error as NSError
+                if error.domain != NSCocoaErrorDomain || error.code != NSUserCancelledError {
+                    sources.reportFailure("无法打开所选文件。请在「文件」中确认文件可读取后重试。")
+                }
             }
         }
         .confirmationDialog("移除本机保存的脚本？", isPresented: $confirmRemove) { Button("移除", role: .destructive) { sources.remove() } }
+    }
+
+    private func importFile(_ url: URL) {
+        incomingSource = nil
+        Task { await sources.importFile(url) }
     }
 }

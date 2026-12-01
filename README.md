@@ -9,7 +9,7 @@
 3. 使用 [Sideloadly](https://sideloadly.io/) 的 Windows 版本，按其说明安装相应的 Apple 驱动，通过 USB 连接并信任 iPhone。选择设备和 IPA，在本机用自己的 Apple 账号签名安装。账号不用交给项目、GitHub 或聊天助手。
 4. iOS 提示时，在「设置 → 隐私与安全性 → 开发者模式」启用并重启；如仍提示未受信任，在「设置 → 通用 → VPN 与设备管理」信任自己的开发者身份。免费 Apple 账号的签名通常 **7 天**到期，需刷新签名，不必重新编译。也可使用已配置好的 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入同一个 IPA。
 
-有 Mac 时，直接用 Xcode 打开 `AnhePlayer.xcodeproj`，选择 `AnhePlayer` scheme，选自己的 Team 与唯一 Bundle ID 后可真机运行。仅生成未签名包时，在仓库根目录执行 `bash scripts/build-ipa.sh`，输出为 `build/AnhePlayer-unsigned.ipa`。
+有 Mac 时，用带有 **iOS 26 SDK 的 Xcode** 打开 `AnhePlayer.xcodeproj`，选择 `AnhePlayer` scheme，选自己的 Team 与唯一 Bundle ID 后可真机运行。编译 SDK 不改变 App 的最低系统要求（iOS 16）。仅生成未签名包时，在仓库根目录执行 `bash scripts/build-ipa.sh`，输出为 `build/AnhePlayer-unsigned.ipa`。
 
 ## 第一次打开，先验两条独立路径
 
@@ -20,6 +20,10 @@
 
 **验收补充**：未导入音源时应仍可搜索，点在线播放应提示导入。尝试导入不支持网易云的脚本，原音源应保留。重启后应恢复最后一次成功导入的脚本；移除后重启不应重新出现。切换网络、断开耳机及来电中断后检查播放状态。队列本身仅在本次运行保留。
 
+**音源文件点不动？** 建议先在 App 内进入「洛雪音源 → 从『文件』导入 .js」。选择器也接收被文件提供方标记为普通文本的 `.js`，但仍会拒绝实际扩展名为 `.txt` 的文件。若在系统「文件」中打开或共享 `.js` 时菜单提供 AnhePlayer，选中后还需点「导入并验证」；系统如果直接预览文件，可回 App 内导入。云端文件无法读取时，可先下载到本机再选。
+
+**播放器**：点底部迷你播放器可展开「正在播放」，查看进度和切歌；右上角可进入播放队列。在 iOS 26 使用系统 Liquid Glass，iOS 16–18 使用系统模糊材质。迷你条展开方式参考 [AppleMusicStylePlayer](https://github.com/f728743/AppleMusicStylePlayer)，无第三方播放器依赖。
+
 ## 首版兼容范围
 
 - 目录与取流分开：网易云免登录搜索一次最多 15 首；搜索不解析播放地址。队列条目保留 `source / sourceId / sourceData`；`wy`、`songmid`、`musicId`、`meta.songId` 等字段按 Android 端格式传给脚本，歌曲 ID 使用字符串。
@@ -29,7 +33,7 @@
 
 ## 开发与验证
 
-- `AnhePlayer/Core`：目录解析、音源配置、JavaScriptCore 与 HTTPS 传输。`AnhePlayer/Playback`：系统播放会话与队列。`AnhePlayer/UI`：搜索首页、迷你播放器、队列、音源管理。
+- `AnhePlayer/Core`：目录解析、音源配置、JavaScriptCore 与 HTTPS 传输。`AnhePlayer/Playback`：系统播放会话与队列。`AnhePlayer/UI`：搜索首页、迷你播放器、正在播放、队列、音源管理。
 - Windows 可用 `node --test Tests/bridge.test.cjs` 检查脚本协议；此测试使用固定响应，不声称某个外部音源可用。两段原创试听 AAC 已随包提供，不需要安装 ffmpeg；如要重新生成，可运行 `python scripts/make-samples.py`。
-- macOS 工作流额外运行 `Tests/ProtocolSmoke.swift`，以原生 JavaScriptCore 和模拟 HTTPS 传输检查「目录 → 脚本 → 播放地址」，再进行 Release 真机构建，检查 arm64、后台音频声明、必需资源和 IPA 归档结构。**工程语法检查、CI 编译、真机出声是三个不同的验证步骤**。
+- macOS 工作流额外运行 `Tests/ProtocolSmoke.swift`，检查音源文件读取、扩展名、编码和大小，并以原生 JavaScriptCore 和模拟 HTTPS 传输验证「目录 → 脚本 → 播放地址」，再进行 Release 真机构建，检查 arm64、后台音频和文档打开声明、必需资源和 IPA 归档结构。**工程语法检查、CI 编译、真机出声是三个不同的验证步骤**。
 - 图标取自 [AnhePlayer-Mobile](https://github.com/raclen/AnhePlayer-Mobile) 的 `app_logo.png`，适配为不透明 iOS 图标；协议映射参考同一项目。许可证见 `LICENSE`。

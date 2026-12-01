@@ -32,11 +32,35 @@ enum ProtocolSmoke {
         precondition(Web.secureURL("https://user@fixture.invalid") == nil && Web.secureURL("http://fixture.invalid") == nil)
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let runtime = LXRuntime(session: URLSession(configuration: config)); defer { runtime.close() }
-        let script = try String(contentsOf: file("Tests/fixtures/source.js"), encoding: .utf8)
+        let script = try checkSourceFile(file("Tests/fixtures/source.js"), temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         let bridge = try String(contentsOf: file("AnhePlayer/Resources/lx-bridge.js"), encoding: .utf8)
-        try await runtime.start(script: script, name: annotation("name", script), bootstrap: bridge)
+        try await runtime.start(script: script.script, name: script.name, bootstrap: bridge)
         let resolved = try await runtime.resolve(info)
         precondition(resolved.absoluteString == "https://media.invalid/fixture.m4a")
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
+    }
+
+    private static func checkSourceFile(_ fixture: URL, temp: URL) throws -> SourceScript {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let url = temp.appendingPathComponent("音源测试.JS")
+        try fm.copyItem(at: fixture, to: url)
+        let script = try SourceScript.read(from: url)
+        precondition(script.name == "协议测试（仅用于测试，不是音乐服务）" && !script.script.isEmpty)
+        func reject(_ name: String, _ data: Data) throws {
+            let url = temp.appendingPathComponent(name)
+            try data.write(to: url)
+            do {
+                _ = try SourceScript.read(from: url)
+                preconditionFailure("不应接受 \(name)")
+            } catch is PlayerIssue { }
+        }
+        try reject("误标.js.txt", Data(script.script.utf8))
+        try reject("空白.js", Data(" \n".utf8))
+        try reject("非 UTF-8.js", Data([0xff]))
+        try reject("超限.js", Data(repeating: 0x41, count: 2 * 1024 * 1024 + 1))
+        print("音源文件协调读取、扩展名、编码和大小校验：通过")
+        return script
     }
 }
