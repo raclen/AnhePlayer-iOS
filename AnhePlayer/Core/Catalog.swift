@@ -11,6 +11,7 @@ enum MusicPlatform: String, CaseIterable, Codable, Hashable {
     case qq = "tx"
     case kuwo = "kw"
     case kugou = "kg"
+    case qishui = "qs"
 
     var title: String {
         switch self {
@@ -18,6 +19,7 @@ enum MusicPlatform: String, CaseIterable, Codable, Hashable {
         case .qq: return "QQ 音乐"
         case .kuwo: return "酷我"
         case .kugou: return "酷狗"
+        case .qishui: return "汽水音乐"
         }
     }
 
@@ -26,6 +28,7 @@ enum MusicPlatform: String, CaseIterable, Codable, Hashable {
         case .netease: return try await NeteaseCatalog.search(query, offset: offset)
         case .qq: return try await QQCatalog.search(query, offset: offset)
         case .kuwo, .kugou: return try await KugouKuwoCatalog.search(query, platform: self, offset: offset)
+        case .qishui: return try await QishuiCatalog.shared.search(query, offset: offset)
         }
     }
 }
@@ -56,6 +59,13 @@ struct MusicInfo: Codable, Equatable {
         var size: String? = nil
     }
     struct QualityInfo: Codable, Equatable { var size: String? = nil }
+    struct QishuiFields: Codable, Equatable {
+        struct Artist: Codable, Equatable {
+            let id, name: String
+        }
+        let artists: [Artist]
+        let duration: Double?
+    }
     struct Meta: Codable, Equatable {
         let songId: String
         let albumName: String
@@ -69,6 +79,7 @@ struct MusicInfo: Codable, Equatable {
     let meta: Meta
     var mid: String? = nil
     var hash: String? = nil
+    var qishui: QishuiFields? = nil
 }
 
 enum NeteaseCatalog {

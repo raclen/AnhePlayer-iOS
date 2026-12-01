@@ -26,6 +26,10 @@
 			isa = PBXBuildFile;
 			fileRef = 07ABAB9D997341B792020B9A /* KugouKuwoCatalog.swift */;
 		};
+		63AB7DA9FE0348458453E6F9 /* QishuiCatalog.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = B04F7A63FCA2447899DFFB7C /* QishuiCatalog.swift */;
+		};
 		415E249B52D04A6CAD2EB6ED /* KugouKuwoLyrics.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = E84B2E4683084D5187CBFBB1 /* KugouKuwoLyrics.swift */;
@@ -117,6 +121,12 @@
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
 			path = "KugouKuwoCatalog.swift";
+			sourceTree = "<group>";
+		};
+		B04F7A63FCA2447899DFFB7C /* QishuiCatalog.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "QishuiCatalog.swift";
 			sourceTree = "<group>";
 		};
 		E84B2E4683084D5187CBFBB1 /* KugouKuwoLyrics.swift */ = {
@@ -254,6 +264,7 @@
 				08D2ECE9DFA04B6A8C4ACB21 /* ListeningLibrary.swift */,
 				8D972B7E48C54A3DBCE9D6AF /* PlaybackOrder.swift */,
 				07ABAB9D997341B792020B9A /* KugouKuwoCatalog.swift */,
+				B04F7A63FCA2447899DFFB7C /* QishuiCatalog.swift */,
 				E84B2E4683084D5187CBFBB1 /* KugouKuwoLyrics.swift */,
 				B9FC7EBB24964B3094D5132B /* NeteasePresentation.swift */,
 				F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */,
@@ -382,6 +393,7 @@
 				BC08E27C24B5412CA0652251 /* ListeningLibrary.swift */,
 				7661AFE091994AD8BD92F9E3 /* PlaybackOrder.swift */,
 				695BC2BE449741EDBF722FE6 /* KugouKuwoCatalog.swift */,
+				63AB7DA9FE0348458453E6F9 /* QishuiCatalog.swift */,
 				415E249B52D04A6CAD2EB6ED /* KugouKuwoLyrics.swift */,
 				0BB6A5582851424CAC684F86 /* NeteasePresentation.swift */,
 				08EE6F56B115441ABE063D71 /* LocalPlaylists.swift */,
@@ -431,11 +443,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.6;
+				MARKETING_VERSION = 0.1.7;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -449,11 +461,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.6;
+				MARKETING_VERSION = 0.1.7;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

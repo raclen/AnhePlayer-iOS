@@ -24,17 +24,20 @@ enum Web {
     }
 
     private final class RedirectPolicy: NSObject, URLSessionTaskDelegate {
+        private let allowsRedirects: Bool
+        init(allowsRedirects: Bool) { self.allowsRedirects = allowsRedirects }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(request.url.flatMap { Web.secureURL($0.absoluteString) } == nil ? nil : request)
+            completionHandler(allowsRedirects && request.url.flatMap { Web.secureURL($0.absoluteString) } != nil ? request : nil)
         }
     }
 
-    static func session() -> URLSession {
+    static func session(allowsRedirects: Bool = true) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
         config.httpShouldSetCookies = false; config.timeoutIntervalForResource = 35
-        return URLSession(configuration: config, delegate: RedirectPolicy(), delegateQueue: nil)
+        return URLSession(configuration: config, delegate: RedirectPolicy(allowsRedirects: allowsRedirects), delegateQueue: nil)
     }
 
     static func read(_ request: URLRequest, using session: URLSession,

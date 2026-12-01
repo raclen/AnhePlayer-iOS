@@ -2,7 +2,10 @@
 (function (host, meta) {
   'use strict'
   const events = Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' })
-  const callbacks = new Map(), timers = new Map(), platforms = new Map([['wy', '网易云'], ['tx', 'QQ 音乐'], ['kw', '酷我'], ['kg', '酷狗']])
+  const callbacks = new Map(), timers = new Map(), platforms = new Map([
+    ['wy', '网易云'], ['tx', 'QQ 音乐'], ['kw', '酷我'], ['kg', '酷狗'], ['qs', '汽水音乐'], ['qishui', '汽水音乐']
+  ])
+  const isQishui = source => source === 'qs' || source === 'qishui'
   let serial = 0, handler, capabilities, initialized = false, readySent = false
   const next = () => String(++serial)
   function fail(message) { throw new Error(message) }
@@ -84,7 +87,7 @@
         hasPlaybackSource = true
         const declared = Array.isArray(entry.qualitys) ? entry.qualitys.filter(q => typeof q === 'string') : []
         const catalogueQualities = source === 'kw' ? ['128k', '320k', 'flac', 'flac24bit'] : ['128k']
-        if (!declared.length || declared.some(quality => catalogueQualities.includes(quality))) supported.set(source, declared)
+        if (isQishui(source) || !declared.length || declared.some(quality => catalogueQualities.includes(quality))) supported.set(source, declared)
       }
       if (!supported.size) {
         host.finish('init', false, hasPlaybackSource ? '此音源与当前目录没有共同音质。' : '此音源未声明任一受支持平台的 musicUrl 能力。'); return
@@ -118,16 +121,32 @@
     async resolve(id, json) {
       try {
         if (!capabilities || !handler) fail('音源尚未就绪')
-        const musicInfo = JSON.parse(json), meta = musicInfo.meta
-        const qualities = capabilities.get(musicInfo.source)
+        let musicInfo = JSON.parse(json)
+        const { source, meta } = musicInfo
+        const qishui = isQishui(source)
+        const scriptSource = qishui ? (capabilities.has('qs') ? 'qs' : 'qishui') : source
+        const qualities = capabilities.get(scriptSource)
         if (!qualities) {
-          const platform = platforms.get(musicInfo.source)
+          const platform = platforms.get(source)
           host.finish(id, false, platform ? `当前音源不支持 ${platform} 的播放，请切换兼容音源。` : '此平台尚不支持播放。'); return
         }
-        const available = [...meta.qualitys.map(q => q.type), ...Object.keys(meta._qualitys)]
-        const type = available.find(q => qualities.length === 0 || qualities.includes(q))
+        let type
+        if (qishui) {
+          const { qishui: fields, ...common } = musicInfo
+          const id = meta.songId
+          // 只在脚本边界展开目录字段。汽水没有目录音质，优先请求脚本支持的 320k。
+          type = !qualities.length || qualities.includes('320k') ? '320k' : qualities[0]
+          musicInfo = { ...common, source: scriptSource, id, songId: id, albumName: meta.albumName,
+            artists: fields?.artists ?? [], album: { name: meta.albumName } }
+          if (meta.albumId != null) musicInfo.album.id = meta.albumId
+          if (meta.picUrl != null) musicInfo.album.url_cover = meta.picUrl
+          if (fields?.duration != null) musicInfo.duration = fields.duration
+        } else {
+          const available = [...meta.qualitys.map(q => q.type), ...Object.keys(meta._qualitys)]
+          type = available.find(q => qualities.length === 0 || qualities.includes(q))
+        }
         if (!type) fail('没有共同音质')
-        const url = await handler.call(lx, { source: musicInfo.source, action: 'musicUrl', info: { type, musicInfo } })
+        const url = await handler.call(lx, { source: scriptSource, action: 'musicUrl', info: { type, musicInfo } })
         // HTTP 播放地址只交给原生端做 HTTPS 升级，不在脚本桥里请求。
         if (typeof url !== 'string' || url.length > 8192 || !/^https?:\/\//i.test(url)) {
           host.finish(id, false, '音源未返回有效的网络播放地址。'); return

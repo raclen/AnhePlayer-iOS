@@ -41,7 +41,7 @@ test('先声明能力，后异步注册解析回调，只在两者都就绪时�
 })
 
 test('错误平台或初始化失败不能成为已启用音源', () => {
-  for (const init of [{ sources: { qs: { type: 'music', actions: ['musicUrl'] } } }, { status: false, sources: { wy: { type: 'music', actions: ['musicUrl'] } } }, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } }]) {
+  for (const init of [{ sources: { mg: { type: 'music', actions: ['musicUrl'] } } }, { status: false, sources: { wy: { type: 'music', actions: ['musicUrl'] } } }, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } }]) {
     const r = runtime(); r.run(`lx.send('inited', ${JSON.stringify(init)})`); assert.equal(r.finished[0][1], false); assert.equal(r.bridge.ready(), false)
   }
   const r = runtime(); r.run("lx.send('inited',{sources:{wy:{type:'music',actions:['musicUrl']}}})"); assert.equal(r.bridge.ready(), false)
@@ -112,6 +112,43 @@ test('酷我匹配目录与脚本共有的音质，酷狗保留原平台的 hash
   await r.bridge.resolve('kw', JSON.stringify({ ...info, source: 'kw', songmid: '0007', meta: { qualitys: [{ type: '128k' }, { type: '320k' }], _qualitys: {} } }))
   await r.bridge.resolve('kg', JSON.stringify({ ...info, source: 'kg', hash }))
   assert.deepEqual(r.finished.slice(1), [['kw', true, 'https://media.invalid/kw.mp3'], ['kg', true, 'https://media.invalid/kg.mp3']])
+})
+
+test('汽水别名按脚本声明路由，展开安全目录字段，不伪造播放凭据或音质列表', async () => {
+  const id = '9876543210987654321'
+  const track = { source: 'qs', id: 'qs_' + id, songmid: id, name: '测试', singer: '甲', interval: '02:03',
+    meta: { songId: id, albumName: '测试集', albumId: '009', qualitys: [], _qualitys: {}, picUrl: 'https://p3-luna.douyinpic.com/img/cover.png' },
+    qishui: { artists: [{ id: '007', name: '甲' }], duration: 123.456 } }
+  for (const [declared, source, type] of [
+    [{ qishui: ['flac'] }, 'qishui', 'flac'], [{ qs: [] }, 'qs', '320k'],
+    [{ qishui: ['flac'], qs: ['128k', '320k'] }, 'qs', '320k']
+  ]) {
+    const r = runtime()
+    const sources = Object.fromEntries(Object.entries(declared).map(([name, qualitys]) => [name, { type: 'music', actions: ['musicUrl'], qualitys }]))
+    r.run(`
+      lx.on('request', request => {
+        lx.request('https://fixture.invalid/qishui', { body: request }, () => {})
+        return 'https://media.invalid/qs.mp3'
+      })
+      lx.send('inited', { sources: ${JSON.stringify(sources)} })
+    `)
+    await r.bridge.resolve('qs', JSON.stringify(track))
+    assert.deepEqual(r.finished, [['init', true, ''], ['qs', true, 'https://media.invalid/qs.mp3']])
+    const { body: request } = JSON.parse(r.http[0][2])
+    assert.equal(request.action, 'musicUrl')
+    assert.equal(request.source, source)
+    assert.equal(request.info.type, type)
+    const { qishui, ...common } = track
+    assert.deepEqual(request.info.musicInfo, { ...common, id, songId: id, source, albumName: '测试集',
+      artists: qishui.artists, duration: 123.456, album: { id: '009', name: '测试集', url_cover: track.meta.picUrl } })
+    await r.bridge.resolve('wy', JSON.stringify(info))
+    assert.match(r.finished[2][2], /不支持 网易云/)
+    assert.equal(r.http.length, 1)
+  }
+  const r = runtime(); r.run(fixture); r.bridge.tick(r.ticks[0])
+  await r.bridge.resolve('qs', JSON.stringify(track))
+  assert.match(r.finished[1][2], /不支持 汽水音乐/)
+  assert.equal(r.http.length, 0)
 })
 
 test('不透传错误正文或 token，不接收非网络地址或异常播放结果', async () => {

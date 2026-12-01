@@ -9,12 +9,19 @@ enum SongLyrics: Equatable {
     case timed([Line])
     case plain(String)
 
+    static func isAvailable(for track: Track) -> Bool {
+        switch MusicPlatform(rawValue: track.source) {
+        case .netease, .qq, .kuwo, .kugou: return true
+        case .qishui, nil: return false
+        }
+    }
+
     static func load(for track: Track) async throws -> SongLyrics? {
         switch MusicPlatform(rawValue: track.source) {
         case .netease: return try await NeteasePresentation.lyrics(for: track)
         case .qq: return try await QQPresentation.lyrics(for: track)
         case .kuwo, .kugou: return try await KugouKuwoLyrics.load(for: track)
-        case nil: return nil
+        case .qishui, nil: return nil
         }
     }
 
@@ -186,6 +193,7 @@ enum SongArtwork {
         case .qq:
             cover = Web.secureURL(text).flatMap { $0.host == "y.gtimg.cn" && $0.port == nil && $0.path.hasPrefix("/music/photo_new/") ? $0 : nil }
         case .kuwo, .kugou: cover = KugouKuwoCatalog.coverURL(text, platform: platform)
+        case .qishui: cover = QishuiCatalog.coverURL(text)
         case .netease: return nil
         }
         guard let url = cover else { return nil }

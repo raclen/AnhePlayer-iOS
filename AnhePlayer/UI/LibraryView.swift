@@ -42,7 +42,7 @@ struct LibraryView: View {
                             Text(platform.title).tag(platform)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
                     HStack {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("歌名或歌手", text: $query).focused($editing).submitLabel(.search).onSubmit(search)

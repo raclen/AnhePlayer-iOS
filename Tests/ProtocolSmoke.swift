@@ -53,6 +53,64 @@ private final class FixtureProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private actor QishuiFixture {
+    let payload: Data
+    let alwaysRejectToken: Bool
+    var tokenCount = 0
+    var received: [String] = []
+    private var delayedSearch: CheckedContinuation<Void, Never>?
+    private var searchStarted: CheckedContinuation<Void, Never>?
+    private var didStart = false
+
+    init(payload: Data, alwaysRejectToken: Bool = false) {
+        self.payload = payload
+        self.alwaysRejectToken = alwaysRejectToken
+    }
+
+    func response(to request: URLRequest) async throws -> (Data, Int) {
+        let url = request.url!
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        precondition(parts.scheme == "https" && request.value(forHTTPHeaderField: "Cookie") == nil)
+        let query = Dictionary(uniqueKeysWithValues: (parts.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } })
+        precondition(query["device_id"]?.count == 19 && query["did"] == query["device_id"] && query["iid"] == query["device_id"])
+        precondition(query["aid"] == "765213" && query["_timestamp"] == "1800000000" && UInt16(query["_nonce"] ?? "") != nil)
+        precondition(request.value(forHTTPHeaderField: "User-Agent") == "LunaOpenSDK/1.0.10")
+        let token = request.value(forHTTPHeaderField: "access-token")
+        if url.host == "open.qishui.com" {
+            precondition(parts.path == "/api/luna/v1/platform/client/token/get/")
+            precondition(request.httpMethod == "GET" && token == nil && query["trigger_type"] == "cold_start")
+            tokenCount += 1
+            return (Data(#"{"err_no":0,"expires_time":1800000120,"client_token":"fixture-\#(tokenCount)"}"#.utf8), 200)
+        }
+        precondition(url.host == "open.douyin.com" && parts.path == "/api/luna/v1/platform/search/" && request.httpMethod == "POST")
+        precondition(request.value(forHTTPHeaderField: "Content-Type") == "application/json; charset=UTF-8" && query["trigger_type"] == nil)
+        let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+        let keyword = body["q"] as! String
+        precondition(body["cursor"] as? String == "0" && body["search_type"] as? String == "track")
+        precondition((body["search_id"] as? String).flatMap(UUID.init(uuidString:)) != nil && body["search_id"] as? String == body["from_search_id"] as? String)
+        precondition((body["common_params"] as? [String: Any])?.isEmpty == true)
+        received.append("\(keyword):\(token ?? "none")")
+        if token == "fixture-1" || alwaysRejectToken {
+            if keyword == "迟到" && !alwaysRejectToken {
+                await withCheckedContinuation { continuation in
+                    delayedSearch = continuation
+                    didStart = true
+                    searchStarted?.resume(); searchStarted = nil
+                }
+            }
+            return (Data(#"{"err_no":0,"data":{"error_code":"28001008","result_groups":{"ignored":true}}}"#.utf8), 200)
+        }
+        return (payload, 200)
+    }
+
+    func waitForDelayedSearch() async {
+        if didStart { return }
+        await withCheckedContinuation { searchStarted = $0 }
+    }
+
+    func releaseDelayedSearch() { delayedSearch?.resume(); delayedSearch = nil }
+}
+
 @main
 enum ProtocolSmoke {
     static func main() async throws {
@@ -84,10 +142,77 @@ enum ProtocolSmoke {
                                             temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoCatalog(bridge: bridgeURL)
         try await checkKugouKuwoLyrics()
+        try await checkQishuiCatalog(bridge: bridgeURL, legacy: info)
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
+    }
+
+    private static func checkQishuiCatalog(bridge: URL, legacy: MusicInfo) async throws {
+        let song = #"{"entity":{"track":{"base_info":{"id":9876543210987654321,"name":"<em>目录</em> &amp; 歌曲","duration_ms":123789},"related_info":{"artist_links":[{"id":"007","name":"甲"},{"id":9007199254740993,"name":"乙"}],"album_link":{"id":"009","name":"测试集"}},"display_info":{"cover_url":{"uri":"example/covers/artwork","template_prefix":"fixture"}},"player_info":{"fixture_play_token":"not-saved"},"bit_rates":[{"vid":"not-saved"}]}}}"#
+        let extra = (1...18).map { #"{"entity":{"track":{"base_info":{"id":"00\#($0)","name":"后续曲目"}}}}"# }
+        let songs = ([song, song] + extra).joined(separator: ",")
+        let payload = Data(#"{"err_no":0,"data":{"result_groups":[{"id":"albums","data":{}},{"id":"tracks","has_more":true,"data":[\#(songs)]}]}}"#.utf8)
+        let fixture = QishuiFixture(payload: payload)
+        let catalog = QishuiCatalog(now: { Date(timeIntervalSince1970: 1_800_000_000) }) { try await fixture.response(to: $0) }
+        let delayed = Task { try await catalog.search("迟到", offset: 0) }
+        await fixture.waitForDelayedSearch()
+        let page: CatalogPage
+        do { page = try await catalog.search(" A+B & 音乐 ", offset: 0) }
+        catch { await fixture.releaseDelayedSearch(); throw error }
+        await fixture.releaseDelayedSearch()
+        let otherPage = try await delayed.value
+        let calls = await fixture.received, tokens = await fixture.tokenCount
+        precondition(tokens == 2 && calls == ["迟到:fixture-1", "A+B & 音乐:fixture-1", "A+B & 音乐:fixture-2", "迟到:fixture-2"])
+        precondition(page.tracks.count == 15 && page.nextOffset == nil && otherPage.tracks == page.tracks)
+        guard let track = page.tracks.first, let info = track.sourceData else { preconditionFailure("汽水目录为空") }
+        let id = "9876543210987654321"
+        let cover = "https://p3-luna.douyinpic.com/img/example/covers/artwork~fixture-resize:960:960.png"
+        precondition(track.source == "qs" && track.id == "qs_\(id)" && info.id == track.id && info.songmid == id && info.meta.songId == id)
+        precondition(track.title == "目录 & 歌曲" && track.artist == "甲 / 乙" && track.seconds == 124 && info.interval == "02:04")
+        precondition(info.meta.picUrl == cover && info.meta.albumId == "009" && info.qishui?.duration == 123.789 && info.meta.qualitys.isEmpty)
+        precondition(info.qishui?.artists.map(\.id) == ["007", "9007199254740993"] && page.tracks[1].sourceId == "001")
+        precondition(QishuiCatalog.coverURL("https://p3-luna.douyinpic.com.invalid/a.png") == nil)
+        precondition(QishuiCatalog.coverURL("https://p3-luna.douyinpic.com/a.png?token=value") == nil)
+        let stored = try JSONEncoder().encode([track])
+        let json = String(decoding: stored, as: UTF8.self)
+        precondition(!["player_info", "bit_rates", "not-saved", "fixture-1", "fixture-2"].contains { json.contains($0) })
+        let restored = try JSONDecoder().decode([Track].self, from: stored)
+        let restoredLegacy = try JSONDecoder().decode(MusicInfo.self, from: JSONEncoder().encode(legacy))
+        precondition(restored == [track] && restoredLegacy == legacy && restoredLegacy.qishui == nil)
+        let empty = try QishuiCatalog.parse(Data(#"{"err_no":0,"data":{"result_groups":[]}}"#.utf8))
+        precondition(empty.tracks.isEmpty && empty.nextOffset == nil)
+        for response in ["", #"{"err_no":0,"data":{}}"#, #"{"err_no":0,"data":{"result_groups":[{"id":"tracks"}]}}"#] {
+            do { _ = try QishuiCatalog.parse(Data(response.utf8)); preconditionFailure("异常结果不能当作空目录") }
+            catch is PlayerIssue {}
+        }
+        do { _ = try await catalog.search("无分页", offset: 15); preconditionFailure("汽水不支持分页") }
+        catch is PlayerIssue {}
+
+        let rejecting = QishuiFixture(payload: payload, alwaysRejectToken: true)
+        let failing = QishuiCatalog(now: { Date(timeIntervalSince1970: 1_800_000_000) }) { try await rejecting.response(to: $0) }
+        do { _ = try await failing.search("令牌失效", offset: 0); preconditionFailure("应报告刷新失败") }
+        catch let issue as PlayerIssue { precondition(issue.message.contains("28001008") && !issue.message.contains("fixture")) }
+        let failedTokens = await rejecting.tokenCount, failedCalls = await rejecting.received
+        precondition(failedTokens == 2 && failedCalls.count == 2)
+
+        let runtime = LXRuntime(); defer { runtime.close() }
+        let script = """
+            lx.on('request', ({ source, action, info }) => {
+                const m = info.musicInfo
+                if (source !== 'qishui' || m.source !== source || action !== 'musicUrl' || info.type !== 'flac' ||
+                    m.id !== '\(id)' || m.songId !== m.id || m.songmid !== m.id || m.meta.songId !== m.id ||
+                    m.artists[1].id !== '9007199254740993' || m.album.id !== '009' || m.album.url_cover !== '\(cover)' ||
+                    m.duration !== 123.789 || m.meta.qualitys.length || m.player_info || m.bit_rates || m.qishui) throw Error('bad arguments')
+                return 'https://media.invalid/qs.mp3'
+            })
+            lx.send('inited', { sources: { qishui: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] } } })
+            """
+        try await runtime.start(script: script, name: "汽水协议测试", bootstrap: String(contentsOf: bridge, encoding: .utf8))
+        let address = try await runtime.resolve(restored[0].sourceData!)
+        precondition(address.url.absoluteString == "https://media.invalid/qs.mp3")
+        print("汽水首屏、令牌刷新与并发、目录持久化及 JavaScriptCore 脚本参数：通过")
     }
 
     private static func checkKugouKuwoLyrics() async throws {
