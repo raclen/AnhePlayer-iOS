@@ -93,8 +93,10 @@ final class SourceLibrary: ObservableObject {
         } catch { reportFailure("无法移除已保存的音源。") }
     }
 
-    func url(for track: Track) async throws -> URL {
-        if track.source == "demo", let url = Bundle.main.url(forResource: track.sourceId, withExtension: "m4a") { return url }
+    func playbackAddress(for track: Track) async throws -> PlaybackAddress {
+        if track.source == "demo", let url = Bundle.main.url(forResource: track.sourceId, withExtension: "m4a") {
+            return PlaybackAddress(url: url, upgradedToHTTPS: false)
+        }
         guard let info = track.sourceData, info.source == "wy" else { throw PlayerIssue("无法识别歌曲来源。") }
         guard let runtime else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入支持网易云的音源脚本。") }
         return try await runtime.resolve(info)

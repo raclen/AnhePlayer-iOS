@@ -1,5 +1,10 @@
 import Foundation
 
+struct PlaybackAddress {
+    let url: URL
+    let upgradedToHTTPS: Bool
+}
+
 enum Web {
     static let catalog = session()
     static let sourceDownloads = session()
@@ -8,6 +13,14 @@ enum Web {
         guard let url = URL(string: text), url.scheme?.lowercased() == "https",
               let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else { return nil }
         return url
+    }
+
+    static func playbackAddress(_ text: String) throws -> PlaybackAddress {
+        // 只改播放地址的协议，保留音源返回的路径与签名参数。
+        let upgraded = text.prefix(7).lowercased() == "http://"
+        let candidate = upgraded ? "https://\(text.dropFirst(7))" : text
+        guard let url = secureURL(candidate) else { throw PlayerIssue("音源没有返回有效的 HTTPS 播放地址。") }
+        return PlaybackAddress(url: url, upgradedToHTTPS: upgraded)
     }
 
     private final class RedirectPolicy: NSObject, URLSessionTaskDelegate {

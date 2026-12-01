@@ -52,8 +52,15 @@ test('错误平台或初始化失败不能成为已启用音源', () => {
   assert.doesNotMatch(failure.finished[0][2], /private-token/)
 })
 
-test('不透传错误正文或 token，不接收明文或本地播放地址', async () => {
-  for (const payload of ['file:///private/song', 'http://unsafe.invalid/a', 'error']) {
+test('HTTP 播放地址原样交给原生端，不由桥发起播放请求', async () => {
+  const r = runtime(); r.run(fixture); r.bridge.tick(r.ticks[0]); const done = r.bridge.resolve('a', JSON.stringify(info))
+  const url = 'http://media.invalid/a%2Fb.mp3?sig=a%2Bb%2Fc'
+  r.bridge.reply(r.http[0][0], '', JSON.stringify({ statusCode: 200, body: { url } }))
+  await done; assert.deepEqual(r.finished[1], ['a', true, url]); assert.equal(r.http.length, 1)
+})
+
+test('不透传错误正文或 token，不接收非网络地址或异常播放结果', async () => {
+  for (const payload of ['file:///private/song', 'ftp://unsafe.invalid/a', '//unsafe.invalid/a', { url: 'https://unsafe.invalid/a' }, 'https://unsafe.invalid/' + 'a'.repeat(8192), 'error']) {
     const r = runtime(); r.run(fixture); r.bridge.tick(r.ticks[0]); const done = r.bridge.resolve('a', JSON.stringify(info))
     r.bridge.reply(r.http[0][0], payload === 'error' ? 'secret-value' : '', JSON.stringify({ statusCode: 200, body: { url: payload } }))
     await done; assert.equal(r.finished[1][1], false); assert.doesNotMatch(r.finished[1][2], /secret-value|unsafe|private/)

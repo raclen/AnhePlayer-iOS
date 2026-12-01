@@ -14,10 +14,19 @@ final class Player: ObservableObject {
     @Published private(set) var elapsed: Double = 0
     var current: Track? { tracks.indices.contains(index) ? tracks[index] : nil }
 
+    private struct ResolvedItem {
+        let position: Int
+        let upgradedToHTTPS: Bool
+
+        func failureMessage(_ fallback: String) -> String {
+            upgradedToHTTPS ? "音源返回了 HTTP 地址，改用 HTTPS 后仍无法播放。请检查网络或更换音源。" : fallback
+        }
+    }
+
     private let audio = AVQueuePlayer()
     private let sources: SourceLibrary
     private var generation = UUID()
-    private var resolved: [ObjectIdentifier: Int] = [:]
+    private var resolved: [ObjectIdentifier: ResolvedItem] = [:]
     private var nextToLoad = 0
     private var fetch: Task<Void, Never>?
     private var deferredError: String?
@@ -78,7 +87,7 @@ final class Player: ObservableObject {
         let target = index + step
         guard tracks.indices.contains(target) else { return }
         let items = audio.items()
-        if step == 1, items.count >= 2, resolved[ObjectIdentifier(items[1])] == target {
+        if step == 1, items.count >= 2, resolved[ObjectIdentifier(items[1])]?.position == target {
             // 锁屏或耳机切歌直接消费已排好的条目，不重新联网解析同一首。
             resolved.removeValue(forKey: ObjectIdentifier(items[0])); audio.advanceToNextItem()
             index = target; elapsed = 0; resume(); return
@@ -106,12 +115,13 @@ final class Player: ObservableObject {
         fetch = Task { [weak self] in
             guard let self else { return }
             do {
-                let url = try await self.sources.url(for: track)
+                let address = try await self.sources.playbackAddress(for: track)
                 guard self.generation == token, !Task.isCancelled else { return }
-                let item = AVPlayerItem(url: url)
+                let item = AVPlayerItem(url: address.url)
                 let tail = self.audio.items().last
                 guard self.audio.canInsert(item, after: tail) else { throw PlayerIssue("系统播放器无法接收这首歌。") }
-                self.resolved[ObjectIdentifier(item)] = position; self.nextToLoad = position + 1
+                self.resolved[ObjectIdentifier(item)] = ResolvedItem(position: position, upgradedToHTTPS: address.upgradedToHTTPS)
+                self.nextToLoad = position + 1
                 self.audio.insert(item, after: tail); self.fetch = nil
                 if self.wantsPlay { self.audio.play() }
                 self.fill()
@@ -128,12 +138,12 @@ final class Player: ObservableObject {
 
     private func itemChanged() {
         itemStatus = nil
-        if let item = audio.currentItem, let position = resolved[ObjectIdentifier(item)] {
-            index = position
+        if let item = audio.currentItem, let entry = resolved[ObjectIdentifier(item)] {
+            index = entry.position
             itemStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                 Task { @MainActor in
                     guard let self, self.audio.currentItem === item else { return }
-                    if item.status == .failed { self.stopWithError("系统无法播放此音频，请检查格式、网络或音源。") }
+                    if item.status == .failed { self.stopWithError(entry.failureMessage("系统无法播放此音频，请检查格式、网络或音源。")) }
                     else { self.updateStatus() }
                 }
             }
@@ -143,8 +153,9 @@ final class Player: ObservableObject {
         fill(); updateStatus()
     }
     private func ended(_ note: Notification, failed: Bool) {
-        guard let item = note.object as? AVPlayerItem, let position = resolved.removeValue(forKey: ObjectIdentifier(item)) else { return }
-        if failed { index = position; stopWithError("播放中断，请检查网络或切换音源后重试。"); return }
+        guard let item = note.object as? AVPlayerItem, let entry = resolved.removeValue(forKey: ObjectIdentifier(item)) else { return }
+        let position = entry.position
+        if failed { index = position; stopWithError(entry.failureMessage("播放中断，请检查网络或切换音源后重试。")); return }
         if position == tracks.count - 1 {
             finished = true; wantsPlay = false; loading = false; elapsed = Double(tracks[position].seconds)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

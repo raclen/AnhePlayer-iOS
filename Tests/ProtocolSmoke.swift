@@ -15,7 +15,7 @@ private final class FixtureProtocol: URLProtocol {
         case ("GET", "/download") where url.query == "version=1":
             fixture = (200, "text/plain", Data("""
                 // @name 链接音源
-                lx.on('request', () => 'https://media.invalid/link.m4a')
+                lx.on('request', () => 'http://media.invalid/a%2Fb.mp3?sig=a%2Bb%2Fc&v=1')
                 lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
                 """.utf8))
         case ("GET", "/page.js"):
@@ -52,6 +52,7 @@ enum ProtocolSmoke {
         let form = try Web.scriptRequest(url: "https://fixture.invalid", options: ["method":"POST", "form":["value":"A+B & 音乐"]])
         precondition(String(decoding: form.httpBody!, as: UTF8.self) == "value=A%2BB%20%26%20%E9%9F%B3%E4%B9%90")
         precondition(Web.secureURL("https://user@fixture.invalid") == nil && Web.secureURL("http://fixture.invalid") == nil)
+        try checkPlaybackAddresses()
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let runtime = LXRuntime(session: URLSession(configuration: config)); defer { runtime.close() }
         let script = try checkSourceFile(file("Tests/fixtures/source.js"), temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
@@ -59,9 +60,25 @@ enum ProtocolSmoke {
         let bridge = try String(contentsOf: bridgeURL, encoding: .utf8)
         try await runtime.start(script: script.script, name: script.name, bootstrap: bridge)
         let resolved = try await runtime.resolve(info)
-        precondition(resolved.absoluteString == "https://media.invalid/fixture.m4a")
+        precondition(resolved.url.absoluteString == "https://media.invalid/fixture.m4a" && !resolved.upgradedToHTTPS)
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
+    }
+
+    private static func checkPlaybackAddresses() throws {
+        let upgrade = try Web.playbackAddress("HTTP://media.invalid:8443/%E9%9F%B3%2F1.mp3?sig=A%2BB%2Fc")
+        precondition(upgrade.upgradedToHTTPS && upgrade.url.absoluteString == "https://media.invalid:8443/%E9%9F%B3%2F1.mp3?sig=A%2BB%2Fc")
+        for invalid in ["http:///song", "http://user@fixture.invalid/song", "file:///tmp/a", "//fixture.invalid/song"] {
+            do {
+                _ = try Web.playbackAddress(invalid)
+                preconditionFailure("不应接受无效的播放地址")
+            } catch let issue as PlayerIssue { precondition(!issue.message.contains(invalid)) }
+        }
+        do {
+            _ = try Web.scriptRequest(url: "http://fixture.invalid/song", options: [:])
+            preconditionFailure("播放地址升级不应放宽脚本请求协议")
+        } catch is PlayerIssue { }
+        print("播放地址仅升级协议并保留签名参数，脚本请求仍拒绝 HTTP：通过")
     }
 
     @MainActor
@@ -116,14 +133,14 @@ enum ProtocolSmoke {
             let savedAfterFailure = try Data(contentsOf: saved)
             precondition(savedAfterFailure == downloaded)
         }
-        let activeURL = try await online.url(for: track)
-        precondition(activeURL.absoluteString == "https://media.invalid/link.m4a")
+        let active = try await online.playbackAddress(for: track)
+        precondition(active.url.absoluteString == "https://media.invalid/a%2Fb.mp3?sig=a%2Bb%2Fc&v=1" && active.upgradedToHTTPS)
         let offline = SourceLibrary(storageURL: saved, bridgeURL: bridge, downloadSession: session)
         session.invalidateAndCancel()
         await offline.restore()
-        let restoredURL = try await offline.url(for: track)
-        precondition(offline.name == "链接音源" && restoredURL == activeURL)
-        print("音源链接下载 → 验证启用 → 失败不覆盖 → 本地恢复：通过")
+        let restored = try await offline.playbackAddress(for: track)
+        precondition(offline.name == "链接音源" && restored.url == active.url && restored.upgradedToHTTPS)
+        print("音源链接下载 → 验证启用 → 失败不覆盖 → 本地恢复 → 返回升级后的 HTTPS 播放地址：通过")
     }
 
     private static func checkSourceFile(_ fixture: URL, temp: URL) throws -> SourceScript {

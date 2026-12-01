@@ -87,12 +87,11 @@ final class LXRuntime {
         }
     }
 
-    func resolve(_ info: MusicInfo) async throws -> URL {
+    func resolve(_ info: MusicInfo) async throws -> PlaybackAddress {
         let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
         let id = UUID().uuidString
         let text = try await perform(id: id, seconds: 35) { runtime in runtime.invoke("resolve", [id, json]) }
-        guard let url = Web.secureURL(text) else { throw PlayerIssue("音源没有返回有效的 HTTPS 播放地址。") }
-        return url
+        return try Web.playbackAddress(text)
     }
 
     func close() {

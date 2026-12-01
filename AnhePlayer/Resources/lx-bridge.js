@@ -118,8 +118,9 @@
         const type = available.find(q => qualities.length === 0 || qualities.includes(q))
         if (!type) fail('没有共同音质')
         const url = await handler.call(lx, { source: musicInfo.source, action: 'musicUrl', info: { type, musicInfo } })
-        if (typeof url !== 'string' || url.length > 8192 || !/^https:\/\//i.test(url)) {
-          host.finish(id, false, '音源未返回可播放的 HTTPS 地址。'); return
+        // HTTP 播放地址只交给原生端做 HTTPS 升级，不在脚本桥里请求。
+        if (typeof url !== 'string' || url.length > 8192 || !/^https?:\/\//i.test(url)) {
+          host.finish(id, false, '音源未返回有效的网络播放地址。'); return
         }
         host.finish(id, true, url)
       } catch (_) { host.finish(id, false, '音源解析失败，请核对脚本、音质或网络后重试。') }
