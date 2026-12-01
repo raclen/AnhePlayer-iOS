@@ -10,13 +10,32 @@ private enum ListeningCollection: Hashable {
 }
 
 struct LibraryView: View {
-    private enum Destination: Hashable { case search, sources, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID) }
+    private enum Destination: Hashable {
+        case home, search, sources, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
+
+        var label: (title: String, icon: String) {
+            switch self {
+            case .home: return ("首页", "house")
+            case .search: return ("搜索音乐", "magnifyingglass")
+            case .sources: return ("洛雪音源", "waveform.path.ecg")
+            case .charts: return ("排行榜", "chart.bar")
+            case .popularPlaylists: return ("热门歌单", "music.note.list")
+            case .radio: return ("在线电台", "radio")
+            case .localMusic: return ("本地音乐", "folder")
+            case .downloads: return ("已下载", "arrow.down.circle")
+            case .collection(let collection): return (collection.title, collection.symbol)
+            case .playlists, .playlist(_): return ("我的歌单", "music.note.list")
+            }
+        }
+    }
 
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var sources: SourceLibrary
     @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var path: [Destination] = []
+    @State private var drawerOpen = false
+    @AccessibilityFocusState private var drawerHeadingFocused: Bool
     @State private var incomingSource: URL?
     @State private var showNowPlaying = false
     @State private var showCreatePlaylist = false
@@ -25,78 +44,22 @@ struct LibraryView: View {
     @Namespace private var playerTransition
 
     var body: some View {
-        NavigationStack(path: $path) {
-            List {
-                Section {
-                    NavigationLink(value: Destination.search) {
-                        Label {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("搜索音乐")
-                                Text("歌曲、歌手、专辑或歌单").font(.caption).foregroundStyle(.secondary)
-                            }
-                        } icon: { Image(systemName: "magnifyingglass") }
+        ZStack(alignment: .leading) {
+            NavigationStack(path: $path) {
+                home
+                    .navigationTitle("AnhePlayer")
+                    .toolbar { drawerToolbar(for: nil) }
+                    .navigationDestination(for: Destination.self) { destination in
+                        page(for: destination)
+                            .toolbar { drawerToolbar(for: destination) }
+                            .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                     }
-                }
-                Section("在线发现") {
-                    NavigationLink(value: Destination.charts) { Label("排行榜", systemImage: "chart.bar") }
-                    NavigationLink(value: Destination.popularPlaylists) { Label("热门歌单", systemImage: "music.note.list") }
-                    NavigationLink(value: Destination.radio) { Label("在线电台", systemImage: "radio") }
-                }
-                Section("我的音乐") {
-                    NavigationLink(value: Destination.localMusic) { Label("本地音乐", systemImage: "folder") }
-                    NavigationLink(value: Destination.downloads) { OfflineDownloadsLinkLabel() }
-                    NavigationLink(value: Destination.collection(.favorites)) {
-                        Label(ListeningCollection.favorites.title, systemImage: ListeningCollection.favorites.symbol)
-                    }
-                    NavigationLink(value: Destination.collection(.recent)) {
-                        Label(ListeningCollection.recent.title, systemImage: ListeningCollection.recent.symbol)
-                    }
-                    NavigationLink(value: Destination.playlists) { Label("我的歌单", systemImage: "music.note.list") }
-                    if let problem = playlists.problem {
-                        Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
-                    }
-                }
-                Section("音源") {
-                    NavigationLink(value: Destination.sources) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label("洛雪音源", systemImage: "waveform.path.ecg")
-                            Text(sources.activity?.rawValue ?? sources.name ?? "未启用 · 在线播放前请先导入")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Section {
-                    Button { player.play(Track.samples, from: 0) } label: {
-                        Label("连播《晨光》和《暮色》", systemImage: "headphones")
-                    }
-                } header: { Text("离线试听") } footer: { Text("两段各 12 秒，无需网络或音源。开始播放后即可锁屏试听切歌。") }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
             }
-            .navigationTitle("AnhePlayer")
-            .navigationDestination(for: Destination.self) { destination in
-                switch destination {
-                case .search:
-                    MusicSearchView(createPlaylist: { createPlaylist($0) }, openPlaylist: { path.append(.playlist($0)) })
-                        .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
-                case .sources: SourcesView(incomingSource: $incomingSource)
-                case .charts: ChartsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
-                case .popularPlaylists: PopularPlaylistsView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
-                case .radio: RadioView().safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
-                case .localMusic:
-                    LocalMusicView(createPlaylist: { createPlaylist($0) }).safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
-                case .downloads:
-                    OfflineDownloadsView(createPlaylist: { createPlaylist($0) }).safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
-                case .collection(let collection):
-                    ListeningCollectionView(collection: collection, createPlaylist: { createPlaylist($0) })
-                        .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
-                case .playlists:
-                    PlaylistsView(open: { path.append(.playlist($0)) }, create: { createPlaylist(nil) })
-                        .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
-                case .playlist(let id):
-                    PlaylistDetailView(id: id, createPlaylist: { createPlaylist($0) }, close: { _ = path.popLast() })
-                        .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
+            .allowsHitTesting(!drawerOpen)
+            .accessibilityHidden(drawerOpen)
+
+            drawerOverlay
         }
         .sheet(isPresented: $showNowPlaying) {
             nowPlaying
@@ -112,6 +75,7 @@ struct LibraryView: View {
         }
         .onOpenURL { url in
             guard url.isFileURL else { return }
+            setDrawerOpen(false)
             showNowPlaying = false
             if SourceScript.accepts(url) {
                 incomingSource = url
@@ -121,6 +85,174 @@ struct LibraryView: View {
             }
             if path.last != .sources { path = [.sources] }
         }
+    }
+
+    private var home: some View {
+        List {
+            Section {
+                NavigationLink(value: Destination.search) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(Destination.search.label.title)
+                            Text("歌曲、歌手、专辑或歌单").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: { Image(systemName: Destination.search.label.icon) }
+                }
+            }
+            Section("在线发现") {
+                shortcut(.charts)
+                shortcut(.radio)
+            }
+            Section("我的音乐") {
+                shortcut(.localMusic)
+                NavigationLink(value: Destination.downloads) { OfflineDownloadsLinkLabel() }
+                shortcut(.playlists)
+                if let problem = playlists.problem {
+                    Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                }
+            }
+            Section("音源") {
+                NavigationLink(value: Destination.sources) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(Destination.sources.label.title, systemImage: Destination.sources.label.icon)
+                        Text(sources.activity?.rawValue ?? sources.name ?? "未启用 · 在线播放前请先导入")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Section {
+                Button { player.play(Track.samples, from: 0) } label: {
+                    Label("连播《晨光》和《暮色》", systemImage: "headphones")
+                }
+            } header: { Text("离线试听") } footer: { Text("两段各 12 秒，无需网络或音源。开始播放后即可锁屏试听切歌。") }
+        }
+    }
+
+    private func shortcut(_ destination: Destination) -> some View {
+        NavigationLink(value: destination) { Label(destination.label.title, systemImage: destination.label.icon) }
+    }
+
+    @ViewBuilder private func page(for destination: Destination) -> some View {
+        switch destination {
+        case .home: home
+        case .search: MusicSearchView(createPlaylist: { createPlaylist($0) }, openPlaylist: { path.append(.playlist($0)) })
+        case .sources: SourcesView(incomingSource: $incomingSource)
+        case .charts: ChartsView()
+        case .popularPlaylists: PopularPlaylistsView()
+        case .radio: RadioView()
+        case .localMusic: LocalMusicView(createPlaylist: { createPlaylist($0) })
+        case .downloads: OfflineDownloadsView(createPlaylist: { createPlaylist($0) })
+        case .collection(let collection): ListeningCollectionView(collection: collection, createPlaylist: { createPlaylist($0) })
+        case .playlists: PlaylistsView(open: { path.append(.playlist($0)) }, create: { createPlaylist(nil) })
+        case .playlist(let id): PlaylistDetailView(id: id, createPlaylist: { createPlaylist($0) }, close: { _ = path.popLast() })
+        }
+    }
+
+    @ToolbarContentBuilder private func drawerToolbar(for destination: Destination?) -> some ToolbarContent {
+        if path.last == destination {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    setDrawerOpen(true)
+                } label: { Label("打开侧边菜单", systemImage: "line.3.horizontal").labelStyle(.iconOnly) }
+            }
+        }
+    }
+
+    private var drawerOverlay: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                if drawerOpen {
+                    Color.black.opacity(0.42).ignoresSafeArea()
+                        .onTapGesture { setDrawerOpen(false) }
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                    drawerPanel
+                        .frame(width: min(340, geometry.size.width * 0.84))
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .background {
+                            Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: [.vertical, .leading])
+                        }
+                        .shadow(color: .black.opacity(0.18), radius: 16, x: 6)
+                        .transition(reduceMotion ? .opacity : .move(edge: .leading))
+                        .zIndex(1)
+                }
+            }
+        }
+        .allowsHitTesting(drawerOpen)
+        .zIndex(1)
+    }
+
+    private var drawerPanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("AnhePlayer").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($drawerHeadingFocused)
+                Spacer(minLength: 4)
+                Button { setDrawerOpen(false) } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("关闭侧边菜单")
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.leading, 20).padding(.trailing, 8)
+            .padding(.vertical, 6)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    drawerGroup("导航", [.home, .search])
+                    drawerGroup("在线发现", [.charts, .popularPlaylists, .radio])
+                    drawerGroup("我的音乐", [.localMusic, .downloads, .collection(.favorites), .collection(.recent), .playlists])
+                    drawerGroup("音源", [.sources])
+                }.padding(12)
+            }
+        }
+        .accessibilityAction(.escape) { setDrawerOpen(false) }
+        .onAppear { drawerHeadingFocused = true }
+    }
+
+    private func drawerGroup(_ title: String, _ destinations: [Destination]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                .padding(.leading, 12).accessibilityAddTraits(.isHeader)
+            ForEach(destinations, id: \.self) { destination in
+                let selected = activeDrawerDestination == destination
+                Button { selectFromDrawer(destination) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: destination.label.icon).frame(width: 24)
+                        Text(destination.label.title)
+                        Spacer(minLength: 4)
+                        if selected { Image(systemName: "checkmark").font(.footnote.weight(.semibold)) }
+                    }
+                    .fontWeight(selected ? .semibold : .regular)
+                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .frame(minHeight: 44)
+                    .background(selected ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
+    private var activeDrawerDestination: Destination {
+        if case .playlist(_)? = path.last { return .playlists }
+        return path.last ?? .home
+    }
+
+    private func setDrawerOpen(_ open: Bool) {
+        guard drawerOpen != open else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { drawerOpen = open }
+    }
+
+    private func selectFromDrawer(_ destination: Destination) {
+        setDrawerOpen(false)
+        let nextPath: [Destination] = destination == .home ? [] : [destination]
+        // 顶层功能以首页为共同返回点，不累积横向切换产生的历史栈。
+        if path != nextPath { path = nextPath }
     }
 
     private func createPlaylist(_ track: Track?) {
