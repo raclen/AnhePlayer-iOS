@@ -66,6 +66,37 @@ enum ProtocolSmoke {
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    @MainActor
+    private static func checkLocalPlaylists(tracks: [Track], temp: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let url = temp.appendingPathComponent("local-playlists.json")
+        let playlists = LocalPlaylists(storageURL: url)
+        precondition(playlists.lists.isEmpty && playlists.problem == nil)
+        precondition(!playlists.create(" \n") && playlists.lists.isEmpty)
+        precondition(playlists.create(" 测试歌单 ", with: tracks[0]))
+        let id = playlists.lists[0].id
+        precondition(playlists.lists[0].name == "测试歌单")
+        precondition(playlists.add(tracks[1], to: id) && playlists.add(tracks[0], to: id))
+        precondition(playlists.rename(id, to: "新的名称"))
+        let restored = LocalPlaylists(storageURL: url)
+        precondition(restored.lists.first?.id == id && restored.lists.first?.name == "新的名称")
+        precondition(restored.lists.first?.tracks == tracks && restored.lists.first?.tracks[1].sourceData?.musicId == "002")
+        restored.removeTrack(tracks[0].id, from: id)
+        precondition(LocalPlaylists(storageURL: url).lists.first?.tracks == [tracks[1]])
+        restored.remove(id)
+        precondition(LocalPlaylists(storageURL: url).lists.isEmpty)
+        let invalid = Data("broken-playlists".utf8)
+        try invalid.write(to: url)
+        let damaged = LocalPlaylists(storageURL: url)
+        precondition(damaged.problem != nil && !damaged.create("不会覆盖"))
+        let unchanged = try Data(contentsOf: url)
+        precondition(unchanged == invalid)
+        print("本地歌单创建、添加去重、重命名、重新打开及防覆盖：通过")
     }
 
     private static func checkCatalogPagination() throws {

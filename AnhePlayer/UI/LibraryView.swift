@@ -10,10 +10,11 @@ private enum ListeningCollection: Hashable {
 }
 
 struct LibraryView: View {
-    private enum Destination: Hashable { case sources, collection(ListeningCollection) }
+    private enum Destination: Hashable { case sources, collection(ListeningCollection), playlists, playlist(UUID) }
 
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var sources: SourceLibrary
+    @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
     @State private var rows: [Track] = []
@@ -25,6 +26,9 @@ struct LibraryView: View {
     @State private var path: [Destination] = []
     @State private var incomingSource: URL?
     @State private var showNowPlaying = false
+    @State private var showCreatePlaylist = false
+    @State private var playlistName = ""
+    @State private var newPlaylistTrack: Track?
     @Namespace private var playerTransition
     @FocusState private var editing: Bool
 
@@ -42,7 +46,7 @@ struct LibraryView: View {
                         Button { player.play(rows, from: 0) } label: { Label("按顺序播放这 \(rows.count) 首", systemImage: "play.fill") }
                         ForEach(rows) { track in
                             Button { if let i = rows.firstIndex(of: track) { player.play(rows, from: i) } } label: { trackLabel(track) }
-                                .contextMenu { TrackActions(track: track) }
+                                .contextMenu { TrackActions(track: track, createPlaylist: { createPlaylist($0) }) }
                         }
                     }
                     if searching { ProgressView(rows.isEmpty ? "正在搜索…" : "正在加载更多…") }
@@ -60,6 +64,10 @@ struct LibraryView: View {
                     }
                     NavigationLink(value: Destination.collection(.recent)) {
                         Label(ListeningCollection.recent.title, systemImage: ListeningCollection.recent.symbol)
+                    }
+                    NavigationLink(value: Destination.playlists) { Label("我的歌单", systemImage: "music.note.list") }
+                    if let problem = playlists.problem {
+                        Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
                     }
                 }
                 Section("音源") {
@@ -82,7 +90,13 @@ struct LibraryView: View {
                 switch destination {
                 case .sources: SourcesView(incomingSource: $incomingSource)
                 case .collection(let collection):
-                    ListeningCollectionView(collection: collection)
+                    ListeningCollectionView(collection: collection, createPlaylist: { createPlaylist($0) })
+                        .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
+                case .playlists:
+                    PlaylistsView(open: { path.append(.playlist($0)) }, create: { createPlaylist(nil) })
+                        .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
+                case .playlist(let id):
+                    PlaylistDetailView(id: id, createPlaylist: { createPlaylist($0) }, close: { _ = path.popLast() })
                         .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                 }
             }
@@ -93,6 +107,13 @@ struct LibraryView: View {
             nowPlaying
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+        }
+        .alert("新建歌单", isPresented: $showCreatePlaylist) {
+            TextField("歌单名称", text: $playlistName)
+            Button("创建") { playlists.create(playlistName, with: newPlaylistTrack); newPlaylistTrack = nil }
+            Button("取消", role: .cancel) { newPlaylistTrack = nil }
+        } message: {
+            if let track = newPlaylistTrack { Text("创建后将加入《\(track.title)》。") }
         }
         .onOpenURL { url in
             guard url.isFileURL else { return }
@@ -106,6 +127,10 @@ struct LibraryView: View {
             }
             if path.last != .sources { path = [.sources] }
         }
+    }
+
+    private func createPlaylist(_ track: Track?) {
+        editing = false; playlistName = ""; newPlaylistTrack = track; showCreatePlaylist = true
     }
 
     @ViewBuilder private var playerInset: some View {
@@ -162,7 +187,7 @@ struct LibraryView: View {
     }
 }
 
-private func trackLabel(_ track: Track) -> some View {
+func trackLabel(_ track: Track) -> some View {
     HStack {
         VStack(alignment: .leading, spacing: 3) {
             Text(track.title).foregroundStyle(.primary).lineLimit(2)
@@ -172,10 +197,12 @@ private func trackLabel(_ track: Track) -> some View {
     }.contentShape(Rectangle())
 }
 
-private struct TrackActions: View {
+struct TrackActions: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var listening: ListeningLibrary
+    @EnvironmentObject private var playlists: LocalPlaylists
     let track: Track
+    let createPlaylist: (Track) -> Void
 
     var body: some View {
         Button { player.enqueue(track, next: true) } label: { Label("接下来播放", systemImage: "text.insert") }
@@ -185,6 +212,13 @@ private struct TrackActions: View {
             Button { listening.toggleFavorite(track) } label: {
                 Label(favorite ? "取消收藏" : "收藏歌曲", systemImage: favorite ? "heart.slash" : "heart")
             }
+            Menu {
+                Button { createPlaylist(track) } label: { Label("新建歌单", systemImage: "plus") }
+                ForEach(playlists.lists) { playlist in
+                    Button(playlist.name) { playlists.add(track, to: playlist.id) }
+                        .disabled(playlist.tracks.contains { $0.id == track.id })
+                }
+            } label: { Label("加入歌单", systemImage: "music.note.list") }
         }
     }
 }
@@ -192,8 +226,10 @@ private struct TrackActions: View {
 private struct ListeningCollectionView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var listening: ListeningLibrary
+    @EnvironmentObject private var playlists: LocalPlaylists
     @State private var confirmClear = false
     let collection: ListeningCollection
+    let createPlaylist: (Track) -> Void
 
     private var tracks: [Track] { collection == .favorites ? listening.favorites : listening.recent.map(\.track) }
 
@@ -201,6 +237,9 @@ private struct ListeningCollectionView: View {
         let items = tracks
         List {
             if let problem = listening.problem {
+                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+            }
+            if let problem = playlists.problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
             }
             if items.isEmpty {
@@ -220,7 +259,7 @@ private struct ListeningCollectionView: View {
                             }
                         }
                     }
-                    .contextMenu { TrackActions(track: track) }
+                    .contextMenu { TrackActions(track: track, createPlaylist: createPlaylist) }
                     .swipeActions(allowsFullSwipe: false) {
                         Button(role: .destructive) {
                             if collection == .favorites { listening.toggleFavorite(track) }

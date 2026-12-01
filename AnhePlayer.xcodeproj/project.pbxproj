@@ -22,6 +22,14 @@
 			isa = PBXBuildFile;
 			fileRef = B9FC7EBB24964B3094D5132B /* NeteasePresentation.swift */;
 		};
+		08EE6F56B115441ABE063D71 /* LocalPlaylists.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */;
+		};
+		5B97D02E47064B288D402E0A /* PlaylistsView.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */;
+		};
 		5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */;
@@ -87,6 +95,18 @@
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
 			path = "NeteasePresentation.swift";
+			sourceTree = "<group>";
+		};
+		F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "LocalPlaylists.swift";
+			sourceTree = "<group>";
+		};
+		7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "PlaylistsView.swift";
 			sourceTree = "<group>";
 		};
 		32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */ = {
@@ -193,6 +213,7 @@
 				17D19EC8C94CD3EB755A2493 /* Catalog.swift */,
 				08D2ECE9DFA04B6A8C4ACB21 /* ListeningLibrary.swift */,
 				B9FC7EBB24964B3094D5132B /* NeteasePresentation.swift */,
+				F01858F6C9B64543A4B27EBD /* LocalPlaylists.swift */,
 				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
 				1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */,
 				D551694B358909EC3499639B /* Web.swift */,
@@ -224,6 +245,7 @@
 			children = (
 				03BB7E95D8125CE8A359BAEC /* LibraryView.swift */,
 				FF07E14863A449C6BD2AFE0C /* NowPlayingView.swift */,
+				7EB5A11C29BE44DFA594709B /* PlaylistsView.swift */,
 			);
 			path = "UI";
 			sourceTree = "<group>";
@@ -315,12 +337,14 @@
 				0DC617D57E6E66208F003854 /* Catalog.swift */,
 				BC08E27C24B5412CA0652251 /* ListeningLibrary.swift */,
 				0BB6A5582851424CAC684F86 /* NeteasePresentation.swift */,
+				08EE6F56B115441ABE063D71 /* LocalPlaylists.swift */,
 				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
 				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,
 				CDBDA5A2F73D3B81A388DF42 /* Player.swift */,
 				52DC23916D05F03528DBC13F /* LibraryView.swift */,
 				0A7E57BD53C147278842F192 /* NowPlayingView.swift */,
+				5B97D02E47064B288D402E0A /* PlaylistsView.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -359,7 +383,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
@@ -377,7 +401,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
