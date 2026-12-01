@@ -396,6 +396,11 @@ private struct SourcesView: View {
                 }
             } footer: { Text("最多保存 8 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。播放需当前音源支持所选平台。") }
                 .disabled(sources.busy || sources.unreadableStore)
+            Section {
+                Picker("默认播放音质", selection: Binding(get: { sources.preferredQuality }, set: { sources.setPreferredQuality($0) })) {
+                    ForEach(PlaybackQuality.allCases) { quality in Text(quality.title).tag(quality) }
+                }
+            } footer: { Text("取流时优先使用所选音质，再匹配曲目和音源都支持的音质。不会重播当前歌曲；已预载的歌曲仍使用原音质。") }
             if sources.unreadableStore {
                 Section {
                     Button("清除损坏的音源数据", role: .destructive) { pendingRemoval = nil; confirmRemove = true }

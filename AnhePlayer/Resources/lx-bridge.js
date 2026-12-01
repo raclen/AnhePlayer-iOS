@@ -7,6 +7,12 @@
   ])
   const isQishui = source => source === 'qs' || source === 'qishui'
   const knownQualities = ['128k', '320k', 'flac', 'flac24bit']
+  function matchingQuality(available, preferred) {
+    const index = knownQualities.indexOf(preferred)
+    const order = [...knownQualities.slice(0, index + 1).reverse(), ...knownQualities.slice(index + 1)]
+    // 先尝试偏好和更低的音质。只有没有可降级的共同项时，才选择最接近的更高音质。
+    return order.find(quality => available.includes(quality))
+  }
   let serial = 0, handler, capabilities, initialized = false, readySent = false
   const next = () => String(++serial)
   function fail(message) { throw new Error(message) }
@@ -119,11 +125,12 @@
       if (error) cb(new Error(error), null, null)
       else { const resp = JSON.parse(json); cb(null, resp, resp.body) }
     },
-    async resolve(id, json) {
+    async resolve(id, json, qualityPreference) {
       try {
         if (!capabilities || !handler) fail('音源尚未就绪')
         let musicInfo = JSON.parse(json)
         const { source, meta } = musicInfo
+        const preferred = knownQualities.includes(qualityPreference) ? qualityPreference : '320k'
         const qishui = isQishui(source)
         const scriptSource = qishui ? (capabilities.has('qs') ? 'qs' : 'qishui') : source
         const qualities = capabilities.get(scriptSource)
@@ -135,8 +142,8 @@
         if (qishui) {
           const { qishui: fields, ...common } = musicInfo
           const id = meta.songId
-          // 只在脚本边界展开目录字段。汽水没有目录音质，优先请求脚本支持的 320k。
-          type = !qualities.length || qualities.includes('320k') ? '320k' : qualities[0]
+          // 只在脚本边界展开目录字段。汽水没有目录音质，只按脚本声明匹配。
+          type = qualities.length ? matchingQuality(qualities, preferred) ?? qualities[0] : preferred
           musicInfo = { ...common, source: scriptSource, id, songId: id, albumName: meta.albumName,
             artists: fields?.artists ?? [], album: { name: meta.albumName } }
           if (meta.albumId != null) musicInfo.album.id = meta.albumId
@@ -144,7 +151,7 @@
           if (fields?.duration != null) musicInfo.duration = fields.duration
         } else {
           const available = [...meta.qualitys.map(q => q.type), ...Object.keys(meta._qualitys)]
-          type = available.find(q => qualities.length === 0 || qualities.includes(q))
+          type = matchingQuality(available.filter(q => qualities.length === 0 || qualities.includes(q)), preferred)
           if (musicInfo.lxFile) {
             const { lxFile, ...common } = musicInfo
             const fields = { albumName: meta.albumName, types: meta.qualitys, _types: meta._qualitys, typeUrl: {} }

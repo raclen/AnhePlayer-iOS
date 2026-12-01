@@ -87,10 +87,10 @@ final class LXRuntime {
         }
     }
 
-    func resolve(_ info: MusicInfo) async throws -> PlaybackAddress {
+    func resolve(_ info: MusicInfo, preferredQuality: PlaybackQuality = .high) async throws -> PlaybackAddress {
         let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
         let id = UUID().uuidString
-        let text = try await perform(id: id, seconds: 35) { runtime in runtime.invoke("resolve", [id, json]) }
+        let text = try await perform(id: id, seconds: 35) { runtime in runtime.invoke("resolve", [id, json, preferredQuality.rawValue]) }
         return try Web.playbackAddress(text)
     }
 

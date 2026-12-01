@@ -174,6 +174,42 @@ enum ProtocolSmoke {
         try await checkQQPlaylistImport(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoPlaylistImport()
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+    }
+
+    @MainActor
+    private static func checkPlaybackQuality(bridge: URL, temp: URL) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let suite = "anhe-protocol-\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let storageURL = temp.appendingPathComponent("音源.json"), file = temp.appendingPathComponent("音质.js")
+        let script = """
+            // @name 音质测试
+            lx.on('request', ({ source, info }) => `https://media.invalid/${source}/${info.type}`)
+            lx.send('inited', { sources: { kw: { type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k'] } } })
+            """
+        try Data(script.utf8).write(to: file)
+        let sources = SourceLibrary(storageURL: storageURL, bridgeURL: bridge, preferences: preferences)
+        precondition(sources.preferredQuality == .high)
+        await sources.importFile(file)
+        precondition(sources.name == "音质测试")
+        let info = MusicInfo(id: "kw_42", songmid: "42", name: "示例", singer: "甲", source: "kw", interval: "00:10",
+                             meta: .init(songId: "42", albumName: "", albumId: nil, qualitys: [.init(type: "128k"), .init(type: "320k")], _qualitys: [:]))
+        let track = Track(source: "kw", sourceId: "42", title: "示例", artist: "甲", seconds: 10, sourceData: info)
+        let initial = try await sources.playbackAddress(for: track)
+        precondition(initial.url.lastPathComponent == "320k")
+        sources.setPreferredQuality(.standard)
+        let restarted = SourceLibrary(storageURL: storageURL, bridgeURL: bridge, preferences: UserDefaults(suiteName: suite)!)
+        precondition(restarted.preferredQuality == .standard)
+        let standard = try await restarted.playbackAddress(for: track)
+        precondition(standard.url.lastPathComponent == "128k")
+        restarted.setPreferredQuality(.hiRes)
+        let fallback = try await restarted.playbackAddress(for: track)
+        precondition(fallback.url.lastPathComponent == "320k")
+        print("播放音质：本地偏好、取流匹配和不支持时降级通过")
     }
 
     @MainActor

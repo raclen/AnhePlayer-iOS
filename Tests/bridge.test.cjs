@@ -159,6 +159,32 @@ test('不透传错误正文或 token，不接收非网络地址或异常播放�
   }
 })
 
+test('播放音质优先匹配偏好，向下回退，无共同项不调用脚本', async () => {
+  const r = runtime()
+  r.run(`
+    lx.on('request', ({ source, info }) => 'https://media.invalid/' + source + '/' + info.type)
+    lx.send('inited', { sources: {
+      kw: { type: 'music', actions: ['musicUrl'], qualitys: ['flac24bit', '320k', '128k'] },
+      qishui: { type: 'music', actions: ['musicUrl'], qualitys: ['320k', '128k'] }
+    } })
+  `)
+  const track = (source, types) => JSON.stringify({ ...info, source,
+    meta: { ...info.meta, qualitys: types.map(type => ({ type })), _qualitys: {} } })
+  const common = ['128k', '320k', 'flac', 'flac24bit']
+  await r.bridge.resolve('default', track('kw', common))
+  await r.bridge.resolve('lossless', track('kw', common), 'flac')
+  await r.bridge.resolve('hires', track('kw', common), 'flac24bit')
+  await r.bridge.resolve('up', track('kw', ['320k', 'flac24bit']), '128k')
+  await r.bridge.resolve('qs-128', track('qs', []), '128k')
+  await r.bridge.resolve('qs-flac', track('qs', []), 'flac')
+  await r.bridge.resolve('no', track('kw', ['flac']), '320k')
+  assert.deepEqual(r.finished.slice(1, -1).map(row => row[2]), [
+    'https://media.invalid/kw/320k', 'https://media.invalid/kw/320k', 'https://media.invalid/kw/flac24bit',
+    'https://media.invalid/kw/320k', 'https://media.invalid/qishui/128k', 'https://media.invalid/qishui/320k'
+  ])
+  assert.deepEqual(r.finished.at(-1), ['no', false, '当前歌曲与音源没有共同音质。'])
+})
+
 test('无共同音质时不发网络请求', async () => {
   const r = runtime(); r.run(fixture); r.bridge.tick(r.ticks[0]); await r.bridge.resolve('q', JSON.stringify({ ...info, meta: { qualitys: [{type:'flac'}], _qualitys: {} } }))
   assert.equal(r.http.length, 0); assert.equal(r.finished[1][1], false)

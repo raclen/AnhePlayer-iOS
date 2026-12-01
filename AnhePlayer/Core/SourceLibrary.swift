@@ -1,6 +1,20 @@
 import Combine
 import Foundation
 
+enum PlaybackQuality: String, CaseIterable, Identifiable {
+    case standard = "128k", high = "320k", lossless = "flac", hiRes = "flac24bit"
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .standard: return "128 kbps"
+        case .high: return "320 kbps"
+        case .lossless: return "FLAC 无损"
+        case .hiRes: return "FLAC 24-bit"
+        }
+    }
+}
+
 @MainActor
 final class SourceLibrary: ObservableObject {
     @Published private(set) var name: String?
@@ -8,6 +22,7 @@ final class SourceLibrary: ObservableObject {
     @Published private(set) var unreadableStore = false
     @Published private(set) var activity: Activity?
     @Published private(set) var feedback: Feedback?
+    @Published private(set) var preferredQuality: PlaybackQuality
     var busy: Bool { activity != nil }
     var activeID: UUID? { name == nil ? nil : store.activeID }
     var savedSources: [SourceSummary] {
@@ -19,6 +34,8 @@ final class SourceLibrary: ObservableObject {
     private let storageURL: URL?
     private let bridgeURL: URL?
     private let downloadSession: URLSession
+    private let preferences: UserDefaults
+    private static let qualityKey = "preferred-playback-quality"
     private static let maximumSources = 8
 
     struct SourceSummary: Identifiable {
@@ -49,10 +66,18 @@ final class SourceLibrary: ObservableObject {
     }
 
     init(storageURL: URL? = nil, bridgeURL: URL? = Bundle.main.url(forResource: "lx-bridge", withExtension: "js"),
-         downloadSession: URLSession = Web.sourceDownloads) {
+         downloadSession: URLSession = Web.sourceDownloads, preferences: UserDefaults = .standard) {
         self.storageURL = storageURL
         self.bridgeURL = bridgeURL
         self.downloadSession = downloadSession
+        self.preferences = preferences
+        preferredQuality = preferences.string(forKey: Self.qualityKey).flatMap(PlaybackQuality.init(rawValue:)) ?? .high
+    }
+
+    func setPreferredQuality(_ quality: PlaybackQuality) {
+        guard quality != preferredQuality else { return }
+        preferences.set(quality.rawValue, forKey: Self.qualityKey)
+        preferredQuality = quality
     }
 
     private func location() throws -> URL {
@@ -204,11 +229,12 @@ final class SourceLibrary: ObservableObject {
         await restore()
         try Task.checkCancellation()
         guard let runtime else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入支持\(platform.title)的音源脚本。") }
-        do { return try await runtime.resolve(info) }
+        let quality = preferredQuality
+        do { return try await runtime.resolve(info, preferredQuality: quality) }
         catch {
             // 切换关闭旧运行时可能取消正在取流的请求；如果仍需播放，用新的音源再解析一次。
             guard !Task.isCancelled, let replacement = self.runtime, replacement !== runtime else { throw error }
-            return try await replacement.resolve(info)
+            return try await replacement.resolve(info, preferredQuality: quality)
         }
     }
 }
