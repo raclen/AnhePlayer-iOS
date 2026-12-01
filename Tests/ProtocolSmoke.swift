@@ -208,10 +208,11 @@ private final class OfflinePresentationFixture: URLProtocol {
               request.value(forHTTPHeaderField: "Authorization") == nil else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
         }
-        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let query = components?.queryItems
         var headers = ["Content-Type": "application/json", "Cache-Control": "public, max-age=86400"]
         let data: Data
-        switch (url.host, url.path) {
+        switch (components?.host, components?.path) {
         case ("music.163.com", "/api/song/lyric"):
             if query?.contains(.init(name: "id", value: "9007199254740993")) == true { headers["Cache-Control"] = "private, No-StOrE" }
             data = Data(#"{"code":200,"lrc":{"lyric":"[00:01.25]第一行\n[00:03.50]第二行"}}"#.utf8)
@@ -450,7 +451,9 @@ enum ProtocolSmoke {
 
         let secondPresentation = files.presentation(for: second)!
         let timed = SongLyrics.timed([.init(seconds: 1.25, text: "第一行"), .init(seconds: 3.5, text: "第二行")])
-        precondition(secondPresentation.lyrics() == timed && secondPresentation.artwork()?.starts(with: [0xff, 0xd8]) == true)
+        precondition(secondPresentation.lyrics() == timed, "新下载的定时歌词未保存或时间错位")
+        let savedCover = secondPresentation.artwork()
+        precondition(savedCover?.starts(with: [0xff, 0xd8]) == true, "新下载的封面未保存为可读取的 JPEG")
         let firstAudio = files.address(for: first)!.url
         let originalBytes = try Data(contentsOf: firstAudio)
         precondition(downloader.fillPresentation(for: first) && !downloader.start(cancelled))
