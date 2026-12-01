@@ -358,10 +358,46 @@ enum ProtocolSmoke {
         let supplemented = try await restarted.importFolder(folder)
         let supplementedLyrics = try restarted.lyrics(for: tagged.track)
         precondition(supplemented.duplicates == 3 && supplemented.lyricsAdded == 1 && supplementedLyrics != nil)
+        try checkM3U(folderLibrary: folderLibrary, tracks: tracks, temp: temp)
         let forged = Track(source: "local", sourceId: "../另一个文件名.MP3", title: "非法路径", artist: "", seconds: 1, sourceData: nil)
         do { _ = try restarted.playbackAddress(for: forged); preconditionFailure("不应按队列中的任意路径访问文件") }
         catch is PlayerIssue { }
         print("本地音乐：MP3/M4A/FLAC、离线队列、文件夹和 LRC 关联验证通过")
+    }
+
+    @MainActor private static func checkM3U(folderLibrary: LocalMusicFiles, tracks: [Track], temp: URL) throws {
+        let fixture = "\u{FEFF}" + [
+            "#EXTM3U", "#PLAYLIST:离线播放列表", #"C:\Music\TWILIGHT.FLAC"#,
+            "android_id, /storage/emulated/0/Music/Song.mp3", "./unused/Song.MP3",
+            "#EXTINF:1,Fixture Artist - Fixture Sunrise", "https://fixture.invalid/Song.mp3",
+            "#EXTINF:12,Morning", "../其他目录/OldName.m4a", "file:///tmp/Song.MP3", "missing.mp3"
+        ].joined(separator: "\r\n")
+        // 同名文件不在清单所在目录；只能通过已导入曲库匹配。
+        let m3u = temp.appendingPathComponent("迁移.M3U8")
+        try Data(fixture.utf8).write(to: m3u)
+        let preview = try M3UPlaylistFile.read(from: m3u, music: folderLibrary)
+        precondition(preview.title == "离线播放列表" && preview.total == 7 && preview.tracks.map(\.id) == [tracks[1].id, tracks[0].id, tracks[2].id])
+        let playlists = LocalPlaylists(storageURL: temp.appendingPathComponent("m3u-playlists.json"))
+        precondition(playlists.lists.isEmpty && playlists.create(preview.title, tracks: preview.tracks))
+        let id = playlists.lists[0].id
+        precondition(playlists.add(preview.tracks, to: id) && playlists.lists[0].tracks == preview.tracks)
+
+        let song = try folderLibrary.scan().songs.first { $0.track.id == tracks[0].id }!
+        var ambiguous = LocalSong(id: String(repeating: "a", count: 64), title: song.title, artist: "Other Artist", album: "", seconds: song.seconds, format: .mp3)
+        ambiguous.originalName = song.originalName
+        let skipped = try M3UPlaylistFile.parse(Data("Song.mp3".utf8), name: "测试", songs: [song, ambiguous])
+        let selected = try M3UPlaylistFile.parse("#EXTINF:1,Fixture Artist - Fixture Sunrise\nSong.mp3".data(using: .utf16)!,
+                                                  name: "测试", songs: [song, ambiguous])
+        precondition(skipped.tracks.isEmpty && selected.tracks == [song.track])
+        do {
+            _ = try M3UPlaylistFile.parse(Data("#EXTM3U\n#EXT-X-VERSION:3\nSong.mp3".utf8), name: "HLS", songs: [song])
+            preconditionFailure("不要将 HLS 当作本地歌单")
+        } catch let error as PlayerIssue { precondition(error.message.contains("HLS")) }
+        let legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(song)) as! [String: Any]
+        let withoutOriginal = try JSONSerialization.data(withJSONObject: legacy.filter { $0.key != "originalName" })
+        let restored = try JSONDecoder().decode(LocalSong.self, from: withoutOriginal)
+        precondition(restored.originalName == nil)
+        print("本地 M3U：曲库匹配、原顺序、歧义跳过与 HLS 拒绝通过")
     }
 
     @MainActor private static func checkRadioCatalog(temp: URL) async throws {

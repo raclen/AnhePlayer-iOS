@@ -40,7 +40,7 @@ struct PlaylistsView: View {
 
 struct PlaylistImportView: View {
     private enum Input: String, CaseIterable, Identifiable {
-        case link = "平台链接", file = "洛雪文件"
+        case link = "平台链接", file = "洛雪文件", m3u = "本地 M3U"
         var id: Self { self }
     }
 
@@ -70,6 +70,7 @@ struct PlaylistImportView: View {
 
     @EnvironmentObject private var playlists: LocalPlaylists
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var localMusic: LocalMusic
     @Environment(\.dismiss) private var dismiss
     @State private var input: Input = .link
     @State private var address = ""
@@ -117,9 +118,7 @@ struct PlaylistImportView: View {
                     Section("预览") {
                         if onlineItem?.title != preview.title { Text(preview.title).font(.headline) }
                         if preview.total > preview.tracks.count {
-                            Text(input == .file
-                                 ? "可导入 \(preview.tracks.count) 首，跳过 \(preview.total - preview.tracks.count) 条重复、无效或不支持的曲目。"
-                                 : "\(onlineItem?.collectionName ?? "原歌单") \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。")
+                            Text(summary(for: preview))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if preview.tracks.isEmpty {
@@ -143,7 +142,7 @@ struct PlaylistImportView: View {
                 if let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
             }
             .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
-                guard input == .file else { return }
+                guard input != .link else { return }
                 switch result {
                 case .success(let url): loadFile(url)
                 case .failure: problem = "无法访问所选文件，请从「文件」中重新选择。"
@@ -176,11 +175,25 @@ struct PlaylistImportView: View {
                 Button("读取歌单", action: loadLink)
                     .disabled(request != nil || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             } footer: { Text("支持网易云、QQ 音乐、酷我和酷狗公开歌单，不支持短链接。最多导入前 200 首，只保存曲目信息，不下载音频。") }
-        } else {
+        } else if input == .file {
             Section {
                 Button { showFilePicker = true } label: { Label("选择洛雪歌单文件", systemImage: "doc") }
                     .disabled(request != nil)
             } footer: { Text("支持导出的 .lxmc 和 .json（含 gzip），不支持设置或完整备份。文件及解压后内容均不能超过 8 MiB。") }
+        } else {
+            Section {
+                Button { showFilePicker = true } label: { Label("选择 M3U 歌单文件", systemImage: "doc") }
+                    .disabled(request != nil || localMusic.busy)
+            } footer: { Text("请先把音频导入本地曲库。M3U 只匹配已导入歌曲，按原顺序预览；不会打开列表中的路径或网址。") }
+        }
+    }
+
+    private func summary(for preview: PlaylistImportPreview) -> String {
+        let skipped = preview.total - preview.tracks.count
+        switch input {
+        case .file: return "可导入 \(preview.tracks.count) 首，跳过 \(skipped) 条重复、无效或不支持的曲目。"
+        case .m3u: return "已匹配 \(preview.tracks.count) 首，跳过 \(skipped) 条重复、未匹配或不支持的记录。"
+        case .link: return "\(onlineItem?.collectionName ?? "原歌单") \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。"
         }
     }
 
@@ -238,8 +251,12 @@ struct PlaylistImportView: View {
     }
 
     private func loadFile(_ url: URL) {
+        let mode = input, files = localMusic.files
         read(failure: "无法读取所选歌单文件。") {
-            let worker = Task.detached(priority: .userInitiated) { try LXPlaylistFile.read(from: url) }
+            let worker = Task.detached(priority: .userInitiated) {
+                if mode == .m3u { return [try M3UPlaylistFile.read(from: url, music: files)] }
+                return try LXPlaylistFile.read(from: url)
+            }
             return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         }
     }

@@ -9,6 +9,7 @@ struct LocalSong: Identifiable, Codable, Equatable {
     let id, title, artist, album: String
     let seconds: Int
     let format: Format
+    var originalName: String? = nil
 
     var track: Track {
         .init(source: "local", sourceId: id, title: title, artist: artist, seconds: seconds, sourceData: nil)
@@ -323,7 +324,8 @@ struct LocalMusicFiles: Sendable {
         let album = await Self.tag(.commonIdentifierAlbumName, in: tags)
         let fallback = Self.clean(nameHint)
         return LocalSong(id: id, title: title.isEmpty ? (fallback.isEmpty ? "未命名音频" : fallback) : title,
-                         artist: artist, album: album, seconds: seconds, format: format)
+                         artist: artist, album: album, seconds: seconds, format: format,
+                         originalName: fallback.isEmpty ? nil : "\(fallback).\(format.rawValue)")
     }
 
     private static func tag(_ id: AVMetadataIdentifier, in items: [AVMetadataItem]) async -> String {

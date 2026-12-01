@@ -87,6 +87,10 @@
 			isa = PBXBuildFile;
 			fileRef = 27BB03D2AA174282A72E173C /* LocalMusic.swift */;
 		};
+		9DC4854F7C3E408D9F165293 /* M3UPlaylistFile.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 4FFEB6C0A6B54491B2B82A11 /* M3UPlaylistFile.swift */;
+		};
 		48049CEAA75B446E8CC3C1AD /* LocalMusicView.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 750508FCC25044E0A9FF7395 /* LocalMusicView.swift */;
@@ -259,6 +263,12 @@
 			path = "LocalMusic.swift";
 			sourceTree = "<group>";
 		};
+		4FFEB6C0A6B54491B2B82A11 /* M3UPlaylistFile.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "M3UPlaylistFile.swift";
+			sourceTree = "<group>";
+		};
 		750508FCC25044E0A9FF7395 /* LocalMusicView.swift */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -388,6 +398,7 @@
 				E3F849A243604330A21C0B86 /* RadioCatalog.swift */,
 				8AD428FECC5A49C8807A7134 /* RadioFavorites.swift */,
 				27BB03D2AA174282A72E173C /* LocalMusic.swift */,
+				4FFEB6C0A6B54491B2B82A11 /* M3UPlaylistFile.swift */,
 				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
 				1EDA39A7F3019769B884D8B1 /* SourceLibrary.swift */,
 				D551694B358909EC3499639B /* Web.swift */,
@@ -528,6 +539,7 @@
 				23476154040E4D0CB6388340 /* RadioCatalog.swift */,
 				5D9E11CFCEAA4E5DB298DB43 /* RadioFavorites.swift */,
 				5E2A1F6032434869B03FCEDA /* LocalMusic.swift */,
+				9DC4854F7C3E408D9F165293 /* M3UPlaylistFile.swift */,
 				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
 				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,
