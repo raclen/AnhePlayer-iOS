@@ -8,6 +8,7 @@ struct PlaybackAddress {
 enum Web {
     static let catalog = session()
     static let sourceDownloads = session()
+    private static let defaultReadLimit = 2 * 1024 * 1024
 
     static func secureURL(_ text: String) -> URL? {
         guard let url = URL(string: text), url.scheme?.lowercased() == "https",
@@ -40,12 +41,13 @@ enum Web {
         return URLSession(configuration: config, delegate: RedirectPolicy(allowsRedirects: allowsRedirects), delegateQueue: nil)
     }
 
-    static func read(_ request: URLRequest, using session: URLSession, limit: Int = 2 * 1024 * 1024,
+    static func read(_ request: URLRequest, using session: URLSession, limit: Int = defaultReadLimit,
                      validateResponse: (HTTPURLResponse) throws -> Void = { _ in }) async throws -> (Data, HTTPURLResponse) {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { bytes.task.cancel(); throw PlayerIssue("不是有效的网络响应。") }
         do { try validateResponse(http) } catch { bytes.task.cancel(); throw error }
-        let tooLarge = PlayerIssue("网络响应超过 \(limit / (1024 * 1024)) MiB 限制。")
+        let size = limit == defaultReadLimit ? "2 MB" : "\(limit / (1024 * 1024)) MiB"
+        let tooLarge = PlayerIssue("网络响应超过 \(size) 限制。")
         guard response.expectedContentLength <= Int64(limit) else { bytes.task.cancel(); throw tooLarge }
         var data = Data()
         for try await byte in bytes {
