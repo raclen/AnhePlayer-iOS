@@ -15,6 +15,12 @@ final class Player: ObservableObject {
         case endOfTrack(UUID)
     }
 
+    enum RadioOrigin: Equatable {
+        case directory(RadioCatalog.Filter), favorites
+    }
+
+    nonisolated static let radioReconnectKey = "radio-auto-reconnect"
+
     @Published private(set) var queue: [QueueEntry] = []
     @Published private(set) var index = 0
     @Published private(set) var wantsPlay = false
@@ -26,6 +32,7 @@ final class Player: ObservableObject {
     @Published private(set) var canSeek = false
     @Published private(set) var sleepTimer: SleepTimer?
     @Published private(set) var offlineOnly = false
+    @Published private(set) var radioRecoveryMessage: String?
     @Published private var order = PlaybackOrder()
     var mode: PlaybackMode { order.mode }
     var currentEntry: QueueEntry? { queue.indices.contains(index) ? queue[index] : nil }
@@ -33,6 +40,7 @@ final class Player: ObservableObject {
     var isRadio: Bool { suspendedMusic != nil }
     var hasMusicToRestore: Bool { !(suspendedMusic?.entries.isEmpty ?? true) }
     var currentRadioStation: RadioStation? { current.flatMap { radioStations[$0.id] } }
+    var lastRadioID: UUID? { UserDefaults.standard.string(forKey: "radio-last-station").flatMap { UUID(uuidString: $0) } }
     var canGoBack: Bool { skipTarget(-1) != nil }
     var canGoForward: Bool { skipTarget(1) != nil }
     private var entryIDs: [UUID] { queue.map(\.id) }
@@ -80,11 +88,17 @@ final class Player: ObservableObject {
     private var resumePoint: (entry: UUID, seconds: Double, inFlight: Bool)?
     private var sleepTask: Task<Void, Never>?
     private var suspendedMusic: SuspendedMusic?
+    private var radioOrigin: RadioOrigin?
     private var radioFavoriteIDs: Set<String>?
     private var radioStations: [String: RadioStation] = [:]
+    private var radioRecovery = RadioPlaybackRecovery()
+    private var radioRetry: Task<Void, Never>?
+    private var radioWatchdog: Task<Void, Never>?
+    private var radioAutoReconnect: Bool { UserDefaults.standard.object(forKey: Self.radioReconnectKey) as? Bool ?? true }
     private var artworkState = NowPlayingArtworkState<MPMediaItemArtwork>()
     private var artworkTask: Task<Void, Never>?
     private var artworkVersions: [String: UUID] = [:]
+    private var localArtworkVersions: [String: UUID] = [:]
 
     var canSleepAfterTrack: Bool { !isRadio && currentEntry != nil && !finished && problem == nil }
 
@@ -159,13 +173,13 @@ final class Player: ObservableObject {
         guard list.indices.contains(position), !list.contains(where: \.isRadio) else { return }
         let entries = list.map { QueueEntry(track: $0) }
         let musicMode = suspendedMusic?.order.mode ?? mode
-        suspendedMusic = nil; radioFavoriteIDs = nil; radioStations = [:]
+        clearRadioSession()
         self.offlineOnly = offlineOnly
         order = PlaybackOrder(musicMode, ids: entries.map(\.id), current: entries[position].id)
         loadQueue(entries, at: position, autoplay: true)
     }
 
-    func playRadio(_ stations: [RadioStation], at id: UUID, fromFavorites: Bool) {
+    func playRadio(_ stations: [RadioStation], at id: UUID, origin: RadioOrigin, step: Int? = nil) {
         var seen = Set<UUID>()
         let unique = stations.filter { seen.insert($0.id).inserted }
         let entries = unique.map { QueueEntry(track: $0.track) }
@@ -176,11 +190,24 @@ final class Player: ObservableObject {
             suspendedMusic = SuspendedMusic(entries: queue, index: index, seconds: savedSeconds, order: order, offlineOnly: offlineOnly)
         }
         offlineOnly = false
+        radioOrigin = origin
         radioStations = Dictionary(uniqueKeysWithValues: zip(entries.map(\.track.id), unique))
-        radioFavoriteIDs = fromFavorites ? Set(entries.map(\.track.id)) : nil
-        // 手动切台可循环，但直播中断或暂停后不会自行连到另一台。
+        radioFavoriteIDs = origin == .favorites ? Set(entries.map(\.track.id)) : nil
+        radioRecovery = RadioPlaybackRecovery()
+        if let step { radioRecovery.beginStep(step, remaining: entries.count - 2) }
+        // 手动切台可循环；仅本次切台失败可尝试后续台，正常收听断流时只重连当前台。
         order = PlaybackOrder(.repeatAll, ids: entries.map(\.id), current: entries[position].id)
         loadQueue(entries, at: position, autoplay: true)
+    }
+
+    func appendRadioStations(_ stations: [RadioStation], for filter: RadioCatalog.Filter) {
+        guard radioOrigin == .directory(filter), let currentEntry else { return }
+        var entries = queue
+        for station in stations where radioStations[station.track.id] == nil {
+            radioStations[station.track.id] = station
+            entries.append(QueueEntry(track: station.track))
+        }
+        updateRadioQueue(entries, keeping: currentEntry.id)
     }
 
     func updateRadioFavorites(_ favorites: [RadioStation]) {
@@ -193,19 +220,32 @@ final class Player: ObservableObject {
         var entries = favorites.map { station in old[station.track.id] ?? QueueEntry(track: station.track) }
         // 取消当前台的收藏时先留住该播放项；下一次切台后它才离开队列。
         if !entries.contains(where: { $0.id == currentEntry.id }) { entries.insert(currentEntry, at: 0) }
-        guard entries.map(\.id) != entryIDs else { return }
-        editQueue(entries, keeping: currentEntry.id)
+        updateRadioQueue(entries, keeping: currentEntry.id)
+    }
+
+    private func updateRadioQueue(_ entries: [QueueEntry], keeping currentID: UUID) {
+        guard entries.map(\.id) != entryIDs, let position = entries.firstIndex(where: { $0.id == currentID }) else { return }
+        // 直播只读当前播放项；追加或整理收藏不干预正在解析、播放或重连的频道。
+        queue = entries; index = position
+        order.reconcile(with: entryIDs, current: currentID)
+        updateStatus()
     }
 
     func leaveRadio() {
         guard let music = suspendedMusic else { return }
-        suspendedMusic = nil; radioFavoriteIDs = nil; radioStations = [:]
+        clearRadioSession()
         order = music.order
         offlineOnly = music.offlineOnly
         loadQueue(music.entries, at: music.index, autoplay: false, resumeAt: music.seconds)
     }
 
+    private func clearRadioSession() {
+        suspendedMusic = nil; radioOrigin = nil; radioFavoriteIDs = nil; radioStations = [:]
+        radioRecovery = RadioPlaybackRecovery()
+    }
+
     private func loadQueue(_ entries: [QueueEntry], at position: Int, autoplay: Bool, resumeAt seconds: Double = 0) {
+        cancelRadioRecovery()
         if entries.isEmpty { offlineOnly = false }
         if case .endOfTrack(let expected)? = sleepTimer, !entries.indices.contains(position) || entries[position].id != expected {
             cancelSleepTimer()
@@ -216,6 +256,9 @@ final class Player: ObservableObject {
         resumePoint = currentEntry.flatMap { entry in seconds > 0 ? (entry.id, seconds, false) : nil }
         wantsPlay = autoplay; loading = autoplay
         if autoplay {
+            if let id = currentRadioStation?.id, lastRadioID != id {
+                UserDefaults.standard.set(id.uuidString, forKey: "radio-last-station")
+            }
             do { try activate(); fill() } catch { stopWithError("无法启用系统音频会话。") }
         } else {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -329,12 +372,16 @@ final class Player: ObservableObject {
     func selectQueueEntry(_ id: UUID) {
         syncCurrentIndex()
         if id == currentEntry?.id { toggle() }
-        else { jump(to: id) }
+        else {
+            if isRadio { radioRecovery = RadioPlaybackRecovery() }
+            jump(to: id)
+        }
     }
 
     func skip(_ step: Int) {
         syncCurrentIndex()
         guard let target = skipTarget(step) else { return }
+        if isRadio { radioRecovery.beginStep(step, remaining: queue.count - 2) }
         jump(to: target)
     }
 
@@ -343,6 +390,9 @@ final class Player: ObservableObject {
         if isRadio {
             let entries = radioFavoriteIDs.map { favorites in queue.filter { $0.id == id || favorites.contains($0.track.id) } } ?? queue
             guard let position = entries.firstIndex(where: { $0.id == id }) else { return }
+            if let old = currentEntry, let favorites = radioFavoriteIDs, old.id != id, !favorites.contains(old.track.id) {
+                radioStations[old.track.id] = nil
+            }
             loadQueue(entries, at: position, autoplay: true)
             return
         }
@@ -360,6 +410,8 @@ final class Player: ObservableObject {
         resumeAfterInterruption = false; wantsPlay = false; audio.pause()
         if isRadio {
             // 直播暂停就断开流，恢复时重新连接，不从旧的缓冲继续播放。
+            cancelRadioRecovery()
+            radioRecovery = RadioPlaybackRecovery()
             generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
             audio.removeAllItems(); nextToLoad = currentEntry?.id; deferredError = nil
         }
@@ -397,6 +449,7 @@ final class Player: ObservableObject {
     func resume() {
         guard let currentEntry else { return }
         if isRadio, !wantsPlay {
+            radioRecovery = RadioPlaybackRecovery()
             loadQueue(queue, at: index, autoplay: true); return
         }
         if finished || problem != nil {
@@ -518,7 +571,11 @@ final class Player: ObservableObject {
                 guard self.nextToLoad == entry.id, let position = self.position(of: entry.id) else { self.fill(); return }
                 let message = (error as? PlayerIssue)?.message ?? (entry.track.isRadio ? "无法连接直播电台，请重试。" : "歌曲解析失败，请重试。")
                 self.deferredError = message
-                if self.audio.items().isEmpty { self.index = position; self.stopWithError(message) }
+                if self.audio.items().isEmpty {
+                    self.index = position
+                    if self.isRadio { self.handleRadioFailure(message, reconnect: false) }
+                    else { self.stopWithError(message) }
+                }
             }
             self.updateStatus()
         }
@@ -533,7 +590,8 @@ final class Player: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.audio.currentItem === item else { return }
                     if item.status == .failed {
-                        self.stopWithError(entry.failureMessage(self.isRadio ? "无法播放此电台，请重试或切换电台。" : "系统无法播放此音频，请检查格式、网络或音源。"))
+                        if self.isRadio { self.handleRadioFailure("无法播放此电台，请重试或切换电台。") }
+                        else { self.stopWithError(entry.failureMessage("系统无法播放此音频，请检查格式、网络或音源。")) }
                     }
                     else {
                         if self.resumePoint != nil { self.startCurrentItem() }
@@ -549,7 +607,7 @@ final class Player: ObservableObject {
     private func ended(_ note: Notification, failed: Bool) {
         guard let item = note.object as? AVPlayerItem, let entry = resolved.removeValue(forKey: ObjectIdentifier(item)),
               let position = position(of: entry.entryID) else { return }
-        if isRadio { index = position; stopWithError("电台直播已中断，点击播放可重新连接。"); return }
+        if isRadio { index = position; handleRadioFailure("电台直播已中断，点击播放可重新连接。"); return }
         if failed { index = position; stopWithError(entry.failureMessage("播放中断，请检查网络或切换音源后重试。")); return }
         let successor = nextAutomatic(after: entry.entryID, in: entryIDs)
         if case .endOfTrack(let expected)? = sleepTimer, expected == entry.entryID {
@@ -572,11 +630,67 @@ final class Player: ObservableObject {
         fill(); updateStatus()
     }
     private func stopWithError(_ message: String) {
+        cancelRadioRecovery()
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
         pendingSeek = nil; resumePoint?.inFlight = false
         audio.pause(); audio.removeAllItems(); problem = message; wantsPlay = false; loading = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         updateStatus()
+    }
+
+    private func cancelRadioRecovery() {
+        radioRetry?.cancel(); radioRetry = nil
+        radioWatchdog?.cancel(); radioWatchdog = nil
+        if radioRecoveryMessage != nil { radioRecoveryMessage = nil }
+    }
+
+    private func handleRadioFailure(_ message: String, reconnect: Bool = true) {
+        guard isRadio, wantsPlay, let currentEntry else { return }
+        let alternative = skipTarget(radioRecovery.stepDirection)
+        guard let action = radioRecovery.next(canStep: alternative != nil, canReconnect: reconnect && radioAutoReconnect) else {
+            stopWithError(message); return
+        }
+        cancelRadioRecovery()
+        generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
+        nextToLoad = nil; deferredError = nil
+        audio.pause(); audio.removeAllItems()
+        let delay: UInt64
+        switch action {
+        case .step:
+            delay = 350; radioRecoveryMessage = "此台暂不可用，正在尝试换台…"
+        case .reconnect(let attempt, let interval):
+            delay = interval; radioRecoveryMessage = "直播连接中断，正在重连（\(attempt)/\(RadioPlaybackRecovery.reconnectLimit)）…"
+        }
+        let token = generation, id = currentEntry.id
+        radioRetry = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: delay * 1_000_000) } catch { return }
+            guard let self, self.generation == token, self.currentEntry?.id == id, self.wantsPlay else { return }
+            switch action {
+            case .step(let direction):
+                guard let target = self.skipTarget(direction) else { self.stopWithError(message); return }
+                self.jump(to: target)
+            case .reconnect:
+                guard self.radioAutoReconnect else { self.stopWithError(message); return }
+                self.loadQueue(self.queue, at: self.index, autoplay: true)
+            }
+        }
+        updateStatus()
+    }
+
+    private func updateRadioWatchdog(hasItem: Bool) {
+        if wantsPlay, audio.timeControlStatus == .playing { radioRecovery = RadioPlaybackRecovery() }
+        guard wantsPlay, hasItem, loading, radioRetry == nil else {
+            radioWatchdog?.cancel(); radioWatchdog = nil
+            return
+        }
+        guard radioWatchdog == nil else { return }
+        let token = generation
+        radioWatchdog = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 25_000_000_000) } catch { return }
+            guard let self, self.generation == token, self.wantsPlay, self.audio.timeControlStatus != .playing else { return }
+            self.radioWatchdog = nil
+            self.handleRadioFailure("电台缓冲超时，请检查网络或换台。")
+        }
     }
     private func interruption(_ note: Notification) {
         guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
@@ -595,12 +709,19 @@ final class Player: ObservableObject {
         if previous != trackID.flatMap({ versions[$0] }) { updateStatus() }
     }
 
+    func updateLocalArtworkVersions(_ versions: [String: UUID]) {
+        let id = current.flatMap { $0.isLocal ? $0.id : nil }
+        let previous = id.flatMap { localArtworkVersions[$0] }
+        localArtworkVersions = versions
+        if previous != id.flatMap({ versions[$0] }) { updateStatus() }
+    }
+
     private func selectNowPlayingArtwork(for entry: QueueEntry?) {
         let eligible = entry.flatMap { entry in
             entry.track.isLocal || MusicPlatform(rawValue: entry.track.source) != nil ? entry : nil
         }
         let previous = artworkState.request
-        let revision = eligible.flatMap { artworkVersions[$0.track.id] }
+        let revision = eligible.flatMap { $0.track.isLocal ? localArtworkVersions[$0.track.id] : artworkVersions[$0.track.id] }
         let request = artworkState.select(entryID: eligible?.id, revision: revision)
         guard artworkState.request != previous else { return }
         artworkTask?.cancel(); artworkTask = nil
@@ -642,9 +763,11 @@ final class Player: ObservableObject {
         let actualDuration = item?.duration.seconds ?? 0
         let shownDuration = track.isRadio ? 0 : (actualDuration.isFinite && actualDuration > 0 ? actualDuration : Double(track.seconds))
         if duration != shownDuration { duration = shownDuration }
-        loading = wantsPlay && audio.timeControlStatus != .playing
+        let buffering = wantsPlay && audio.timeControlStatus != .playing
+        if loading != buffering { loading = buffering }
+        if track.isRadio { updateRadioWatchdog(hasItem: item != nil) }
         let actualTime = item?.currentTime().seconds ?? 0
-        if track.isRadio { elapsed = 0 }
+        if track.isRadio { if elapsed != 0 { elapsed = 0 } }
         else if let point = resumePoint { elapsed = point.seconds }
         else if let seek = pendingSeek { elapsed = seek.seconds }
         else if item != nil, actualTime.isFinite { elapsed = max(0, actualTime) }

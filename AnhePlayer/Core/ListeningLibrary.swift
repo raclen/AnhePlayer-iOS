@@ -35,6 +35,9 @@ final class ListeningLibrary: ObservableObject {
     var favorites: [Track] { contents.favorites }
     var recent: [RecentTrack] { contents.recent }
     var queue: QueueSnapshot? { contents.queue.flatMap { $0.isValid ? $0 : nil } }
+    var backupFavoriteChanges: AnyPublisher<[Track], Never> {
+        $contents.map(\.favorites).removeDuplicates().dropFirst().eraseToAnyPublisher()
+    }
     private let storageURL: URL?
     private var loaded = false
 
@@ -98,5 +101,20 @@ final class ListeningLibrary: ObservableObject {
     @discardableResult func storeQueue(_ snapshot: QueueSnapshot) -> Bool {
         guard snapshot.isValid else { return false }
         return save { $0.queue = snapshot }
+    }
+
+    func backupFavorites() throws -> [Track] {
+        try readIfNeeded()
+        return favorites
+    }
+
+    func prepareBackupWrite(_ values: [Track]) throws -> WebDAVLocalWrite? {
+        try readIfNeeded()
+        guard values != favorites else { return nil }
+        var updated = contents
+        updated.favorites = values
+        return try WebDAVLocalWrite(url: location(), data: JSONEncoder().encode(updated)) {
+            self.contents = updated; self.problem = nil
+        }
     }
 }

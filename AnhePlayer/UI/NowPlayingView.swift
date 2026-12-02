@@ -3,15 +3,22 @@ import UIKit
 
 struct PlayerBar: View {
     @EnvironmentObject private var player: Player
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let track: Track
     let open: () -> Void
 
     var body: some View {
+        PlaybackCoverReader(track: track, entryID: player.currentEntry?.id) { cover, _ in
+            bar(cover?.image)
+        }
+    }
+
+    private func bar(_ image: UIImage?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 Button(action: open) {
                     HStack(spacing: 10) {
-                        PlaybackArtwork(track: track, symbolSize: 17, cornerRadius: 10)
+                        PlaybackArtwork(track: track, image: image, cornerRadius: 10)
                             .frame(width: 42, height: 42)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(track.title).font(.headline).lineLimit(1)
@@ -22,8 +29,14 @@ struct PlayerBar: View {
                     .contentShape(Rectangle())
                 }
                 .accessibilityHint("展开正在播放页面")
-                PlayerControl(symbol: player.wantsPlay ? "pause.fill" : "play.fill", label: player.wantsPlay ? "暂停" : "播放或重试", action: player.toggle)
-                PlayerControl(symbol: "forward.end.fill", label: track.isRadio ? "下一个电台" : "下一首") { player.skip(1) }
+                if !dynamicTypeSize.isAccessibilitySize {
+                    PlayerControl(symbol: "backward.fill", label: track.isRadio ? "上一个电台" : "上一首", emphasis: .compact) {
+                        player.skip(-1)
+                    }.disabled(!player.canGoBack)
+                }
+                PlayerControl(symbol: player.wantsPlay ? "pause.fill" : "play.fill", label: player.wantsPlay ? "暂停" : "播放或重试",
+                              emphasis: .compact, action: player.toggle)
+                PlayerControl(symbol: "forward.fill", label: track.isRadio ? "下一个电台" : "下一首", emphasis: .compact) { player.skip(1) }
                     .disabled(!player.canGoForward)
             }
             .buttonStyle(.plain)
@@ -32,8 +45,8 @@ struct PlayerBar: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .modifier(PlayerGlass(cornerRadius: 25))
+        .padding(.vertical, 7)
+        .anheFloatingSurface(radius: 29)
     }
 
     private func playbackSubtitle(_ track: Track) -> String {
@@ -45,132 +58,263 @@ struct PlayerBar: View {
 }
 
 struct NowPlayingView: View {
+    private struct MatchRequest: Identifiable {
+        let id = UUID()
+        let entryID: UUID
+        let track: Track
+        let kind: SongMetadataMatcher.Kind
+    }
+
+    private struct Chosen<Value> {
+        let entryID: UUID
+        let value: Value
+        let revision = UUID()
+    }
+
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var listening: ListeningLibrary
     @EnvironmentObject private var favorites: RadioFavorites
+    @EnvironmentObject private var downloads: OfflineDownloads
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage(SongMetadataMatcher.Kind.lyrics.preferenceKey) private var autoLyrics = false
+    @AppStorage(SongMetadataMatcher.Kind.artwork.preferenceKey) private var autoArtwork = false
     @State private var showLyrics = false
+    @State private var matchRequest: MatchRequest?
+    @State private var lyricsChoice: Chosen<SongLyrics>?
+    @State private var artworkChoice: Chosen<Data>?
+
+    private var canMatch: Bool {
+        guard !player.offlineOnly, let track = player.current, SongMetadataMatcher.supports(track) else { return false }
+        return downloads.item(for: track)?.available != true
+    }
 
     var body: some View {
         NavigationStack {
             GeometryReader { area in
-                ScrollView {
-                    if let entry = player.currentEntry {
-                        let track = entry.track
-                        let supportsLyrics = track.isLocal || SongLyrics.isAvailable(for: track) || (player.offlineOnly && !track.isRadio)
-                        VStack(spacing: 24) {
-                            if showLyrics, supportsLyrics {
-                                PlaybackLyrics(track: track, entryID: entry.id, offlineOnly: player.offlineOnly).id(track.id)
-                                    .frame(height: 300)
-                            } else {
-                                PlaybackArtwork(track: track, symbolSize: 72, cornerRadius: 28, loadCover: true, offlineOnly: player.offlineOnly)
-                                    .id(track.id)
-                                    .aspectRatio(1, contentMode: .fit)
-                                    .frame(maxWidth: 312)
-                                    .shadow(color: .black.opacity(0.17), radius: 18, y: 8)
-                            }
-                            trackDetails(track)
-                            if track.isRadio {
-                                Label("电台直播", systemImage: "dot.radiowaves.left.and.right").foregroundStyle(.secondary)
-                            } else {
-                                PlaybackTimeline(entryID: entry.id).id(entry.id)
-                            }
-                            transport
-                            HStack {
-                                if !track.isRadio { PlaybackModeMenu() }
-                                if supportsLyrics {
-                                    Button { showLyrics.toggle() } label: {
-                                        Label(showLyrics ? "显示封面" : "显示歌词", systemImage: showLyrics ? "photo" : "quote.bubble")
-                                    }
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            SleepTimerMenu().buttonStyle(.bordered)
-                            if track.isRadio {
-                                Button {
-                                    player.leaveRadio()
-                                    if player.current == nil { dismiss() }
-                                } label: {
-                                    Label(player.hasMusicToRestore ? "返回音乐队列" : "退出电台", systemImage: "arrow.uturn.backward")
-                                }.buttonStyle(.bordered)
-                            }
-                            if let error = player.problem {
-                                Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.red)
-                            }
-                            if let error = track.isRadio ? favorites.problem : listening.problem {
-                                Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: 420)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 24)
-                        .frame(maxWidth: .infinity, minHeight: area.size.height)
+                if let entry = player.currentEntry {
+                    playbackPage(entry, in: area.size)
+                } else {
+                    ZStack {
+                        AnheTheme.playerBase.ignoresSafeArea()
+                        VStack {
+                            playerHeader
+                            Spacer()
+                            Label("暂无正在播放的歌曲", systemImage: "music.note")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }.padding(.horizontal, 24)
                     }
                 }
             }
-            .background {
-                LinearGradient(colors: [.accentColor.opacity(0.19), Color(uiColor: .systemBackground)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .ignoresSafeArea()
-            }
-            .navigationTitle("正在播放")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Label("收起播放器", systemImage: "chevron.down") }
-                }
-                ToolbarItem(placement: .automatic) {
-                    if let track = player.current, track.isRadio, let id = UUID(uuidString: track.sourceId) {
-                        let favorite = favorites.contains(id)
-                        Button {
-                            if let station = player.currentRadioStation { favorites.toggle(station) }
-                        } label: {
-                            Label(favorite ? "取消收藏电台" : "收藏电台", systemImage: favorite ? "star.fill" : "star")
-                        }.disabled(player.currentRadioStation == nil)
-                    } else if let track = player.current, track.source != "demo" {
-                        let favorite = listening.isFavorite(track)
-                        Button { listening.toggleFavorite(track) } label: {
-                            Label(favorite ? "取消收藏" : "收藏歌曲", systemImage: favorite ? "heart.fill" : "heart")
-                        }
-                    }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    NavigationLink { QueueView() } label: { Label(player.isRadio ? "电台队列" : "播放队列", systemImage: "list.bullet") }
+            .toolbar(.hidden, for: .navigationBar)
+        }
+        .preferredColorScheme(.dark)
+        .tint(.white)
+        .accessibilityAction(.escape) { dismiss() }
+        .sheet(item: $matchRequest) { request in
+            SongMatchPicker(track: request.track, kind: request.kind) { material in
+                guard canMatch, player.currentEntry?.id == request.entryID else { return }
+                switch material {
+                case .lyrics(let value): lyricsChoice = Chosen(entryID: request.entryID, value: value)
+                case .artwork(let value): artworkChoice = Chosen(entryID: request.entryID, value: value)
                 }
             }
         }
+        .onChange(of: player.currentEntry?.id) { _ in clearMatch() }
+        .onChange(of: canMatch) { enabled in if !enabled { clearMatch() } }
     }
 
-    private func trackDetails(_ track: Track) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(track.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            Text(track.artist.isEmpty ? "未知歌手" : track.artist).foregroundStyle(.secondary)
+    private func clearMatch() {
+        matchRequest = nil; lyricsChoice = nil; artworkChoice = nil
+    }
+
+    private func openMatch(_ kind: SongMetadataMatcher.Kind, _ entry: Player.QueueEntry) {
+        guard canMatch, player.currentEntry?.id == entry.id else { return }
+        matchRequest = MatchRequest(entryID: entry.id, track: entry.track, kind: kind)
+    }
+
+    private func playbackPage(_ entry: Player.QueueEntry, in size: CGSize) -> some View {
+        let track = entry.track
+        let supportsLyrics = SongMetadataMatcher.supports(track)
+        let lyricsVisible = showLyrics && supportsLyrics
+        let lyricsSelection = canMatch && lyricsChoice?.entryID == entry.id ? lyricsChoice : nil
+        let coverSelection = canMatch && artworkChoice?.entryID == entry.id ? artworkChoice : nil
+        let heroEdge = max(1, min(430, size.width - 48, max(140, size.height * 0.46)))
+        return PlaybackCoverReader(track: track, entryID: entry.id, allowsNetwork: !player.offlineOnly,
+                                    extractsTint: true, active: !lyricsVisible, autoMatch: autoArtwork && canMatch,
+                                    selected: coverSelection?.value, selectionVersion: coverSelection?.revision) { cover, resolved in
+            ScrollView {
+                VStack(spacing: 15) {
+                    playerHeader
+                    if lyricsVisible {
+                        trackDetails(track, image: cover?.image, showsThumbnail: true, canFindArtwork: false, entry: entry)
+                        PlaybackLyrics(track: track, entryID: entry.id, offlineOnly: player.offlineOnly,
+                                       autoMatch: autoLyrics && canMatch, selected: lyricsSelection?.value,
+                                       selectionVersion: lyricsSelection?.revision,
+                                       openMatch: canMatch ? { openMatch(.lyrics, entry) } : nil)
+                            .id(entry.id)
+                            .frame(height: max(230, heroEdge))
+                    } else {
+                        PlaybackArtwork(track: track, image: cover?.image, cornerRadius: 16)
+                            .frame(width: heroEdge, height: heroEdge)
+                            .shadow(color: .black.opacity(0.36), radius: 22, y: 12)
+                        trackDetails(track, image: nil, showsThumbnail: false, canFindArtwork: resolved && cover == nil && canMatch, entry: entry)
+                    }
+                    if track.isRadio {
+                        Label("电台直播", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(.white.opacity(0.14), in: Capsule())
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        PlaybackTimeline(entryID: entry.id).id(entry.id)
+                    }
+                    transport
+                    playbackOptions(supportsLyrics: supportsLyrics, lyricsVisible: lyricsVisible)
+                    if let error = player.problem {
+                        Label(error, systemImage: "exclamationmark.circle").font(.callout)
+                            .foregroundStyle(AnheTheme.color(0xFFBCC6))
+                    }
+                    if let error = track.isRadio ? favorites.problem : listening.problem {
+                        Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: 430)
+                .padding(.horizontal, 24)
+                .padding(.top, 12)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollIndicators(.hidden)
+            .background { PlaybackAtmosphere(cover: cover, track: track) }
+        }
+    }
+
+    private var playerHeader: some View {
+        ZStack(alignment: .leading) {
+            Text("正在播放").font(.footnote.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.78))
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 52)
+                .accessibilityAddTraits(.isHeader)
+            PlayerControl(symbol: "chevron.down", label: "收起播放器", emphasis: .compact) { dismiss() }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func trackDetails(_ track: Track, image: UIImage?, showsThumbnail: Bool, canFindArtwork: Bool, entry: Player.QueueEntry) -> some View {
+        let thumb = showsThumbnail && !dynamicTypeSize.isAccessibilitySize
+        return HStack(alignment: .center, spacing: 10) {
+            if thumb {
+                PlaybackArtwork(track: track, image: image, cornerRadius: 10)
+                    .frame(width: 52, height: 52)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    trackTitle(track).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    trackActions(track, canFindArtwork: canFindArtwork, entry: entry)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    trackTitle(track)
+                    trackActions(track, canFindArtwork: canFindArtwork, entry: entry)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func trackActions(_ track: Track, canFindArtwork: Bool, entry: Player.QueueEntry) -> some View {
+        HStack(spacing: 0) {
+            if track.isRadio, let id = UUID(uuidString: track.sourceId) {
+                let favorite = favorites.contains(id)
+                PlayerControl(symbol: favorite ? "star.fill" : "star", label: favorite ? "取消收藏电台" : "收藏电台",
+                              emphasis: .compact, highlighted: favorite) {
+                    if let station = player.currentRadioStation { favorites.toggle(station) }
+                }.disabled(player.currentRadioStation == nil)
+            } else if track.source != "demo" {
+                let favorite = listening.isFavorite(track)
+                PlayerControl(symbol: favorite ? "heart.fill" : "heart", label: favorite ? "取消收藏" : "收藏歌曲",
+                              emphasis: .compact, highlighted: favorite) { listening.toggleFavorite(track) }
+            }
+            if canFindArtwork {
+                PlayerControl(symbol: "magnifyingglass", label: "查找封面", emphasis: .compact) {
+                    openMatch(.artwork, entry)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func trackTitle(_ track: Track) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(track.title).font(.title2.weight(.bold)).lineLimit(2).accessibilityAddTraits(.isHeader)
+            Text(track.artist.isEmpty ? "未知歌手" : track.artist).font(.subheadline).foregroundStyle(.white.opacity(0.76)).lineLimit(2)
             if player.loading {
                 ProgressView(track.isRadio ? "正在连接电台…" : "正在准备播放…").font(.caption)
             } else if player.finished {
                 Text("队列已播完").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var transport: some View {
-        HStack(spacing: 20) {
-            PlayerControl(symbol: "backward.end.fill", label: player.isRadio ? "上一个电台" : "上一首") { player.skip(-1) }
+        HStack(spacing: 0) {
+            PlayerControl(symbol: "backward.fill", label: player.isRadio ? "上一个电台" : "上一首") { player.skip(-1) }
                 .disabled(!player.canGoBack)
-            PlayerControl(symbol: player.wantsPlay ? "pause.fill" : "play.fill", label: player.wantsPlay ? "暂停" : "播放或重试", prominent: true, action: player.toggle)
-            PlayerControl(symbol: "forward.end.fill", label: player.isRadio ? "下一个电台" : "下一首") { player.skip(1) }
+                .frame(maxWidth: .infinity)
+            PlayerControl(symbol: player.wantsPlay ? "pause.fill" : "play.fill", label: player.wantsPlay ? "暂停" : "播放或重试",
+                          emphasis: .featured, action: player.toggle)
+                .frame(maxWidth: .infinity)
+            PlayerControl(symbol: "forward.fill", label: player.isRadio ? "下一个电台" : "下一首") { player.skip(1) }
                 .disabled(!player.canGoForward)
+                .frame(maxWidth: .infinity)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .modifier(PlayerGlass(cornerRadius: 42))
+    }
+
+    private func playbackOptions(supportsLyrics: Bool, lyricsVisible: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { optionButtons(supportsLyrics: supportsLyrics, lyricsVisible: lyricsVisible) }
+                .fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 4) { optionButtons(supportsLyrics: supportsLyrics, lyricsVisible: lyricsVisible) }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 5).padding(.vertical, 3)
+        .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 17))
+    }
+
+    @ViewBuilder private func optionButtons(supportsLyrics: Bool, lyricsVisible: Bool) -> some View {
+        if !player.isRadio { PlaybackModeMenu(iconOnly: true) }
+        if supportsLyrics {
+            PlayerControl(symbol: lyricsVisible ? "quote.bubble.fill" : "quote.bubble", label: lyricsVisible ? "显示封面" : "显示歌词",
+                          emphasis: .compact, highlighted: lyricsVisible) { showLyrics.toggle() }
+                .accessibilityAddTraits(lyricsVisible ? .isSelected : [])
+        }
+        NavigationLink {
+            QueueView().toolbar(.visible, for: .navigationBar)
+        } label: {
+            Image(systemName: "list.bullet").font(.body.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.accessibilityLabel(player.isRadio ? "电台队列" : "播放队列")
+        SleepTimerMenu()
+        if player.isRadio {
+            Button {
+                player.leaveRadio()
+                if player.current == nil { dismiss() }
+            } label: {
+                Label(player.hasMusicToRestore ? "返回音乐队列" : "退出电台", systemImage: "arrow.uturn.backward")
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+        }
     }
 }
 
 struct PlaybackModeMenu: View {
     @EnvironmentObject private var player: Player
+    var iconOnly = false
 
     var body: some View {
         Menu {
@@ -180,7 +324,12 @@ struct PlaybackModeMenu: View {
                 }
             }
         } label: {
-            Label(player.mode.title, systemImage: player.mode.symbol)
+            if iconOnly {
+                Image(systemName: player.mode.symbol).font(.body.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            } else {
+                Label(player.mode.title, systemImage: player.mode.symbol)
+            }
         }
         .accessibilityLabel("播放模式")
         .accessibilityValue(player.mode.title)
@@ -205,18 +354,25 @@ private struct SleepTimerMenu: View {
                 Button("取消定时", role: .destructive, action: player.cancelSleepTimer)
             }
         } label: {
-            switch player.sleepTimer {
-            case .countdown(let deadline):
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Label("定时 · \(clockText(max(0, deadline.timeIntervalSince(context.date))))", systemImage: "moon.fill")
-                        .monospacedDigit()
+            Group {
+                switch player.sleepTimer {
+                case .countdown(let deadline):
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Label("定时 · \(clockText(max(0, deadline.timeIntervalSince(context.date))))", systemImage: "moon.fill")
+                            .monospacedDigit()
+                    }
+                case .endOfTrack:
+                    Label("播完本曲暂停", systemImage: "moon.fill")
+                case nil:
+                    Label("定时", systemImage: "moon.zzz")
                 }
-            case .endOfTrack:
-                Label("播完本曲暂停", systemImage: "moon.fill")
-            case nil:
-                Label("睡眠定时", systemImage: "moon.zzz")
             }
+            .font(.footnote.weight(.medium))
+            .padding(.horizontal, 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .accessibilityHint("打开睡眠定时菜单")
     }
 }
 
@@ -239,6 +395,7 @@ private struct PlaybackTimeline: View {
                     if editing { draft = player.elapsed }
                     else if let target = draft { draft = nil; player.seek(to: target, entryID: entryID) }
                 })
+                .tint(.white)
                 .disabled(!player.canSeek)
                 .accessibilityLabel("播放进度")
                 .accessibilityValue(clockText(position))
@@ -246,10 +403,16 @@ private struct PlaybackTimeline: View {
             HStack {
                 Text(clockText(player.duration > 0 ? position : player.elapsed))
                 Spacer()
-                Text(player.duration > 0 ? clockText(player.duration) : "--:--")
+                    .accessibilityLabel("已播放 \(clockText(player.duration > 0 ? position : player.elapsed))")
+                if player.duration > 0 {
+                    let remaining = clockText(player.duration - position)
+                    Text("−\(remaining)").accessibilityLabel("剩余 \(remaining)")
+                } else {
+                    Text("--:--").accessibilityHidden(true)
+                }
             }
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.white.opacity(0.76))
         }
         .onChange(of: player.canSeek) { available in
             if !available { dragging = false; draft = nil }
@@ -258,18 +421,40 @@ private struct PlaybackTimeline: View {
 }
 
 private struct PlayerControl: View {
+    enum Emphasis {
+        case plain, compact, featured
+
+        var size: CGFloat {
+            switch self {
+            case .featured: return 68
+            case .plain: return 54
+            case .compact: return 44
+            }
+        }
+
+        var symbolSize: CGFloat {
+            switch self {
+            case .featured: return 38
+            case .plain: return 28
+            case .compact: return 17
+            }
+        }
+    }
+
     @Environment(\.isEnabled) private var isEnabled
     let symbol: String
     let label: String
-    var prominent = false
+    var emphasis: Emphasis = .plain
+    var highlighted = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: prominent ? 24 : 17, weight: .semibold))
-                .frame(width: prominent ? 60 : 44, height: prominent ? 60 : 44)
-                .background(prominent ? Color.primary.opacity(0.10) : Color.clear, in: Circle())
+                .font(.system(size: emphasis.symbolSize, weight: .semibold))
+                .foregroundStyle(highlighted ? AnheTheme.accent : Color.primary)
+                .frame(width: emphasis.size, height: emphasis.size)
+                .background(highlighted ? Color.white.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 13))
                 .contentShape(Rectangle())
         }
         .opacity(isEnabled ? 1 : 0.35)
@@ -282,48 +467,171 @@ private struct PlaybackPresentationKey: Equatable {
     let offlineOnly, downloaded: Bool
     let version: UUID?
     var retry = 0
+    var autoMatch = false
+    var selection: UUID? = nil
 }
 
-private struct PlaybackArtwork: View {
+private struct PlaybackCover {
+    let image: UIImage
+    let tint: Color?
+}
+
+private struct PlaybackCoverReader<Content: View>: View {
+    private struct Request: Equatable {
+        let entryID: UUID?
+        let presentation: PlaybackPresentationKey
+        let catalogURL: URL?
+    }
+
+    private struct Result {
+        let request: Request
+        let cover: PlaybackCover?
+    }
+
     @EnvironmentObject private var localMusic: LocalMusic
     @EnvironmentObject private var downloads: OfflineDownloads
     let track: Track
-    let symbolSize: CGFloat
-    let cornerRadius: CGFloat
-    var loadCover = false
-    var offlineOnly = false
-    @State private var cover: UIImage?
+    let entryID: UUID?
+    var allowsNetwork = false
+    var catalogArtwork = false
+    var extractsTint = false
+    var active = true
+    var autoMatch = false
+    var selected: Data? = nil
+    var selectionVersion: UUID? = nil
+    @ViewBuilder var content: (PlaybackCover?, Bool) -> Content
+    @State private var result: Result?
 
     var body: some View {
-        let dawn = track.source == "demo" && track.sourceId == "dawn"
-        let dusk = track.source == "demo" && track.sourceId == "dusk"
-        let colors: [Color] = dawn ? [.orange, .pink] : (dusk ? [.indigo, .purple] : [.blue, .indigo])
-        let symbol = track.isRadio ? "radio" : (dawn ? "sun.horizon.fill" : (dusk ? "moon.stars.fill" : "music.note"))
-        let key = PlaybackPresentationKey(trackID: track.id, offlineOnly: offlineOnly,
-                                          downloaded: downloads.item(for: track)?.available == true, version: downloads.presentationVersions[track.id])
-        RoundedRectangle(cornerRadius: cornerRadius)
-            .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay {
-                if let cover {
-                    Color.clear.overlay {
-                        Image(uiImage: cover).resizable().scaledToFill()
-                    }
+        let key = PlaybackPresentationKey(trackID: track.id, offlineOnly: !allowsNetwork,
+                                          downloaded: downloads.item(for: track)?.available == true,
+                                          version: track.isLocal ? localMusic.presentationVersions[track.id] : downloads.presentationVersions[track.id],
+                                          autoMatch: autoMatch, selection: selectionVersion)
+        let url = catalogArtwork && !key.downloaded ? Self.catalogURL(for: track) : nil
+        let request = Request(entryID: entryID, presentation: key, catalogURL: url)
+        let loaded = result?.request == request ? result : nil
+        // 先按请求匹配封面和底色，避免快速切歌时闪现上一首。
+        content(loaded?.cover, loaded != nil)
+            .task(id: active ? request : nil) {
+                guard active, !Task.isCancelled, result?.request != request else { return }
+                result = nil
+                // 迷你栏只使用本地或已下载封面；歌词页不主动补取封面。
+                guard !track.isRadio else { return }
+                let data: Data?
+                if track.isLocal || key.downloaded || allowsNetwork {
+                    let presentation = PlaybackSongPresentation(local: localMusic.files, downloads: downloads.files)
+                    data = try? await presentation.artwork(for: track, offlineOnly: key.offlineOnly, autoMatch: autoMatch, selected: selected)
+                } else if let url = request.catalogURL {
+                    // 搜索行只读当前目录携带的封面，不额外查询歌曲资料或跨平台匹配。
+                    data = try? await CatalogThumbnail.transport.read(URLRequest(url: url, timeoutInterval: 12), image: true,
+                                                                       failure: "无法读取目录封面。")
                 } else {
-                    Image(systemName: symbol)
-                        .font(.system(size: symbolSize, weight: .semibold))
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                let cover = data.flatMap { SongArtworkImage.thumbnail($0) }.map { value in
+                    let image = UIImage(cgImage: value)
+                    return PlaybackCover(image: image, tint: extractsTint ? PlayerPalette.sampleTint(from: image) : nil)
+                }
+                result = Result(request: request, cover: cover)
+            }
+    }
+
+    private static func catalogURL(for track: Track) -> URL? {
+        guard let platform = MusicPlatform(rawValue: track.source), let raw = track.sourceData?.meta.picUrl else { return nil }
+        switch platform {
+        case .netease: return NeteasePresentation.coverURL(raw)
+        case .qq: return QQCatalog.coverURL(raw)
+        case .kuwo, .kugou: return KugouKuwoCatalog.coverURL(raw, platform: platform)
+        case .qishui: return QishuiCatalog.coverURL(raw)
+        }
+    }
+}
+
+private enum CatalogThumbnail {
+    static let transport = SongPresentationTransport(session: Web.session(allowsRedirects: false, resourceTimeout: 12))
+}
+
+struct TrackThumbnail: View {
+    let track: Track
+    var edge: CGFloat = 46
+    var radius: CGFloat = 9
+    var catalogArtwork = false
+
+    var body: some View {
+        PlaybackCoverReader(track: track, entryID: nil, catalogArtwork: catalogArtwork) { cover, _ in
+            PlaybackArtwork(track: track, image: cover?.image, cornerRadius: radius)
+                .frame(width: edge, height: edge)
+        }
+    }
+}
+
+private struct PlaybackArtwork: View {
+    let track: Track
+    let image: UIImage?
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        GeometryReader { area in
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: area.size.width, height: area.size.height)
+            } else {
+                let edge = min(area.size.width, area.size.height)
+                ZStack {
+                    LinearGradient(colors: PlayerPalette.colors(for: track),
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    ForEach(0..<3) { ring in
+                        let diameter = edge * (0.46 + 0.20 * CGFloat(ring))
+                        Circle().strokeBorder(.white.opacity(0.13), lineWidth: 1)
+                            .frame(width: diameter, height: diameter)
+                            .offset(x: edge * 0.15, y: -edge * 0.10)
+                    }
+                    Image(systemName: placeholderSymbol)
+                        .font(.system(size: max(16, edge * 0.20), weight: .medium))
                         .foregroundStyle(.white)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .accessibilityHidden(true)
-            .task(id: key) {
-                guard !Task.isCancelled else { return }
-                cover = nil
-                guard loadCover || key.downloaded else { return }
-                let presentation = PlaybackSongPresentation(local: localMusic.files, downloads: downloads.files)
-                let data = try? await presentation.artwork(for: track, offlineOnly: offlineOnly || !loadCover)
-                if let data, !Task.isCancelled { cover = UIImage(data: data) }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    private var placeholderSymbol: String {
+        if track.isRadio { return "radio" }
+        if track.source != "demo" { return "music.note" }
+        return track.sourceId == "dawn" ? "sun.horizon.fill" : "moon.stars.fill"
+    }
+}
+
+private struct PlaybackAtmosphere: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let cover: PlaybackCover?
+    let track: Track
+
+    var body: some View {
+        ZStack {
+            AnheTheme.playerBase
+            if !reduceTransparency, contrast == .standard {
+                GeometryReader { area in
+                    if let image = cover?.image {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: area.size.width, height: area.size.height)
+                            .clipped()
+                            .scaleEffect(1.15)
+                            .blur(radius: 50)
+                            .frame(width: area.size.width, height: area.size.height)
+                            .clipped()
+                    }
+                }
+                let tint = cover?.tint ?? PlayerPalette.colors(for: track).first ?? AnheTheme.accent
+                RadialGradient(colors: [tint.opacity(0.80), .clear], center: .topTrailing, startRadius: 4, endRadius: 580)
+                LinearGradient(colors: [.black.opacity(0.60), AnheTheme.playerBase.opacity(0.90)], startPoint: .top, endPoint: .bottom)
             }
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
     }
 }
 
@@ -332,9 +640,14 @@ private struct PlaybackLyrics: View {
     @EnvironmentObject private var localMusic: LocalMusic
     @EnvironmentObject private var downloads: OfflineDownloads
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     let track: Track
     let entryID: UUID
     let offlineOnly: Bool
+    let autoMatch: Bool
+    let selected: SongLyrics?
+    let selectionVersion: UUID?
+    let openMatch: (() -> Void)?
     @State private var lyrics: SongLyrics?
     @State private var loading = true
     @State private var failed = false
@@ -344,32 +657,40 @@ private struct PlaybackLyrics: View {
     var body: some View {
         let key = PlaybackPresentationKey(trackID: track.id, offlineOnly: offlineOnly,
                                           downloaded: downloads.item(for: track)?.available == true,
-                                          version: downloads.presentationVersions[track.id], retry: retry)
+                                          version: track.isLocal ? localMusic.presentationVersions[track.id] : downloads.presentationVersions[track.id],
+                                          retry: retry, autoMatch: autoMatch, selection: selectionVersion)
         Group {
             if loading { ProgressView("正在加载歌词…") }
             else if failed {
                 VStack(spacing: 10) {
                     Text("暂时无法加载歌词").foregroundStyle(.secondary)
                     Button("重试") { loading = true; retry += 1 }
+                    if let openMatch { Button("查找歌词", action: openMatch) }
                 }
+                .tint(AnheTheme.accent)
             } else if let lyrics {
                 switch lyrics {
                 case .timed(let lines): syncedLines(lines, active: lyrics.activeIndex(at: player.elapsed))
                 case .plain(let text):
-                    ScrollView { Text(text).frame(maxWidth: .infinity, alignment: .leading).padding(18) }
+                    ScrollView {
+                        Text(text).font(.title2.weight(.semibold))
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
+                    }
                 }
             } else {
-                Label(offlineLyrics ? "暂无离线歌词" : "暂无歌词", systemImage: "quote.bubble").foregroundStyle(.secondary)
+                VStack(spacing: 10) {
+                    Label(offlineLyrics ? "暂无离线歌词" : "暂无歌词", systemImage: "quote.bubble").foregroundStyle(.secondary)
+                    if let openMatch { Button("查找歌词", action: openMatch).tint(AnheTheme.accent) }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .modifier(PlayerGlass(cornerRadius: 24))
         .task(id: key) {
             guard !Task.isCancelled else { return }
             loading = true; lyrics = nil; failed = false
             do {
                 let presentation = PlaybackSongPresentation(local: localMusic.files, downloads: downloads.files)
-                let result = try await presentation.lyrics(for: track, offlineOnly: offlineOnly)
+                let result = try await presentation.lyrics(for: track, offlineOnly: offlineOnly, autoMatch: autoMatch, selected: selected)
                 guard !Task.isCancelled else { return }
                 lyrics = result.lyrics; offlineLyrics = result.isOffline; loading = false
             } catch {
@@ -382,12 +703,13 @@ private struct PlaybackLyrics: View {
     private func syncedLines(_ lines: [SongLyrics.Line], active: Int?) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(lines.indices, id: \.self) { position in
                         Button { player.seek(to: lines[position].seconds, entryID: entryID) } label: {
                             Text(lines[position].text)
-                                .font(position == active ? .headline : .body)
-                                .foregroundStyle(position == active ? .primary : .secondary)
+                                .font(.title2.weight(position == active ? .bold : .semibold))
+                                .foregroundStyle(.white.opacity(position == active ? 1 : (contrast == .increased ? 0.86 : 0.56)))
+                                .padding(.vertical, 7)
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
@@ -397,7 +719,6 @@ private struct PlaybackLyrics: View {
                         .id(position)
                     }
                 }
-                .padding(.horizontal, 18)
                 .padding(.vertical, 10)
             }
             .onAppear { if let active { proxy.scrollTo(active, anchor: .center) } }
@@ -409,14 +730,43 @@ private struct PlaybackLyrics: View {
     }
 }
 
-private struct PlayerGlass: ViewModifier {
-    let cornerRadius: CGFloat
+private enum PlayerPalette {
+    private static let shades: [[Color]] = [
+        [AnheTheme.color(0xA24963), AnheTheme.color(0x352039)],
+        [AnheTheme.color(0x5858A5), AnheTheme.color(0x252545)],
+        [AnheTheme.color(0x34857D), AnheTheme.color(0x193441)],
+        [AnheTheme.color(0x9D5D3F), AnheTheme.color(0x3E242A)]
+    ]
 
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-        } else {
-            content.background(.regularMaterial, in: .rect(cornerRadius: cornerRadius))
+    static func colors(for track: Track) -> [Color] {
+        if track.isRadio { return shades[3] }
+        if track.source == "demo" { return track.sourceId == "dawn" ? shades[2] : shades[0] }
+        let index = track.id.utf8.reduce(0) { ($0 &* 31) &+ Int($1) } & (shades.count - 1)
+        return shades[index]
+    }
+
+    static func sampleTint(from image: UIImage) -> Color? {
+        guard let source = image.cgImage, max(source.width, source.height) <= 640,
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let side = 12
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        return pixels.withUnsafeMutableBytes { bytes in
+            let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            guard let sample = CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                         bytesPerRow: side * 4, space: space, bitmapInfo: format) else { return nil }
+            sample.interpolationQuality = .medium
+            sample.draw(source, in: CGRect(x: 0, y: 0, width: CGFloat(side), height: CGFloat(side)))
+            var red = 0.0, green = 0.0, blue = 0.0, alpha = 0.0
+            for index in stride(from: 0, to: bytes.count, by: 4) {
+                red += Double(bytes[index]); green += Double(bytes[index + 1]); blue += Double(bytes[index + 2])
+                alpha += Double(bytes[index + 3])
+            }
+            // 采样值是预乘 RGBA；剔除近乎透明及灰度的图，固定遮罩负责保证控件可读性。
+            guard alpha > Double(side * side * 255) * 0.1 else { return nil }
+            red /= alpha; green /= alpha; blue /= alpha
+            guard max(red, green, blue) - min(red, green, blue) >= 0.06 else { return nil }
+            let gray = red * 0.2126 + green * 0.7152 + blue * 0.0722
+            return Color(.sRGB, red: (red + gray) / 2, green: (green + gray) / 2, blue: (blue + gray) / 2, opacity: 1)
         }
     }
 }

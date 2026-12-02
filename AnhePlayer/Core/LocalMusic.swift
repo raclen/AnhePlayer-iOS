@@ -78,13 +78,16 @@ struct LocalMusicFiles: Sendable {
         var added: [LocalSong] = []
         var duplicates = 0
         var lyricsAdded = 0
+        var artworkAdded = 0
         var foldersAssigned = 0
         var rejected: [Rejection] = []
+        var presentationChanged: Set<String> = []
     }
 
     private struct Input {
         let audio: URL
         var lyrics: URL? = nil
+        var covers: [URL] = []
         var folderComponents: [String]? = nil
     }
 
@@ -96,6 +99,8 @@ struct LocalMusicFiles: Sendable {
     private let directory: URL?
     private static let maximumFileSize = 512 * 1024 * 1024
     private static let maximumLyricsSize = 512 * 1024
+    private static let maximumCoverSize = 4 * 1024 * 1024
+    private static let coverExtensions = ["jpg", "jpeg", "png", "webp", "heic"]
     private static let maximumRecordSize = 32 * 1024
     static let batchLimit = 100
     private static let missing = PlayerIssue("本地音频不可读或已移除。可重新导入相同文件后重试。")
@@ -159,9 +164,19 @@ struct LocalMusicFiles: Sendable {
             else { report.duplicates += 1 }
             if let lyrics = input.lyrics {
                 do {
-                    if try attachLyrics(lyrics, to: song, within: folder) { report.lyricsAdded += 1 }
+                    if try attachLyrics(lyrics, to: song, within: folder) {
+                        report.lyricsAdded += 1; report.presentationChanged.insert(song.track.id)
+                    }
                 } catch is CancellationError { throw CancellationError() }
                 catch { report.rejected.append(rejection(lyrics, error)) }
+            }
+            if let firstCover = input.covers.first, let folder {
+                do {
+                    if try await attachCover(input.covers, to: song, within: folder) {
+                        report.artworkAdded += 1; report.presentationChanged.insert(song.track.id)
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch { report.rejected.append(rejection(firstCover, PlayerIssue("未能导入同目录封面；音频已保留。"))) }
             }
         }
         return report
@@ -188,18 +203,59 @@ struct LocalMusicFiles: Sendable {
 
     func artwork(for track: Track) async throws -> Data? {
         let url = try playbackAddress(for: track).url
-        let metadata = try await Self.asset(at: url).load(.commonMetadata)
+        if let embedded = try await embeddedArtwork(at: url) { return embedded }
+        let file = url.deletingLastPathComponent().appendingPathComponent("cover.jpg", isDirectory: false)
+        guard let data = try? readCover(file), SongArtworkImage.source(data, maxDimension: 640) != nil else { return nil }
+        return data
+    }
+
+    private func embeddedArtwork(at url: URL) async throws -> Data? {
+        let metadata = (try? await Self.asset(at: url).load(.commonMetadata)) ?? []
+        try Task.checkCancellation()
         for item in AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork) {
-            if let data = try? await item.load(.dataValue), data.count <= 4 * 1024 * 1024 { return data }
+            let data = try? await item.load(.dataValue)
+            try Task.checkCancellation()
+            if let data, SongArtworkImage.source(data, maxDimension: 4096) != nil { return data }
         }
         return nil
     }
 
-    func lyrics(for track: Track) throws -> SongLyrics? {
+    func lyrics(for track: Track) async throws -> SongLyrics? {
         let audio = try playbackAddress(for: track).url
+        if let lyrics = try await EmbeddedSongLyrics.load(at: audio, in: Self.asset(at: audio)) { return lyrics }
         let file = audio.deletingLastPathComponent().appendingPathComponent("lyrics.lrc", isDirectory: false)
         do { return try readLyrics(file).lyrics }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
+    }
+
+    private func attachCover(_ candidates: [URL], to song: LocalSong, within folder: URL) async throws -> Bool {
+        let audio = try playbackAddress(for: song.track).url
+        let target = audio.deletingLastPathComponent().appendingPathComponent("cover.jpg", isDirectory: false)
+        if (try? FileManager.default.attributesOfItem(atPath: target.path)) != nil { return false }
+        if try await embeddedArtwork(at: audio) != nil { return false }
+        for candidate in candidates {
+            try Task.checkCancellation()
+            guard let data = try? coordinated(candidate, read: { try readCover($0, within: folder) }),
+                  let thumbnail = SongArtworkImage.jpegThumbnail(data) else { continue }
+            try Task.checkCancellation()
+            try thumbnail.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        }
+        try Task.checkCancellation()
+        throw PlayerIssue("图片无效或无法读取。")
+    }
+
+    private func readCover(_ url: URL, within folder: URL? = nil) throws -> Data {
+        try Self.checkContained(url, within: folder)
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, (1...Self.maximumCoverSize).contains(size) else { throw CocoaError(.fileReadCorruptFile) }
+        let reader = try FileHandle(forReadingFrom: url)
+        defer { try? reader.close() }
+        guard let data = try reader.read(upToCount: Self.maximumCoverSize + 1), data.count == size else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return data
     }
 
     private func attachLyrics(_ source: URL, to song: LocalSong, within folder: URL?) throws -> Bool {
@@ -239,7 +295,7 @@ struct LocalMusicFiles: Sendable {
                 .folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
             return url.deletingLastPathComponent().path + "/" + stem
         }
-        var audio: [URL] = [], lyrics: [String: URL] = [:]
+        var audio: [URL] = [], lyrics: [String: URL] = [:], artwork: [String: [URL]] = [:]
         var pending = [root], visited = 0
         // 显式逐层遍历，跳过一个链接不能连带跳过它的同级普通文件。
         while let current = pending.popLast() {
@@ -261,6 +317,8 @@ struct LocalMusicFiles: Sendable {
                 } else if ext == "lrc" {
                     let key = matchingKey(url)
                     if lyrics[key].map({ url.path < $0.path }) ?? true { lyrics[key] = url }
+                } else if Self.coverExtensions.contains(ext) {
+                    artwork[matchingKey(url), default: []].append(url)
                 }
             }
         }
@@ -268,7 +326,18 @@ struct LocalMusicFiles: Sendable {
         let inputs = audio.sorted { $0.path < $1.path }.map { url in
             // 只保留所选目录名称和内部层级，不把原始路径拼回 URL。
             let relativeParents = url.standardizedFileURL.pathComponents.dropFirst(rootDepth).dropLast()
-            return Input(audio: url, lyrics: lyrics[matchingKey(url)], folderComponents: Self.folderLabels([displayName] + Array(relativeParents)))
+            let dir = url.deletingLastPathComponent().path
+            let keys = [matchingKey(url), dir + "/cover", dir + "/folder"]
+            var unique = Set<URL>()
+            let covers = keys.flatMap { key in
+                (artwork[key] ?? []).sorted { left, right in
+                    let a = Self.coverExtensions.firstIndex(of: left.pathExtension.lowercased()) ?? 0
+                    let b = Self.coverExtensions.firstIndex(of: right.pathExtension.lowercased()) ?? 0
+                    return a == b ? left.path < right.path : a < b
+                }.prefix(8)
+            }.filter { unique.insert($0).inserted }
+            return Input(audio: url, lyrics: lyrics[matchingKey(url)], covers: covers,
+                         folderComponents: Self.folderLabels([displayName] + Array(relativeParents)))
         }
         return (root, inputs)
     }
@@ -461,6 +530,7 @@ final class LocalMusic: ObservableObject {
     @Published private(set) var unavailable = 0
     @Published private(set) var problem: String?
     @Published private(set) var report: LocalMusicFiles.ImportReport?
+    @Published private(set) var presentationVersions: [String: UUID] = [:]
     @Published private(set) var loaded = false
     let files: LocalMusicFiles
 
@@ -478,10 +548,16 @@ final class LocalMusic: ObservableObject {
         problem = nil; report = nil
         let files = files
         do {
-            report = try await Task.detached(priority: .userInitiated) {
+            let imported = try await Task.detached(priority: .userInitiated) {
                 if folder { return try await files.importFolder(urls[0]) }
                 return try await files.importFiles(urls)
             }.value
+            report = imported
+            if !imported.presentationChanged.isEmpty {
+                var updated = presentationVersions
+                for id in imported.presentationChanged { updated[id] = UUID() }
+                presentationVersions = updated
+            }
             await refresh()
         } catch { problem = (error as? PlayerIssue)?.message ?? "无法导入音频，已有曲目未更改。" }
     }
@@ -491,6 +567,7 @@ final class LocalMusic: ObservableObject {
         do {
             try files.remove(song)
             songs.removeAll { $0.id == song.id }; problem = nil; report = nil
+            presentationVersions[song.track.id] = nil
         } catch { problem = "无法移除这份副本，原文件未更改。可刷新曲库后重试。" }
     }
 

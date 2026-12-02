@@ -13,6 +13,8 @@ final class LocalPlaylists: ObservableObject {
         let id: UUID
         var name: String
         var tracks: [Track] = []
+        var webDAVID: String? = nil
+        var backupID: String { webDAVID ?? id.uuidString.lowercased() }
     }
 
     @Published private(set) var lists: [Playlist] = []
@@ -113,4 +115,17 @@ final class LocalPlaylists: ObservableObject {
     }
 
     func remove(_ id: UUID) { edit { $0.removeAll { $0.id == id } } }
+
+    func backupPlaylists() throws -> [Playlist] {
+        try readIfNeeded()
+        return lists
+    }
+
+    func prepareBackupWrite(_ values: [Playlist]) throws -> WebDAVLocalWrite? {
+        try readIfNeeded()
+        guard values != lists else { return nil }
+        return try WebDAVLocalWrite(url: location(), data: JSONEncoder().encode(values)) {
+            self.lists = values; self.problem = nil
+        }
+    }
 }

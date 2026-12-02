@@ -1,6 +1,40 @@
 import AVFoundation
 import Foundation
 
+private final class WebDAVFixtureProtocol: URLProtocol {
+    static let backup = Data(#"{"version":1,"createdAt":1760000000000,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"wy","id":9007199254740993,"title":"远端收藏","typeUrl":{"128k":"https://ignore.invalid/signed"}}]},{"id":"android-original","title":"共同歌单","musicList":[{"platform":"tx","id":"Ab1","title":"QQ 示例","songId":23}]},{"id":"__radio_favorite__","title":"电台收藏","musicList":[{"platform":"radio-browser","id":"11111111-0000-4000-8000-111111111111","title":"远端电台","url":"https://ignore.invalid/live?signed=secret","radioBrowser":{"bitrate":128}}]},{"id":"other-only","title":"其他平台","musicList":[{"platform":"mg","id":"0001","title":"其他平台曲目","extra":"keep"}]}]}"#.utf8)
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() { }
+
+    override func startLoading() {
+        guard let url = request.url, url.host == "webdav.invalid", url.scheme == "https",
+              request.value(forHTTPHeaderField: "Authorization") == "Basic Zml4dHVyZTpwYXNz",
+              request.value(forHTTPHeaderField: "Cookie") == nil else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var status = 500, headers = ["Content-Type": "application/json"], body = Data()
+        switch (request.httpMethod ?? "", path) {
+        case ("PROPFIND", "dav") where request.value(forHTTPHeaderField: "Depth") == "0": status = 207
+        case ("GET", "dav/AnhePlayer/AnhePlayerBackup.json"), ("GET", "race/AnhePlayer/AnhePlayerBackup.json"):
+            status = 200; headers["ETag"] = "\"snapshot\""; body = Self.backup
+        case ("GET", "empty/AnhePlayer/AnhePlayerBackup.json"): status = 404
+        case ("GET", "weak/AnhePlayer/AnhePlayerBackup.json"): status = 200; headers["ETag"] = "W/\"old\""; body = Self.backup
+        case ("MKCOL", "empty/AnhePlayer"): status = 201
+        case ("PUT", "empty/AnhePlayer/AnhePlayerBackup.json") where request.value(forHTTPHeaderField: "If-None-Match") == "*": status = 201
+        case ("PUT", "dav/AnhePlayer/AnhePlayerBackup.json") where request.value(forHTTPHeaderField: "If-Match") == "\"snapshot\"": status = 204
+        case ("PUT", "race/AnhePlayer/AnhePlayerBackup.json") where request.value(forHTTPHeaderField: "If-Match") == "\"snapshot\"": status = 412
+        default: break
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 // 替代远程目录/音源服务，不替换 Swift 网络适配器、JavaScriptCore 或异步回调。
 private final class FixtureProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -18,6 +52,13 @@ private final class FixtureProtocol: URLProtocol {
         case ("de2.api.radio-browser.info", "GET", "/json/stations/search")
             where query?.contains(.init(name: "name", value: "禁止缓存")) == true:
             fixture = (200, "application/json", Data("[]".utf8))
+        case ("de2.api.radio-browser.info", "GET", "/json/stations/search")
+            where query?.contains(.init(name: "order", value: "random")) == true
+                && query?.contains(where: { $0.name == "reverse" }) == false
+                && query?.contains(.init(name: "offset", value: "0")) == true:
+            let station = #"{"stationuuid":"55555555-0000-4000-8000-555555555555","name":"末页","lastcheckok":1,"url":"https://stream.radiobrowser.info/second"}"#
+            let rows = ([station] + Array(repeating: "null", count: 79)).joined(separator: ",")
+            fixture = (200, "application/json", Data("[\(rows)]".utf8))
         case ("de2.api.radio-browser.info", "GET", "/json/stations/search")
             where query?.contains(.init(name: "limit", value: "80")) == true
                 && query?.contains(.init(name: "hidebroken", value: "true")) == true
@@ -41,6 +82,10 @@ private final class FixtureProtocol: URLProtocol {
             fixture = (200, "application/json", Data(#"[{"stationuuid":"22222222-0000-4000-8000-222222222222","lastcheckok":1,"url":"https://stream.radiobrowser.info/wrong"},{"stationuuid":"11111111-0000-4000-8000-111111111111","lastcheckok":1,"url_resolved":"https://stream.radiobrowser.info/live%2F1.m3u8?signed=a%2Bb"}]"#.utf8))
         case ("de1.api.radio-browser.info", "GET", "/json/stations/byuuid/55555555-0000-4000-8000-555555555555"):
             fixture = (200, "application/json", Data(#"[{"stationuuid":"55555555-0000-4000-8000-555555555555","lastcheckok":1,"url_resolved":"https://user@stream.radiobrowser.info/live","url":"https://music.local/live"}]"#.utf8))
+        case ("de1.api.radio-browser.info", "GET", "/json/stations/byuuid")
+            where query?.contains(.init(name: "uuids", value: "11111111-0000-4000-8000-111111111111,55555555-0000-4000-8000-555555555555")) == true
+                && query?.contains(.init(name: "limit", value: "2")) == true && query?.count == 2:
+            fixture = (200, "application/json", Data(#"[{"stationuuid":"22222222-0000-4000-8000-222222222222","name":"其他电台"},{"stationuuid":"11111111-0000-4000-8000-111111111111","name":"已更新电台","lastcheckok":0,"url":"https://stream.radiobrowser.info/private?never-save=1"}]"#.utf8))
         case ("www.kuwo.cn", "GET", "/newh5/singles/songinfoandlrc") where query?.contains(URLQueryItem(name: "musicId", value: "007")) == true:
             fixture = (200, "application/json", Data(#"{"status":200,"data":{"lrclist":[{"lineLyric":"第二行","time":"8"},{"lineLyric":"第一 &amp; 行","time":"1.5"},{"lineLyric":"无效","time":"-1"},{"lineLyric":"无效","time":"NaN"}]}}"#.utf8))
         case ("lyrics.kugou.com", "GET", "/search") where query?.contains(URLQueryItem(name: "hash", value: "0123456789abcdef0123456789abcdef")) == true:
@@ -335,6 +380,7 @@ enum ProtocolSmoke {
         try await checkQishuiCatalog(bridge: bridgeURL, legacy: info)
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkWebDAV(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
         try await checkQQPlaylistImport(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
@@ -346,6 +392,9 @@ enum ProtocolSmoke {
         try await checkLocalMusic(mp3: file("Tests/fixtures/local/tagged.mp3"), flac: file("Tests/fixtures/local/sample.flac"),
                                   m4a: file("AnhePlayer/Resources/dawn.m4a"), withArtwork: file("Tests/fixtures/local/embedded-cover.mp3"),
                                   temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        let m4aLyrics = try EmbeddedSongLyrics.readTags(at: file("Tests/fixtures/local/embedded-lyrics.m4a"))
+        precondition(m4aLyrics == .timed([.init(seconds: 0.15, text: "M4A fixture lyric")]))
+        try await checkSongMetadataMatching(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkOfflineDownloads(bridge: bridgeURL, tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
@@ -625,7 +674,7 @@ enum ProtocolSmoke {
         precondition(fm.fileExists(atPath: renamed.path))
         let addedAgain = try await restarted.importFiles([renamed])
         precondition(addedAgain.added.first?.track == tagged.track)
-        let withoutLyrics = try restarted.lyrics(for: tagged.track)
+        let withoutLyrics = try await restarted.lyrics(for: tagged.track)
         precondition(withoutLyrics == nil)
 
         let artworkLibrary = LocalMusicFiles(directory: temp.appendingPathComponent("带封面曲库", isDirectory: true))
@@ -634,6 +683,7 @@ enum ProtocolSmoke {
         let presentation = PlaybackSongPresentation(local: artworkLibrary, downloads: .init(directory: temp.appendingPathComponent("空下载库")))
         let embeddedImage = await presentation.systemArtwork(for: withCover.track)
         precondition(embeddedImage?.width == 64 && embeddedImage?.height == 64, "系统封面应读到本地 MP3 的内嵌图片")
+        try await checkEmbeddedSongLyrics(mp3: mp3, temp: temp)
 
         let folder = temp.appendingPathComponent("选中的文件夹", isDirectory: true)
         let subfolder = folder.appendingPathComponent("子目录", isDirectory: true)
@@ -648,9 +698,16 @@ enum ProtocolSmoke {
         try Data("[00:00.20]错误目录".utf8).write(to: folder.appendingPathComponent("Song.lrc"))
         try Data([0xff, 0x00, 0xfe]).write(to: folder.appendingPathComponent("Twilight.lrc"))
         try fm.createSymbolicLink(at: subfolder.appendingPathComponent("Morning.lrc"), withDestinationURL: lyricsURL)
+        let namedCover = subfolder.appendingPathComponent("sOnG.PNG")
+        let commonCover = subfolder.appendingPathComponent("folder.png")
+        let portrait = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAYCAIAAAB8wupbAAAAGklEQVR4nGMwbC8iCTGMahjVMKphVANtNQAAkza/ELOOk0sAAAAASUVORK5CYII=")!
+        let landscape = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAGklEQVR4nGMwbC+iCmIYNWjUoFGDRg2iDAEAlsW/EGZ7R/gAAAAASUVORK5CYII=")!
+        try portrait.write(to: namedCover)
+        try landscape.write(to: commonCover)
+        try fm.createSymbolicLink(at: folder.appendingPathComponent("cover.png"), withDestinationURL: namedCover)
         let folderLibrary = LocalMusicFiles(directory: temp.appendingPathComponent("文件夹曲库", isDirectory: true))
         let folderReport = try await folderLibrary.importFolder(folder)
-        precondition(folderReport.added.count == 3 && folderReport.duplicates == 0 && folderReport.lyricsAdded == 1,
+        precondition(folderReport.added.count == 3 && folderReport.duplicates == 0 && folderReport.lyricsAdded == 1 && folderReport.artworkAdded == 2,
                      "文件夹样本：音频 \(folderReport.added.map(\.format))，重复 \(folderReport.duplicates)，歌词 \(folderReport.lyricsAdded)，拒绝 \(folderReport.rejected)")
         precondition(folderReport.rejected.map(\.name) == ["Twilight.lrc"])
         let groupedSongs = try folderLibrary.scan().songs
@@ -660,17 +717,25 @@ enum ProtocolSmoke {
         let subGroup = groups.first { $0.id.labels == subLabels }!
         precondition(subGroup.count == 2 && Set(groupedSongs.filter { subGroup.id.contains($0) }.map(\.track.id)) == [tracks[0].id, tracks[2].id])
         precondition(Set(groupedSongs.map(\.track.id)) == Set(tracks.map(\.id)))
-        let copiedLyrics = try folderLibrary.lyrics(for: tagged.track)
+        let copiedLyrics = try await folderLibrary.lyrics(for: tagged.track)
         guard case .timed(let lines)? = copiedLyrics else { preconditionFailure("应从同目录的 UTF-16 LRC 得到时间轴") }
         precondition(lines.map(\.text) == ["第一行", "第二行"] && copiedLyrics?.activeIndex(at: 0.5) == 1)
-        let noLinkedLyrics = try folderLibrary.lyrics(for: report.added[2].track)
+        let noLinkedLyrics = try await folderLibrary.lyrics(for: report.added[2].track)
         precondition(noLinkedLyrics == nil)
+        let named = try await folderLibrary.artwork(for: tagged.track)
+        let common = try await folderLibrary.artwork(for: tracks[2])
+        let outside = try await folderLibrary.artwork(for: tracks[1])
+        precondition(named.flatMap(SongArtworkImage.thumbnail)?.width == 16 && common.flatMap(SongArtworkImage.thumbnail)?.width == 24
+                     && outside == nil && folderReport.presentationChanged == Set([tracks[0].id, tracks[2].id]))
         try Data("[00:00.20]不覆盖已导入的歌词".utf8).write(to: lyricsURL)
+        try landscape.write(to: namedCover)
         let repeatedFolder = try await folderLibrary.importFolder(folder)
-        let afterRepeat = try folderLibrary.lyrics(for: tagged.track)
+        let afterRepeat = try await folderLibrary.lyrics(for: tagged.track)
+        let artworkAfterRepeat = try await folderLibrary.artwork(for: tagged.track)
         precondition(repeatedFolder.duplicates == 3 && repeatedFolder.lyricsAdded == 0 && repeatedFolder.foldersAssigned == 0 && afterRepeat == copiedLyrics)
+        precondition(repeatedFolder.artworkAdded == 0 && artworkAfterRepeat == named)
         let supplemented = try await restarted.importFolder(folder)
-        let supplementedLyrics = try restarted.lyrics(for: tagged.track)
+        let supplementedLyrics = try await restarted.lyrics(for: tagged.track)
         precondition(supplemented.duplicates == 3 && supplemented.added.isEmpty && supplemented.foldersAssigned == 3 && supplemented.lyricsAdded == 1 && supplementedLyrics != nil)
         let supplementedSongs = try restarted.scan().songs
         precondition(supplementedSongs.first { $0.id == tagged.id }?.folderComponents == subLabels)
@@ -687,6 +752,80 @@ enum ProtocolSmoke {
         do { _ = try restarted.playbackAddress(for: forged); preconditionFailure("不应按队列中的任意路径访问文件") }
         catch is PlayerIssue { }
         print("本地音乐：MP3/M4A/FLAC、离线队列、曲库搜索、文件夹分类和 LRC 关联验证通过")
+    }
+
+    private static func checkEmbeddedSongLyrics(mp3: URL, temp: URL) async throws {
+        func synchsafe(_ size: Int) -> Data { Data([21, 14, 7, 0].map { UInt8((size >> $0) & 127) }) }
+        func little(_ size: Int) -> Data { Data([0, 8, 16, 24].map { UInt8((size >> $0) & 255) }) }
+        let payload = Data([3, 0x65, 0x6e, 0x67, 0]) + Data("[00:00.25]内嵌行".utf8)
+        let frame = Data("USLT".utf8) + synchsafe(payload.count) + Data([0, 0]) + payload
+        let id3 = Data([0x49, 0x44, 0x33, 4, 0, 0]) + synchsafe(frame.count) + frame
+        let original = try Data(contentsOf: mp3)
+        let previousTagSize = original.starts(with: [0x49, 0x44, 0x33])
+            ? 10 + original[6..<10].reduce(0) { ($0 << 7) | Int($1) } : 0
+        let audio = temp.appendingPathComponent("embedded-lyrics.mp3")
+        try (id3 + Data(original.dropFirst(previousTagSize))).write(to: audio)
+        let files = LocalMusicFiles(directory: temp.appendingPathComponent("embedded-lyrics-library"))
+        let imported = try await files.importFiles([audio])
+        guard let track = imported.added.first?.track else { preconditionFailure("应支持带歌词标签的 MP3") }
+        let stored = try await files.lyrics(for: track)
+        precondition(stored == .timed([.init(seconds: 0.25, text: "内嵌行")]))
+        let tags = Data("LYRICS=纯文本歌词".utf8)
+        let block = little(0) + little(1) + little(tags.count) + tags
+        let flac = temp.appendingPathComponent("vorbis-tags.flac")
+        try (Data("fLaC".utf8) + Data([0x84, 0, 0, UInt8(block.count)]) + block).write(to: flac)
+        let vorbis = try EmbeddedSongLyrics.readTags(at: flac)
+        precondition(vorbis == .plain("纯文本歌词"))
+        try (Data("fLaC".utf8) + Data([0x84, 0, 0, 8, 255, 255, 255, 255, 0, 0, 0, 0])).write(to: flac)
+        let corrupt = try EmbeddedSongLyrics.readTags(at: flac)
+        precondition(corrupt == nil)
+    }
+
+    private actor MatchCalls {
+        var searches = 0, requests = 0
+        func searched() { searches += 1 }
+        func fetched() { requests += 1 }
+        func counts() -> (Int, Int) { (searches, requests) }
+    }
+
+    private static func checkSongMetadataMatching(temp: URL) async throws {
+        let target = Track(source: "qs", sourceId: "530", title: "同一首歌", artist: "甲 / 乙", seconds: 210, sourceData: nil)
+        func track(_ platform: MusicPlatform, _ id: String, _ title: String = "同一首歌", _ artist: String = "乙 & 甲", _ duration: Int = 211) -> Track {
+            Track(source: platform.rawValue, sourceId: id, title: title, artist: artist, seconds: duration, sourceData: nil)
+        }
+        let correct = track(.qq, "Ab1"), duplicate = track(.qq, "Ab2")
+        let live = track(.netease, "31", "同一首歌（Live）")
+        let long = track(.kuwo, "43", "同一首歌", "乙 / 甲", 228)
+        let namesake = track(.kugou, "44", "同一首歌", "另一位歌手")
+        let query = SongMetadataMatcher.queries(for: target)[0]
+        let ranked = SongMetadataMatcher.rank([live, long, namesake, correct, duplicate, correct], for: target, query: query)
+        precondition(ranked.count == 5 && Set(ranked.filter(\.strict).map(\.id)) == [correct.id, duplicate.id])
+        precondition(SongMetadataMatcher.unambiguous(ranked).isEmpty)
+        let filename = Track(source: "local", sourceId: "test", title: "甲 - 同一首歌", artist: "未知歌手", seconds: 210, sourceData: nil)
+        precondition(SongMetadataMatcher.queries(for: filename).map(\.title) == ["同一首歌", "甲"])
+        let calls = MatchCalls()
+        let lyrics = SongLyrics.plain("来自匹配候选")
+        let matcher = SongMetadataMatcher(search: { platform, _ in
+            await calls.searched()
+            return [correct, live, long, namesake].filter { $0.source == platform.rawValue }
+        }, fetch: { candidate, kind in
+            await calls.fetched()
+            guard candidate.id == correct.id else { return nil }
+            return kind == .lyrics ? .lyrics(lyrics) : .artwork(Data([0x01]))
+        })
+        let presentation = PlaybackSongPresentation(local: .init(directory: temp), downloads: .init(directory: temp), matcher: matcher)
+        let blocked = try await presentation.lyrics(for: target, offlineOnly: true, autoMatch: true, selected: lyrics)
+        let disabled = try await presentation.lyrics(for: target, offlineOnly: false)
+        let blockedCover = try await presentation.artwork(for: target, offlineOnly: true, autoMatch: true, selected: Data([1]))
+        let before = await calls.counts()
+        precondition(blocked.lyrics == nil && blocked.isOffline && disabled.lyrics == nil && blockedCover == nil && before.0 == 0 && before.1 == 0)
+        let matched = try await presentation.lyrics(for: target, offlineOnly: false, autoMatch: true)
+        let matchedCover = try await presentation.artwork(for: target, offlineOnly: false, autoMatch: true)
+        let after = await calls.counts()
+        precondition(matched.lyrics == lyrics && !matched.isOffline && matchedCover == Data([1]) && after.0 == 4 && after.1 == 2)
+        let manual = try await matcher.candidates(for: target, query: query, refresh: true)
+        precondition(manual.first?.id == correct.id && manual.contains { $0.id == live.id && !$0.strict })
+        print("歌词与封面：版本冲突、时长、手动候选、缺失资料兜底及离线不联网验证通过")
     }
 
     @MainActor private static func checkM3U(folderLibrary: LocalMusicFiles, tracks: [Track], temp: URL) throws {
@@ -725,6 +864,71 @@ enum ProtocolSmoke {
         print("本地 M3U：曲库匹配、原顺序、歧义跳过与 HLS 拒绝通过")
     }
 
+    @MainActor private static func checkWebDAV(temp: URL) async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [WebDAVFixtureProtocol.self]
+        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
+        func client(_ folder: String) throws -> WebDAVClient {
+            let profile = try WebDAVConfiguration(address: "https://webdav.invalid/\(folder)", username: "fixture", password: "pass", autoSync: false)
+            return WebDAVClient(profile, session: session)
+        }
+        for address in ["http://webdav.invalid", "https://user@webdav.invalid", "https://webdav.invalid/?token=x", "https://webdav.invalid/#x"] {
+            let rejected = try? WebDAVConfiguration(address: address, username: "fixture", password: "pass", autoSync: false)
+            precondition(rejected == nil)
+        }
+        let dav = try client("dav")
+        try await dav.check()
+        guard let file = try await dav.read() else { preconditionFailure("应读取到安卓格式备份") }
+        precondition(file.etag == "\"snapshot\"")
+        let remote = try WebDAVBackup.decode(file.data)
+        let preview = remote.preview
+        precondition(preview.favorites == 1 && preview.stations == 1 && preview.songs == 1 && preview.skipped == 1 && !preview.canReplace)
+        let online = Track(source: "wy", sourceId: "0007", title: "本机在线条目", artist: "甲", seconds: 12, sourceData: nil)
+        let localOnly = Track(source: "local", sourceId: "local-only", title: "只在本机", artist: "", seconds: 0, sourceData: nil)
+        let original = WebDAVLocalState(playlists: [.init(id: UUID(), name: "共同歌单", tracks: [online, localOnly])], favorites: [localOnly], stations: [])
+        let combined = remote.merging(original.export())
+        precondition(combined.hasChanges)
+        let encoded = try combined.document.encode()
+        let decoded = try WebDAVBackup.decode(encoded)
+        let stable = try original.importing(decoded, replacing: false)
+        precondition(stable.favorites.map(\.sourceId) == ["local-only", "9007199254740993"])
+        precondition(stable.playlists.count == 1 && stable.playlists[0].id == original.playlists[0].id
+                     && stable.playlists[0].backupID == "android-original" && stable.playlists[0].tracks.map(\.sourceId) == ["0007", "local-only", "Ab1"])
+        precondition(stable.stations.count == 1 && !decoded.merging(stable.export()).hasChanges)
+        precondition(decoded.sheets.last?.rows.first?["extra"] as? String == "keep")
+        let imported = try stable.importing(remote, replacing: true)
+        precondition(imported.playlists[0].tracks.map(\.sourceId) == ["local-only", "Ab1"])
+        let outbound = try stable.export().encode()
+        precondition(!String(decoding: outbound, as: UTF8.self).contains("ignore.invalid"))
+        precondition(String(decoding: outbound, as: UTF8.self).contains("/m3u/stations/byuuid/"))
+        precondition((try? WebDAVBackup.decode(Data(#"{"version":2,"musicSheets":[]}"#.utf8))) == nil)
+        try await dav.write(encoded, replacing: file)
+        let empty = try client("empty")
+        let absent = try await empty.read(); precondition(absent == nil)
+        try await empty.write(outbound, replacing: nil)
+        for (folder, expected) in [("race", "已变更"), ("weak", "ETag")] {
+            let other = try client(folder)
+            guard let previous = try await other.read() else { preconditionFailure("测试服务器已有文件") }
+            do { try await other.write(outbound, replacing: previous); preconditionFailure("不应覆盖云端") }
+            catch let error as PlayerIssue { precondition(error.message.contains(expected)) }
+        }
+
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let listening = ListeningLibrary(storageURL: temp.appendingPathComponent("listening.json"))
+        let queue = ListeningLibrary.QueueSnapshot(tracks: [online], index: 0, seconds: 9)
+        precondition(listening.storeQueue(queue))
+        let first = try listening.prepareBackupWrite(stable.favorites)!
+        let cannotWrite = try WebDAVLocalWrite(url: temp.appendingPathComponent("missing-dir/cannot-write"), data: Data()) { }
+        do { try WebDAVLocalWrite.apply([first, cannotWrite]); preconditionFailure("后续写失败必须尝试回滚") }
+        catch is PlayerIssue { }
+        let afterError = ListeningLibrary(storageURL: first.url)
+        precondition(afterError.favorites.isEmpty && afterError.queue == queue && listening.favorites.isEmpty)
+        try WebDAVLocalWrite.apply([first])
+        let afterRestore = ListeningLibrary(storageURL: first.url)
+        precondition(afterRestore.favorites == stable.favorites && afterRestore.queue == queue)
+        print("WebDAV：兼容备份、跨端合并、条件写入和恢复保护通过")
+    }
+
     @MainActor private static func checkRadioCatalog(temp: URL) async throws {
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
@@ -736,6 +940,38 @@ enum ProtocolSmoke {
         precondition(station.track.isRadio && station.track.sourceData == nil && station.track.seconds == 0)
         let last = try await RadioCatalog.search(filter, offset: 80, using: session)
         precondition(last.nextOffset == nil && last.stations.count == 1)
+        let random = try await RadioCatalog.search(filter, order: .random, using: session)
+        let metadata = try await RadioCatalog.favoriteMetadata([last.stations[0].id, station.id, station.id], using: session)
+        precondition(random.nextOffset == 80 && random.stations == last.stations)
+        precondition(metadata.map(\.id) == [station.id] && metadata.first?.name == "已更新电台")
+        let normalizedFilter = filter.normalized
+        var browsing = RadioDirectoryBrowsing()
+        let randomRequest = RadioDirectoryBrowsing.Request(filter: normalizedFilter, order: .random)
+        browsing.apply(random.stations, nextOffset: random.nextOffset, for: randomRequest)
+        guard let popularStart = browsing.nextPage else { preconditionFailure("随机首批应从热门目录继续") }
+        precondition(popularStart.append && popularStart.order == .popular && popularStart.offset == 0)
+        browsing.apply(first.stations, nextOffset: first.nextOffset, for: popularStart, cachedAt: .distantPast)
+        precondition(browsing.nextPage?.offset == 80 && browsing.cachedAt == .distantPast)
+        browsing.apply(first.stations, nextOffset: first.nextOffset, for: popularStart)
+        precondition(browsing.cachedAt == nil && browsing.stations == last.stations + first.stations)
+        precondition(browsing.candidateIndex(lastID: station.id) == 1 && browsing.candidateIndex(lastID: nil) == 0)
+        guard let popularEnd = browsing.nextPage else { preconditionFailure("热门目录缺少后续页") }
+        browsing.apply([], nextOffset: nil, for: .init(filter: .init(country: "US"), offset: 80, append: true))
+        precondition(browsing.nextPage == popularEnd)
+        browsing.apply(last.stations, nextOffset: last.nextOffset, for: popularEnd)
+        precondition(browsing.nextPage == nil && browsing.stations == last.stations + first.stations)
+
+        var recovery = RadioPlaybackRecovery()
+        precondition(recovery.next(canStep: true, canReconnect: false) == nil)
+        recovery.beginStep(-1, remaining: 10)
+        for _ in 0..<4 { precondition(recovery.next(canStep: true, canReconnect: false) == .step(-1)) }
+        precondition(recovery.next(canStep: true, canReconnect: false) == nil)
+        recovery = RadioPlaybackRecovery()
+        let delays: [UInt64] = [1_500, 3_000, 6_000, 10_000, 15_000]
+        for (index, delay) in delays.enumerated() {
+            precondition(recovery.next(canStep: true, canReconnect: true) == .reconnect(attempt: index + 1, delay: delay))
+        }
+        precondition(recovery.next(canStep: true, canReconnect: true) == nil)
         let address = try await RadioCatalog.resolve(station.track, using: session)
         precondition(address.url.absoluteString == "https://stream.radiobrowser.info/live%2F1.m3u8?signed=a%2Bb" && !address.upgradedToHTTPS)
         do {
@@ -751,6 +987,12 @@ enum ProtocolSmoke {
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: temp) }
         let cacheURL = temp.appendingPathComponent("radio-directory.json")
+        let sortedCache = RadioDirectoryCache(storageURL: temp.appendingPathComponent("orders.json"))
+        await sortedCache.store(random, for: filter, offset: 0, order: .random)
+        await sortedCache.store(first, for: filter, offset: 0)
+        let onlyRandom = await sortedCache.snapshot(for: normalizedFilter, offset: 0, order: .random)
+        let onlyPopular = await sortedCache.snapshot(for: normalizedFilter, offset: 0)
+        precondition(onlyRandom?.stations == random.stations && onlyPopular?.stations == first.stations)
         let cache = RadioDirectoryCache(storageURL: cacheURL, capacity: 2)
         let now = Date(timeIntervalSinceReferenceDate: 50_000)
         let missing = await cache.snapshot(for: filter, offset: 0, at: now)
@@ -791,9 +1033,17 @@ enum ProtocolSmoke {
         favorites.toggle(station); favorites.toggle(last.stations[0])
         let restarted = RadioFavorites(storageURL: file)
         precondition(restarted.stations == [station, last.stations[0]])
-        restarted.toggle(station)
+        await restarted.refreshMetadata { try await RadioCatalog.favoriteMetadata($0, using: session) }
+        precondition(restarted.stations == metadata + last.stations && restarted.refreshProblem != nil)
         let persisted = try String(contentsOf: file, encoding: .utf8)
-        precondition(!persisted.contains("https:") && !persisted.contains("signed"))
+        precondition(!persisted.contains("https:") && !persisted.contains("signed") && !persisted.contains("never-save"))
+        await restarted.refreshMetadata { _ in
+            restarted.toggle(station)
+            return metadata
+        }
+        precondition(restarted.stations == last.stations)
+        await restarted.refreshMetadata { _ in throw URLError(.notConnectedToInternet) }
+        precondition(restarted.refreshProblem != nil && !restarted.isRefreshing)
         precondition(RadioFavorites(storageURL: file).stations == last.stations)
         let corrupt = Data("corrupt".utf8)
         try corrupt.write(to: file)

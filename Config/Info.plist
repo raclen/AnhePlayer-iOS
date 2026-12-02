@@ -18,6 +18,7 @@
     <key>LSItemContentTypes</key><array><string>com.netscape.javascript-source</string></array>
   </dict></array>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>连接你配置在局域网内的 HTTPS WebDAV 服务，以备份与同步歌单和收藏。</string>
   <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
   <key>UILaunchScreen</key><dict/>
   <key>UIBackgroundModes</key><array><string>audio</string></array>

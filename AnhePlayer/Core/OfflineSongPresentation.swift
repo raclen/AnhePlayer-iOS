@@ -114,19 +114,51 @@ struct PlaybackSongPresentation: Sendable {
 
     let local: LocalMusicFiles
     let downloads: OfflineDownloadFiles
+    let matcher: SongMetadataMatcher
 
-    func lyrics(for track: Track, offlineOnly: Bool, using transport: SongPresentationTransport = .online) async throws -> LyricsResult {
-        if track.isLocal { return LyricsResult(lyrics: try local.lyrics(for: track), isOffline: false) }
-        if let saved = downloads.presentation(for: track) { return LyricsResult(lyrics: saved.lyrics(), isOffline: true) }
-        if offlineOnly { return LyricsResult(lyrics: nil, isOffline: true) }
-        return LyricsResult(lyrics: try await SongLyrics.load(for: track, using: transport), isOffline: false)
+    init(local: LocalMusicFiles, downloads: OfflineDownloadFiles, matcher: SongMetadataMatcher = .shared) {
+        self.local = local; self.downloads = downloads; self.matcher = matcher
     }
 
-    func artwork(for track: Track, offlineOnly: Bool, using transport: SongPresentationTransport = .online) async throws -> Data? {
-        if track.isLocal { return try await local.artwork(for: track) }
+    func lyrics(for track: Track, offlineOnly: Bool, using transport: SongPresentationTransport = .online,
+                autoMatch: Bool = false, selected: SongLyrics? = nil) async throws -> LyricsResult {
+        if track.isLocal, let embedded = try await local.lyrics(for: track) {
+            return LyricsResult(lyrics: embedded, isOffline: true)
+        }
+        if let saved = downloads.presentation(for: track) { return LyricsResult(lyrics: saved.lyrics(), isOffline: true) }
+        if offlineOnly { return LyricsResult(lyrics: nil, isOffline: true) }
+        if let selected { return LyricsResult(lyrics: selected, isOffline: false) }
+        var originalError: Error?
+        if SongLyrics.isAvailable(for: track) {
+            do {
+                if let original = try await SongLyrics.load(for: track, using: transport) {
+                    return LyricsResult(lyrics: original, isOffline: false)
+                }
+            } catch { try Task.checkCancellation(); originalError = error }
+        }
+        if autoMatch, case .lyrics(let lyrics)? = try await matcher.automatic(for: track, kind: .lyrics) {
+            return LyricsResult(lyrics: lyrics, isOffline: false)
+        }
+        if let originalError { throw originalError }
+        return LyricsResult(lyrics: nil, isOffline: false)
+    }
+
+    func artwork(for track: Track, offlineOnly: Bool, using transport: SongPresentationTransport = .online,
+                 autoMatch: Bool = false, selected: Data? = nil) async throws -> Data? {
+        if track.isLocal, let valid = try await local.artwork(for: track) { return valid }
         if let saved = downloads.presentation(for: track) { return saved.artwork() }
         if offlineOnly { return nil }
-        return try await SongArtwork.load(for: track, using: transport)
+        if let selected { return selected }
+        var originalError: Error?
+        if !track.isLocal {
+            do {
+                if let original = try await SongArtwork.load(for: track, using: transport),
+                   SongArtworkImage.source(original, maxDimension: 4096) != nil { return original }
+            } catch { try Task.checkCancellation(); originalError = error }
+        }
+        if autoMatch, case .artwork(let image)? = try await matcher.automatic(for: track, kind: .artwork) { return image }
+        if let originalError { throw originalError }
+        return nil
     }
 
     func systemArtwork(for track: Track) async -> CGImage? {

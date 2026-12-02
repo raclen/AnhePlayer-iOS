@@ -6,7 +6,7 @@ struct PlayerIssue: LocalizedError {
     var errorDescription: String? { message }
 }
 
-enum MusicPlatform: String, CaseIterable, Codable, Hashable {
+enum MusicPlatform: String, CaseIterable, Codable, Hashable, Sendable {
     case netease = "wy"
     case qq = "tx"
     case kuwo = "kw"
@@ -38,7 +38,7 @@ struct CatalogPage {
     let nextOffset: Int?
 }
 
-struct Track: Identifiable, Codable, Equatable {
+struct Track: Identifiable, Codable, Equatable, Sendable {
     let source: String
     let sourceId: String
     let title: String
@@ -55,30 +55,30 @@ struct Track: Identifiable, Codable, Equatable {
     ]
 }
 
-struct MusicInfo: Codable, Equatable {
-    struct Quality: Codable, Equatable {
+struct MusicInfo: Codable, Equatable, Sendable {
+    struct Quality: Codable, Equatable, Sendable {
         let type: String
         var size: String? = nil
         var hash: String? = nil
     }
-    struct QualityInfo: Codable, Equatable {
+    struct QualityInfo: Codable, Equatable, Sendable {
         var size: String? = nil
         var hash: String? = nil
     }
-    struct LXFileFields: Codable, Equatable {
+    struct LXFileFields: Codable, Equatable, Sendable {
         var numericSongID: String? = nil
         var strMediaMid: String? = nil
         var albumMid: String? = nil
         var albumAudioId: String? = nil
     }
-    struct QishuiFields: Codable, Equatable {
-        struct Artist: Codable, Equatable {
+    struct QishuiFields: Codable, Equatable, Sendable {
+        struct Artist: Codable, Equatable, Sendable {
             let id, name: String
         }
         let artists: [Artist]
         let duration: Double?
     }
-    struct Meta: Codable, Equatable {
+    struct Meta: Codable, Equatable, Sendable {
         let songId: String
         let albumName: String
         let albumId: String?

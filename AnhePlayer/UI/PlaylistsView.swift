@@ -13,20 +13,20 @@ struct PlaylistsView: View {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
             }
             if playlists.lists.isEmpty {
-                Label("还没有歌单", systemImage: "music.note.list").foregroundStyle(.secondary)
+                LibraryEntryLabel(title: "还没有歌单", symbol: "music.note.list", detail: "可以新建歌单，也可以导入已有歌单。")
             }
             ForEach(playlists.lists) { playlist in
                 Button { open(playlist.id) } label: {
-                    HStack {
-                        Label(playlist.name, systemImage: "music.note.list").foregroundStyle(.primary)
-                        Spacer()
-                        Text("\(playlist.tracks.count) 首").font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        LibraryEntryLabel(title: playlist.name, symbol: "music.note.list", detail: "\(playlist.tracks.count) 首")
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
                     .contentShape(Rectangle())
                 }
             }
         }
+        .anheLibraryListStyle()
         .navigationTitle("我的歌单").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -34,6 +34,7 @@ struct PlaylistsView: View {
                 Button(action: create) { Label("新建歌单", systemImage: "plus") }
             }
         }
+        .tint(AnheTheme.accent)
         .sheet(isPresented: $showImport) { PlaylistImportView() }
     }
 }
@@ -93,8 +94,15 @@ struct PlaylistImportView: View {
             Form {
                 if let onlineItem {
                     Section {
-                        Text(onlineItem.title).font(.headline)
-                        Text(onlineItem.platform.title).foregroundStyle(.secondary)
+                        PlaylistHero(title: onlineItem.title, subtitle: onlineItem.platform.title,
+                                     symbol: onlineItem.pageTitle == "榜单详情" ? "chart.bar" : "music.note.list") {
+                            if let preview, !preview.tracks.isEmpty {
+                                PlaylistPlayButton { play(preview.tracks, at: 0) }
+                            }
+                        }
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                         if problem != nil && preview == nil && request == nil {
                             Button("重试") { loadOnline(onlineItem) }
                         }
@@ -125,10 +133,6 @@ struct PlaylistImportView: View {
                             Text("没有可预览或导入的曲目。").foregroundStyle(.secondary)
                         }
                         if onlineItem != nil {
-                            Button { play(preview.tracks, at: 0) } label: {
-                                Label("按顺序播放这 \(preview.tracks.count) 首", systemImage: "play.fill")
-                            }
-                            .disabled(preview.tracks.isEmpty)
                             ForEach(preview.tracks.indices, id: \.self) { index in
                                 Button { play(preview.tracks, at: index) } label: { trackLabel(preview.tracks[index]) }
                             }
@@ -141,6 +145,8 @@ struct PlaylistImportView: View {
                 if request != nil { ProgressView("正在读取歌单…") }
                 if let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
             }
+            .scrollContentBackground(.hidden)
+            .background(AnheTheme.paper.ignoresSafeArea())
             .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
                 guard input != .link else { return }
                 switch result {
@@ -160,6 +166,7 @@ struct PlaylistImportView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
         }
+        .tint(AnheTheme.accent)
     }
 
     @ViewBuilder private var inputSection: some View {
@@ -298,29 +305,49 @@ struct PlaylistDetailView: View {
             }
             if let playlist {
                 let tracks = playlist.tracks
-                if tracks.isEmpty {
-                    Text("长按搜索结果里的歌曲，即可将它加入这个歌单。").foregroundStyle(.secondary)
-                } else {
-                    Button { player.play(tracks, from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
-                    Button { playOffline(tracks) } label: {
-                        if offlineRequest == nil { Label("只播放离线可用歌曲", systemImage: "wifi.slash") }
-                        else { ProgressView("正在检查离线歌曲…") }
-                    }.disabled(offlineRequest != nil)
-                    ForEach(tracks) { track in
-                        Button {
-                            if let position = tracks.firstIndex(where: { $0.id == track.id }) { player.play(tracks, from: position) }
-                        } label: { trackLabel(track) }
-                        .contextMenu { TrackActions(track: track, createPlaylist: createPlaylist) }
-                        .swipeActions(allowsFullSwipe: false) {
-                            Button(role: .destructive) { playlists.removeTrack(track.id, from: id) } label: {
-                                Label("移除", systemImage: "trash")
+                PlaylistHero(title: playlist.name, subtitle: "我的歌单 · \(tracks.count) 首",
+                             symbol: "music.note.list", firstTrack: tracks.first) {
+                    if !tracks.isEmpty {
+                        PlaylistPlayButton { player.play(tracks, from: 0) }
+                        Button { playOffline(tracks) } label: {
+                            if offlineRequest == nil {
+                                Label("只播放离线可用歌曲", systemImage: "wifi.slash")
+                                    .font(.subheadline.weight(.semibold))
+                            } else {
+                                ProgressView("正在检查离线歌曲…")
                             }
                         }
+                        .buttonStyle(.borderless)
+                        .tint(.white)
+                        .frame(minHeight: 44)
+                        .disabled(offlineRequest != nil)
                     }
-                    .onMove { playlists.moveTracks(in: id, from: $0, to: $1) }
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                if tracks.isEmpty {
+                    LibraryEntryLabel(title: "歌单里还没有歌曲", symbol: "music.note.list",
+                                      detail: "长按搜索结果里的歌曲，即可将它加入这个歌单。")
+                } else {
+                    Section("歌曲 · \(tracks.count) 首") {
+                        ForEach(tracks) { track in
+                            Button {
+                                if let position = tracks.firstIndex(where: { $0.id == track.id }) { player.play(tracks, from: position) }
+                            } label: { trackLabel(track) }
+                            .contextMenu { TrackActions(track: track, createPlaylist: createPlaylist) }
+                            .swipeActions(allowsFullSwipe: false) {
+                                Button(role: .destructive) { playlists.removeTrack(track.id, from: id) } label: {
+                                    Label("移除", systemImage: "trash")
+                                }
+                            }
+                        }
+                        .onMove { playlists.moveTracks(in: id, from: $0, to: $1) }
+                    }
                 }
             }
         }
+        .anheLibraryListStyle()
         .navigationTitle(playlist?.name ?? "歌单").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let playlist {
@@ -333,6 +360,7 @@ struct PlaylistDetailView: View {
                 }
             }
         }
+        .tint(AnheTheme.accent)
         .alert("重命名歌单", isPresented: $showRename) {
             TextField("歌单名称", text: $renamed)
             Button("保存") { playlists.rename(id, to: renamed) }
@@ -363,5 +391,65 @@ struct PlaylistDetailView: View {
 
     private func cancelOfflineRequest() {
         offlineRequest?.cancel(); offlineRequest = nil
+    }
+}
+
+private struct PlaylistHero<Actions: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let title, subtitle, symbol: String
+    var firstTrack: Track? = nil
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if let firstTrack, firstTrack.isLocal {
+                TrackThumbnail(track: firstTrack, edge: 153, radius: 14)
+            } else {
+                Image("DiscoveryPlaylists").resizable().scaledToFill()
+                    .frame(width: 153, height: 153)
+                    .overlay { Color.black.opacity(0.16) }
+                    .overlay {
+                        Image(systemName: symbol).font(.system(size: 37, weight: .semibold))
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .accessibilityHidden(true)
+            }
+            VStack(spacing: 5) {
+                Text(title).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+                Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.82))
+            }
+            .multilineTextAlignment(.center)
+            actions()
+        }
+        .foregroundStyle(.white)
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .background {
+            ZStack {
+                AnheTheme.playerBase
+                if !reduceTransparency, contrast == .standard {
+                    LinearGradient(colors: [AnheTheme.color(0x3E3B77), AnheTheme.playerBase],
+                                   startPoint: .topTrailing, endPoint: .bottomLeading)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 23))
+    }
+}
+
+private struct PlaylistPlayButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("按顺序播放", systemImage: "play.fill")
+                .font(.headline).foregroundStyle(.black)
+                .padding(.horizontal, 18).padding(.vertical, 10)
+                .frame(minHeight: 48)
+                .frame(maxWidth: 244)
+                .background(.white, in: Capsule())
+        }
+        .buttonStyle(.borderless)
     }
 }

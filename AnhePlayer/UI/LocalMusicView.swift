@@ -29,12 +29,13 @@ struct LocalMusicView: View {
                     Text("有 \(library.unavailable) 份应用副本不可读，已略过；未删除原数据。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            } footer: { Text("支持 MP3、M4A、FLAC。导入文件夹时会同时读取子文件夹和同目录、同名的 LRC。原文件不变。") }
+            } footer: { Text("支持 MP3、M4A、FLAC。导入文件夹时可带入同名 LRC、同名图片或 cover/folder 封面。原文件不变。") }
 
             if let report = library.report {
                 Section("导入结果") {
                     Text("导入 \(report.added.count) 首 · 跳过重复 \(report.duplicates) 首 · 失败 \(report.rejected.count) 个")
                     if report.lyricsAdded > 0 { Text("关联歌词 \(report.lyricsAdded) 份").foregroundStyle(.secondary) }
+                    if report.artworkAdded > 0 { Text("关联封面 \(report.artworkAdded) 份").foregroundStyle(.secondary) }
                     if report.foldersAssigned > 0 { Text("补记文件夹 \(report.foldersAssigned) 首").foregroundStyle(.secondary) }
                     ForEach(report.rejected.indices, id: \.self) { index in
                         let rejection = report.rejected[index]
@@ -155,8 +156,5 @@ struct LocalMusicView: View {
 }
 
 func localSongLabel(_ song: LocalSong) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-        trackLabel(song.track)
-        if !song.album.isEmpty { Text(song.album).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
-    }.contentShape(Rectangle())
+    trackLabel(song.track, album: song.album)
 }

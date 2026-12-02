@@ -40,16 +40,16 @@ enum Web {
         return URLSession(configuration: config, delegate: RedirectPolicy(allowsRedirects: allowsRedirects), delegateQueue: nil)
     }
 
-    static func read(_ request: URLRequest, using session: URLSession,
+    static func read(_ request: URLRequest, using session: URLSession, limit: Int = 2 * 1024 * 1024,
                      validateResponse: (HTTPURLResponse) throws -> Void = { _ in }) async throws -> (Data, HTTPURLResponse) {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { bytes.task.cancel(); throw PlayerIssue("不是有效的网络响应。") }
         do { try validateResponse(http) } catch { bytes.task.cancel(); throw error }
-        let limit = 2 * 1024 * 1024
-        guard response.expectedContentLength <= Int64(limit) else { bytes.task.cancel(); throw PlayerIssue("网络响应超过 2 MB 限制。") }
+        let tooLarge = PlayerIssue("网络响应超过 \(limit / (1024 * 1024)) MiB 限制。")
+        guard response.expectedContentLength <= Int64(limit) else { bytes.task.cancel(); throw tooLarge }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < limit else { bytes.task.cancel(); throw PlayerIssue("网络响应超过 2 MB 限制。") }
+            guard data.count < limit else { bytes.task.cancel(); throw tooLarge }
             data.append(byte)
         }
         return (data, http)

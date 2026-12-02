@@ -5,8 +5,16 @@ struct RadioStation: Codable, Identifiable, Equatable, Sendable {
     let name, country, language, codec: String
     let bitrate: Int
 
+    var location: String {
+        [country, language].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    var format: String {
+        [codec, bitrate > 0 ? "\(bitrate) kbps" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     var subtitle: String {
-        let details = [country, language, codec, bitrate > 0 ? "\(bitrate) kbps" : ""].filter { !$0.isEmpty }
+        let details = [location, format].filter { !$0.isEmpty }
         return details.isEmpty ? "网络电台" : details.joined(separator: " · ")
     }
 
@@ -28,11 +36,24 @@ enum RadioCatalog {
         }
     }
 
+    enum Order: String, Sendable {
+        case popular = "clickcount", random
+    }
+
     struct Filter: Equatable, Sendable {
         var country = "CN"
         var language = "chinese"
         var bitrate: Bitrate = .all
         var name = ""
+
+        var normalized: Self {
+            let region = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let tongue = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return .init(country: region.utf8.count == 2 && region.utf8.allSatisfy { (65...90).contains($0) } ? region : "",
+                         language: (1...32).contains(tongue.utf8.count) && tongue.utf8.allSatisfy { (97...122).contains($0) } ? tongue : "",
+                         bitrate: bitrate, name: String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+                            .trimmingCharacters(in: .whitespacesAndNewlines))
+        }
     }
 
     struct Page: Sendable {
@@ -48,8 +69,8 @@ enum RadioCatalog {
     private static let invalidDirectory = PlayerIssue("电台目录返回了无效数据。")
     private typealias Object = [String: Any]
 
-    static func search(_ filter: Filter, offset: Int = 0, using session: URLSession = transport) async throws -> Page {
-        let query = try searchQuery(filter, offset: offset)
+    static func search(_ filter: Filter, offset: Int = 0, order: Order = .popular, using session: URLSession = transport) async throws -> Page {
+        let query = try searchQuery(filter, offset: offset, order: order)
         return try await read("/json/stations/search", query: query, using: session) { data, response in
             let rows = try decode(data)
             var seen = Set<UUID>()
@@ -57,15 +78,29 @@ enum RadioCatalog {
                 .filter { seen.insert($0.id).inserted }
             // 无效、重复或没有 HTTPS 的电台不占展示位，但仍要计入服务端偏移量。
             let next = offset + min(rows.count, pageSize)
-            let directives = (response.value(forHTTPHeaderField: "Cache-Control") ?? "").lowercased().split(separator: ",")
-            let restricted = directives.contains { directive in
-                let name = directive.split(separator: "=").first?.trimmingCharacters(in: .whitespaces)
-                return name == "no-store" || name == "no-cache" || name == "must-revalidate"
-            }
-            let pragma = response.value(forHTTPHeaderField: "Pragma")?.lowercased() ?? ""
             return Page(stations: stations, nextOffset: rows.count >= pageSize && next <= maxOffset ? next : nil,
-                        canCache: !restricted && !pragma.contains("no-cache"))
+                        canCache: canStore(response))
         }
+    }
+
+    static func favoriteMetadata(_ ids: [UUID], using session: URLSession = transport) async throws -> [RadioStation] {
+        let requested = Set(ids), sorted = requested.map { $0.uuidString.lowercased() }.sorted()
+        var stations: [RadioStation] = []
+        for start in stride(from: 0, to: sorted.count, by: 50) {
+            let batch = sorted[start..<min(start + 50, sorted.count)]
+            let allowed = Set(batch.compactMap { UUID(uuidString: $0) })
+            let result: [RadioStation] = try await read("/json/stations/byuuid",
+                query: ["uuids": batch.joined(separator: ","), "limit": String(batch.count)], using: session) { data, response in
+                guard canStore(response) else { throw invalidDirectory }
+                return try decode(data).compactMap { value in
+                    guard let row = value as? Object, let id = id(in: row), allowed.contains(id) else { return nil }
+                    return metadata(row, id: id)
+                }
+            }
+            stations.append(contentsOf: result)
+        }
+        var seen = Set<UUID>()
+        return stations.filter { seen.insert($0.id).inserted }
     }
 
     static func resolve(_ track: Track, using session: URLSession = transport) async throws -> PlaybackAddress {
@@ -81,18 +116,27 @@ enum RadioCatalog {
         return PlaybackAddress(url: url, upgradedToHTTPS: false)
     }
 
-    static func searchQuery(_ filter: Filter, offset: Int) throws -> [String: String] {
-        guard (0...maxOffset).contains(offset) else { throw PlayerIssue("电台页码超出范围。") }
-        var query = ["hidebroken": "true", "limit": String(pageSize), "offset": String(offset), "order": "clickcount", "reverse": "true"]
-        let country = filter.country.uppercased()
-        if country.utf8.count == 2, country.utf8.allSatisfy({ (65...90).contains($0) }) { query["countrycode"] = country }
-        let language = filter.language.lowercased()
-        if (1...32).contains(language.utf8.count), language.utf8.allSatisfy({ (97...122).contains($0) }) { query["language"] = language }
+    static func searchQuery(_ filter: Filter, offset: Int, order: Order = .popular) throws -> [String: String] {
+        guard (0...maxOffset).contains(offset), order != .random || offset == 0 else { throw PlayerIssue("电台页码超出范围。") }
+        let filter = filter.normalized
+        var query = ["hidebroken": "true", "limit": String(pageSize), "offset": String(offset), "order": order.rawValue]
+        if order == .popular { query["reverse"] = "true" }
+        if !filter.country.isEmpty { query["countrycode"] = filter.country }
+        if !filter.language.isEmpty { query["language"] = filter.language }
         if filter.bitrate != .all { query["bitrateMin"] = String(filter.bitrate.rawValue) }
         if filter.bitrate == .max { query["bitrateMax"] = String(filter.bitrate.rawValue) }
-        let name = String(filter.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
-        if !name.isEmpty { query["name"] = name }
+        if !filter.name.isEmpty { query["name"] = filter.name }
         return query
+    }
+
+    private static func canStore(_ response: HTTPURLResponse) -> Bool {
+        let directives = (response.value(forHTTPHeaderField: "Cache-Control") ?? "").lowercased().split(separator: ",")
+        let restricted = directives.contains { directive in
+            let name = directive.split(separator: "=").first?.trimmingCharacters(in: .whitespaces)
+            return name == "no-store" || name == "no-cache" || name == "must-revalidate"
+        }
+        let pragma = response.value(forHTTPHeaderField: "Pragma")?.lowercased() ?? ""
+        return !restricted && !pragma.contains("no-cache")
     }
 
     private static func read<T>(_ path: String, query: [String: String] = [:], using session: URLSession,
@@ -132,11 +176,14 @@ enum RadioCatalog {
     private static func record(_ row: Object) -> (station: RadioStation, url: URL)? {
         guard let id = id(in: row), (row["lastcheckok"] as? Int) == 1,
               let url = ["url_resolved", "url"].lazy.compactMap({ key in (row[key] as? String).flatMap(streamURL) }).first else { return nil }
+        return (metadata(row, id: id), url)
+    }
+
+    private static func metadata(_ row: Object, id: UUID) -> RadioStation {
         let name = display(row["name"], limit: 160)
-        let station = RadioStation(id: id, name: name.isEmpty ? "未命名电台" : name, country: display(row["country"], limit: 48),
-                                   language: display(row["language"], limit: 60), codec: display(row["codec"], limit: 20).uppercased(),
-                                   bitrate: min(10_000, max(0, row["bitrate"] as? Int ?? 0)))
-        return (station, url)
+        return RadioStation(id: id, name: name.isEmpty ? "未命名电台" : name, country: display(row["country"], limit: 48),
+                            language: display(row["language"], limit: 60), codec: display(row["codec"], limit: 20).uppercased(),
+                            bitrate: min(10_000, max(0, row["bitrate"] as? Int ?? 0)))
     }
 
     private static func display(_ value: Any?, limit: Int) -> String {

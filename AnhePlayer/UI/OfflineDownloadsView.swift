@@ -4,15 +4,15 @@ struct OfflineDownloadsLinkLabel: View {
     @EnvironmentObject private var downloads: OfflineDownloads
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label("已下载", systemImage: "arrow.down.circle")
-            if let job = downloads.job {
-                Text(job.cancelling ? "正在取消…" : (job.savingPresentation ? "正在保存《\(job.track.title)》的资料" : "正在下载《\(job.track.title)》"))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            } else if downloads.failure != nil {
-                Text("有一首下载失败，可查看原因并重试").font(.caption).foregroundStyle(.secondary)
-            }
+        LibraryEntryLabel(title: "已下载", symbol: "arrow.down.circle", detail: detail)
+    }
+
+    private var detail: String? {
+        if let job = downloads.job {
+            if job.cancelling { return "正在取消…" }
+            return job.savingPresentation ? "正在保存《\(job.track.title)》的资料" : "正在下载《\(job.track.title)》"
         }
+        return downloads.failure == nil ? nil : "有一首下载失败，可查看原因并重试"
     }
 }
 

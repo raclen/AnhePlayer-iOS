@@ -4,17 +4,21 @@ import SwiftUI
 private final class AppState: ObservableObject {
     let sources: SourceLibrary
     let listening: ListeningLibrary
-    let playlists = LocalPlaylists()
-    let radioFavorites = RadioFavorites()
+    let playlists: LocalPlaylists
+    let radioFavorites: RadioFavorites
     let localMusic = LocalMusic()
     let downloads: OfflineDownloads
     let player: Player
+    let webDAV: WebDAVSync
     init() {
         let sources = SourceLibrary(), listening = ListeningLibrary()
+        let playlists = LocalPlaylists(), radioFavorites = RadioFavorites()
         self.sources = sources; self.listening = listening
+        self.playlists = playlists; self.radioFavorites = radioFavorites
         let downloads = OfflineDownloads(sources: sources)
         self.downloads = downloads
         player = Player(sources: sources, listening: listening, localMusic: localMusic.files, offlineDownloads: downloads.files)
+        webDAV = WebDAVSync(playlists: playlists, listening: listening, radio: radioFavorites)
     }
 }
 
@@ -27,13 +31,16 @@ struct AnhePlayerApp: App {
         WindowGroup {
             LibraryView().environmentObject(state.sources).environmentObject(state.player).environmentObject(state.listening)
                 .environmentObject(state.playlists).environmentObject(state.radioFavorites).environmentObject(state.localMusic)
-                .environmentObject(state.downloads)
+                .environmentObject(state.downloads).environmentObject(state.webDAV)
                 .onReceive(state.radioFavorites.$stations) { state.player.updateRadioFavorites($0) }
                 .onReceive(state.downloads.$presentationVersions) { state.player.updateDownloadedArtworkVersions($0) }
+                .onReceive(state.localMusic.$presentationVersions) { state.player.updateLocalArtworkVersions($0) }
                 .task { await state.sources.restore() }
                 .task { await state.localMusic.reload() }
                 .task { await state.downloads.reload() }
+                .onAppear { state.webDAV.setForeground(scenePhase == .active) }
                 .onChange(of: scenePhase) { phase in
+                    state.webDAV.setForeground(phase == .active)
                     if phase != .active { state.player.savePlaybackPosition() }
                 }
         }
