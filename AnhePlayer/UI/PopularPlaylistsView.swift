@@ -50,10 +50,14 @@ struct PopularPlaylistsView: View {
                     Button("重试") { revision &+= 1 }
                 } else if let nextOffset {
                     Button { offset = nextOffset } label: { Label("加载更多歌单", systemImage: "arrow.down.circle") }
+                        .anhePaginationMarker()
                 } else if items.isEmpty {
                     Text("当前分类暂无热门歌单。").foregroundStyle(.secondary)
                 }
             }
+        }
+        .anheAutoPagination(enabled: canAutoPage, scope: current) {
+            if canAutoPage, let nextOffset { offset = nextOffset }
         }
         .navigationTitle("热门歌单")
         .navigationBarTitleDisplayMode(.inline)
@@ -67,6 +71,8 @@ struct PopularPlaylistsView: View {
         .task(id: categoryLoad) { await loadCategories(categoryLoad) }
         .sheet(item: $selectedPlaylist) { item in PlaylistImportView(onlineItem: item) }
     }
+
+    private var canAutoPage: Bool { completed == request && error == nil && nextOffset != nil && !items.isEmpty }
 
     private func categorySection(_ current: CategoryRequest) -> some View {
         Section("分类") {

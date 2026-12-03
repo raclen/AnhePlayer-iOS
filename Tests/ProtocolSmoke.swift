@@ -120,7 +120,7 @@ private final class FixtureProtocol: URLProtocol {
         case ("mobiles.kugou.com", "GET", "/api/v3/rank/song")
             where query?.contains(.init(name: "rankid", value: "9007199254740993")) == true
                && query?.contains(.init(name: "pagesize", value: "50")) == true:
-            guard let number = query?.first(where: { $0.name == "page" })?.value.flatMap({ Int($0) }), (1...4).contains(number) else {
+            guard let number = query?.first(where: { $0.name == "page" })?.value.flatMap({ Int($0) }), (1...5).contains(number) else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
             }
             let rows = (1...50).map { value in
@@ -160,9 +160,22 @@ private final class FixtureProtocol: URLProtocol {
             fixture = (200, "application/json", Data(#"{"code":200,"songs":[{"id":"002","name":"补全曲目","artists":[{"name":"乙"}],"duration":23000}]}"#.utf8))
         case ("c.y.qq.com", "GET", "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg")
             where query?.contains(URLQueryItem(name: "disstid", value: "713")) == true
+                && query?.contains(URLQueryItem(name: "song_num", value: "30")) == true:
+            let offset = query?.first(where: { $0.name == "song_begin" })?.value
+            switch offset {
+            case "0":
+                fixture = (200, "application/json", Data(#"{"code":0,"cdlist":[{"disstid":713,"song_begin":0,"songnum":32,"songlist":[null,{"songmid":"First","songname":"第一页"}]}]}"#.utf8))
+            case "30":
+                fixture = (200, "application/json", Data(#"{"code":0,"cdlist":[]}"#.utf8))
+            default: client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+        case ("u.y.qq.com", "POST", "/cgi-bin/musicu.fcg") where request.value(forHTTPHeaderField: "Cookie") == nil:
+            fixture = (200, "application/json", Data(#"{"code":0,"req_0":{"code":0,"data":{"code":0,"dirinfo":{"id":713,"songnum":32},"songlist":[{"mid":"First","title":"重复"},{"mid":"Last","title":"末页"}]}}}"#.utf8))
+        case ("c.y.qq.com", "GET", "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg")
+            where query?.contains(URLQueryItem(name: "disstid", value: "713")) == true
                 && query?.contains(URLQueryItem(name: "song_num", value: "200")) == true
                 && request.value(forHTTPHeaderField: "Referer") == "https://y.qq.com/":
-            fixture = (200, "application/json", Data(#"{"code":0,"cdlist":[{"disstid":700,"songlist":[]},{"disstid":713,"dissname":"QQ &amp; 公开歌单","total_song_num":"6","songlist":[{"songmid":"001AbC","songname":"首曲","singer":[{"name":"乙"}],"interval":100,"albummid":"00Album","albumid":7,"pay":{"token":"not-saved"}},null,{"songmid":"../invalid","songname":"无效"},{"songmid":"00Def","songname":"第二曲","interval":75},{"songmid":"001AbC","songname":"重复"}]}]}"#.utf8))
+            fixture = (200, "application/json", Data(#"{"code":0,"cdlist":[{"disstid":700,"songlist":[]},{"disstid":713,"dissname":"QQ &amp; 公开歌单","total_song_num":"6","songlist":[{"songmid":"001AbC","songname":"首曲","singer":[{"name":"乙"}],"interval":100,"albummid":"00Album","albumid":7,"pay":{"token":"not-saved"}},null,{"songmid":"../invalid","songname":"无效"},{"songmid":"00Def","songname":"第二曲","interval":75},{"songmid":"001AbC","songname":"重复"},null]}]}"#.utf8))
         case ("nplserver.kuwo.cn", "GET", "/pl.svc")
             where query?.contains(URLQueryItem(name: "pid", value: "803")) == true
                 && query?.contains(URLQueryItem(name: "rn", value: "50")) == true:
@@ -403,6 +416,7 @@ enum ProtocolSmoke {
         try await checkOfflineDownloads(bridge: bridgeURL, tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkSupport()
     }
 
     @MainActor private static func checkOfflineDownloads(bridge: URL, tracks: [Track], temp: URL) async throws {
@@ -906,6 +920,18 @@ enum ProtocolSmoke {
         precondition(!String(decoding: outbound, as: UTF8.self).contains("ignore.invalid"))
         precondition(String(decoding: outbound, as: UTF8.self).contains("/m3u/stations/byuuid/"))
         precondition((try? WebDAVBackup.decode(Data(#"{"version":2,"musicSheets":[]}"#.utf8))) == nil)
+        let aliases = try WebDAVBackup.decode(Data(#"{"version":1,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"网易云音乐","id":"wy@0007","title":"同曲","url":"https://ignore.invalid/live"},{"platform":"demo-tx","id":"QQ音乐@AbC","title":"QQ"},{"platform":"酷我音乐","id":"kw@music_008","title":"酷我"},{"platform":"汽水音乐","id":"qishui@9007199254740993","title":"汽水"},{"platform":"mg","id":"mg@1","title":"仅在远端"},{"platform":"酷狗概念版","id":"00112233445566778899aabbccddeeff","title":"不支持"},{"platform":"网易云音乐","id":"tx@ABC","title":"来源冲突"}]}]}"#.utf8))
+        let existingAliases = WebDAVLocalState(playlists: [], favorites: [online], stations: [])
+        precondition(!aliases.merging(existingAliases.export()).hasChanges)
+        let importedAliases = try existingAliases.importing(aliases, replacing: false)
+        precondition(importedAliases.favorites.map(\.id) == ["wy_0007", "tx_AbC", "kw_008", "qs_9007199254740993"])
+        precondition(importedAliases.favorites[1].sourceData?.songmid == "AbC" && importedAliases.favorites[1].sourceData?.source == "tx")
+        precondition(aliases.preview.skipped == 3 && !aliases.preview.canReplace)
+        let aliasesExport = try importedAliases.export().encode()
+        let aliasesRows = try WebDAVBackup.decode(aliasesExport).sheets[0].rows
+        precondition(aliasesRows[0]["platform"] as? String == "网易云音乐" && aliasesRows[0]["id"] as? String == "wy@0007")
+        precondition(aliasesRows[1]["platform"] as? String == "demo-tx" && aliasesRows[1]["id"] as? String == "QQ音乐@AbC")
+        precondition(!String(decoding: aliasesExport, as: UTF8.self).contains("ignore.invalid"))
         try await dav.write(encoded, replacing: file)
         let empty = try client("empty")
         let absent = try await empty.read(); precondition(absent == nil)
@@ -1109,6 +1135,10 @@ enum ProtocolSmoke {
         let wySongs = try await PublicCharts.load(wy[0], using: session)
         let txSongs = try await PublicCharts.load(tx[0], using: session)
         let kgSongs = try await PublicCharts.load(kg[0], using: session)
+        let kgPage = try await PublicCharts.browse(kg[0], offset: 200, using: session)
+        precondition(kgPage.nextOffset == 250 && kgPage.total == 500 && kgPage.tracks.first?.sourceId == String(format: "%032x", 201))
+        let txPage = try await PublicCharts.browse(tx[0], offset: 50, using: session)
+        precondition(txPage.nextOffset == nil && txPage.tracks.map(\.id) == ["tx_Ab2", "tx_Ab3"])
         precondition(wySongs.tracks.map(\.sourceId) == ["002", "9007199254740993"] && wySongs.tracks.allSatisfy { $0.source == "wy" })
         precondition(txSongs.title == "QQ 榜单" && txSongs.total == 52 && txSongs.tracks.map(\.id) == ["tx_Ab1", "tx_Ab2", "tx_Ab3"])
         precondition(txSongs.tracks.last?.sourceData?.mid == "Ab3" && txSongs.tracks.last?.artist == "乙")
@@ -1151,6 +1181,20 @@ enum ProtocolSmoke {
         let first = result.items[0]
         precondition(first.id == "wy_713" && first.title == "测试 & 歌单" && first.creator == "甲" && first.songCount == 4)
         let preview = try await PublicPlaylistImport.load(first, using: session)
+        let wyPage = try await PublicPlaylistImport.browse(first, offset: 0, using: session)
+        precondition(wyPage.tracks == preview.tracks && wyPage.total == 4 && wyPage.nextOffset == nil)
+        let tx0 = try await QQPlaylistImport.browse(id: "713", offset: 0, using: session)
+        let tx1 = try await QQPlaylistImport.browse(id: "713", offset: 30, using: session)
+        let fallbackRequest = try QQPlaylistImport.musicuRequest(id: "713", offset: 30, size: 30)
+        let payload = try JSONSerialization.jsonObject(with: fallbackRequest.httpBody!) as? [String: Any]
+        let rpc = payload?["req_0"] as? [String: Any]
+        let param = rpc?["param"] as? [String: Any]
+        precondition(rpc?["method"] as? String == "uniform_get_Dissinfo" && param?["disstid"] as? Int == 713)
+        precondition(param?["song_begin"] as? Int == 30 && param?["song_num"] as? Int == 30)
+        precondition(tx0.nextOffset == 30 && tx0.tracks.map(\.sourceId) == ["First"])
+        precondition(tx1.nextOffset == nil && tx1.total == 32 && tx1.tracks.map(\.sourceId) == ["First", "Last"])
+        precondition(OnlineCollectionPage.next(after: 4_950, rawCount: 50, total: 6_000) == nil)
+        precondition((try? OnlineCollectionPage.validate(5_000)) == nil)
         precondition(preview.title == "公开歌单" && preview.tracks.map(\.id) == ["wy_002", "wy_9007199254740993"])
 
         let request = try PlaylistSearch.request("A+B", platform: .qq, offset: 15)
@@ -1176,6 +1220,27 @@ enum ProtocolSmoke {
     }
 
     @MainActor
+    private static func checkSupport() throws {
+        let sample = Data(#"{"tag_name":"v0.2.10","draft":false,"prerelease":false,"assets":[{"name":"AnhePlayer-iOS-v0.2.10-unsigned.ipa","state":"uploaded","size":15}]}"#.utf8)
+        let version = try AppRelease.version(in: sample)
+        precondition(version == "0.2.10" && AppRelease.isNewer(version, than: "0.2.9"))
+        precondition(!AppRelease.isNewer("0.2.9", than: version) && !AppRelease.isNewer("0.2.10-beta", than: version))
+        let noAsset = Data(#"{"tag_name":"v0.2.10","draft":false,"prerelease":false,"assets":[]}"#.utf8)
+        precondition((try? AppRelease.version(in: noAsset)) == nil)
+        let diagnostics = AppDiagnostics(capacity: 2, clock: { 30 })
+        diagnostics.record(.source, .importFile)
+        diagnostics.record(.player, .queueOpen, count: 3, index: 1)
+        diagnostics.record(.backup, .failure)
+        let system = OperatingSystemVersion(majorVersion: 16, minorVersion: 0, patchVersion: 1)
+        let report = diagnostics.report(version: "0.2.10", build: "20", system: system)
+        precondition(diagnostics.entries.count == 2 && !report.contains("导入文件") && report.contains("项数 3 · 索引 1"))
+        precondition(report.contains("iOS 16.0.1") && report.contains("WebDAV · 失败"))
+        diagnostics.clear()
+        precondition(diagnostics.entries.isEmpty)
+        print("支持页：正式版本与 IPA 校验、数值版本比较、有界诊断与清空通过")
+    }
+
+    @MainActor
     private static func checkPlaybackQuality(bridge: URL, temp: URL) async throws {
         let fm = FileManager.default
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
@@ -1191,7 +1256,7 @@ enum ProtocolSmoke {
             """
         try Data(script.utf8).write(to: file)
         let sources = SourceLibrary(storageURL: storageURL, bridgeURL: bridge, preferences: preferences)
-        precondition(sources.preferredQuality == .high)
+        precondition(sources.preferredQuality == .high && sources.downloadQuality == .high)
         await sources.importFile(file)
         precondition(sources.name == "音质测试")
         let info = MusicInfo(id: "kw_42", songmid: "42", name: "示例", singer: "甲", source: "kw", interval: "00:10",
@@ -1199,15 +1264,19 @@ enum ProtocolSmoke {
         let track = Track(source: "kw", sourceId: "42", title: "示例", artist: "甲", seconds: 10, sourceData: info)
         let initial = try await sources.playbackAddress(for: track)
         precondition(initial.url.lastPathComponent == "320k")
+        sources.setDownloadQuality(.hiRes)
         sources.setPreferredQuality(.standard)
         let restarted = SourceLibrary(storageURL: storageURL, bridgeURL: bridge, preferences: UserDefaults(suiteName: suite)!)
-        precondition(restarted.preferredQuality == .standard)
+        precondition(restarted.preferredQuality == .standard && restarted.downloadQuality == .hiRes)
         let standard = try await restarted.playbackAddress(for: track)
-        precondition(standard.url.lastPathComponent == "128k")
+        let downloaded = try await restarted.downloadAddress(for: track, quality: restarted.downloadQuality)
+        precondition(standard.url.lastPathComponent == "128k" && downloaded.url.lastPathComponent == "320k")
+        restarted.setDownloadQuality(.standard)
         restarted.setPreferredQuality(.hiRes)
         let fallback = try await restarted.playbackAddress(for: track)
-        precondition(fallback.url.lastPathComponent == "320k")
-        print("播放音质：本地偏好、取流匹配和不支持时降级通过")
+        let standardDownload = try await restarted.downloadAddress(for: track, quality: restarted.downloadQuality)
+        precondition(fallback.url.lastPathComponent == "320k" && standardDownload.url.lastPathComponent == "128k")
+        print("播放和下载音质：独立持久化、取流匹配和不支持时降级通过")
     }
 
     @MainActor
@@ -1575,11 +1644,38 @@ enum ProtocolSmoke {
         print("网易云公开歌单识别、曲目补全和原排序：通过")
     }
 
+    private final class QQShareFixture: URLProtocol {
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            guard let url = request.url, url.scheme == "https", request.value(forHTTPHeaderField: "Cookie") == nil,
+                  request.value(forHTTPHeaderField: "Referer") == "https://y.qq.com/" else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+            let body: String
+            switch (url.host ?? "", request.httpMethod ?? "", url.path) {
+            case ("c.y.qq.com", "GET", "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg"):
+                body = #"{"code":0,"subcode":4000,"msg":"check privacy error!"}"#
+            case ("u.y.qq.com", "POST", "/cgi-bin/musicu.fcg"):
+                let rows = (1...200).map { #"{"id":\#($0),"mid":"Song\#($0)","title":"测试曲目","file":{"media_mid":"MediaA"},"album":{"mid":"AlbumA","name":"专辑"},"url":"https://fixture.invalid/not-persisted"}"# }.joined(separator: ",")
+                body = #"{"code":0,"req_0":{"code":0,"data":{"code":0,"subcode":0,"dirinfo":{"id":12345678901,"title":"QQ 分享歌单","songnum":205},"total_song_num":205,"hasmore":1,"songlist":[\#(rows)]}}}"#
+            default:
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/plain"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
     @MainActor
     private static func checkQQPlaylistImport(temp: URL) async throws {
         let link = "https://y.qq.com/n/ryqq/playlist/713"
         for input in [link, "http://y.qq.com/playlist/713", "https://i.y.qq.com/n2/m/share/details/taoge.html?id=713&ADTAG=share",
-                      "https://y.qq.com/n/m/detail/taoge/index.html?disstid=713"] {
+                      "https://y.qq.com/n/m/detail/taoge/index.html?disstid=713", "https://y.qq.com/n/ryqq_v2/playlist/713"] {
             precondition(QQPlaylistImport.playlistID(input) == "713")
         }
         for input in ["https://y.qq.com.example/n/ryqq/playlist/713", "https://y.qq.com/n/ryqq/songDetail/713",
@@ -1601,6 +1697,23 @@ enum ProtocolSmoke {
         let many = (1...205).map { #"{"songmid":"mid\#($0)","songname":"曲目"}"# }.joined(separator: ",")
         let capped = try QQPlaylistImport.parse(Data(#"{"code":0,"cdlist":[{"disstid":"713","songlist":[\#(many)]}]}"#.utf8), id: "713")
         precondition(capped.total == 205 && capped.tracks.count == 200 && capped.tracks.last?.sourceId == "mid200")
+
+        let shareLink = "https://i2.y.qq.com/n3/other/pages/details/playlist.html?id=12345678901"
+        precondition(QQPlaylistImport.playlistID(shareLink) == "12345678901")
+        precondition(QQPlaylistImport.playlistID(shareLink + "&id=2") == nil)
+        let shareConfig = URLSessionConfiguration.ephemeral; shareConfig.protocolClasses = [QQShareFixture.self]
+        let shareSession = URLSession(configuration: shareConfig); defer { shareSession.invalidateAndCancel() }
+        let shared = try await PublicPlaylistImport.load(shareLink, idPlatform: .netease, using: shareSession)
+        precondition(shared.title == "QQ 分享歌单" && shared.total == 205 && shared.tracks.count == 200)
+        precondition(shared.tracks.first?.sourceId == "Song1" && shared.tracks.last?.sourceId == "Song200")
+        precondition(shared.tracks.first?.sourceData?.lxFile?.numericSongID == "1")
+        precondition(shared.tracks.first?.sourceData?.lxFile?.strMediaMid == "MediaA")
+        let sharedData = try JSONEncoder().encode(shared.tracks)
+        precondition(!String(decoding: sharedData, as: UTF8.self).contains("not-persisted"))
+        let request = try QQPlaylistImport.musicuRequest(id: "12345678901", offset: 199, size: 1)
+        let payload = try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any]
+        let param = (payload?["req_0"] as? [String: Any])?["param"] as? [String: Any]
+        precondition(param?["song_begin"] as? Int == 199 && param?["song_num"] as? Int == 1)
 
         let fm = FileManager.default
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)

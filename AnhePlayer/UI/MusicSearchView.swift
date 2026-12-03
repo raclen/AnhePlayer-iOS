@@ -58,6 +58,7 @@ struct MusicSearchView: View {
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(AnheTheme.paper.ignoresSafeArea())
+        .anheAutoPagination(enabled: onlineCanAutoPage, scope: activeRequest?.id, load: loadMore)
         .navigationTitle("搜索音乐")
         .navigationBarTitleDisplayMode(.inline)
         .task { if query.isEmpty { editing = true } }
@@ -220,6 +221,7 @@ struct MusicSearchView: View {
                     Button { loadPage(request.offset) } label: { Label("重试", systemImage: "arrow.clockwise") }
                 } else if let nextOffset {
                     Button { loadPage(nextOffset) } label: { Label("加载更多", systemImage: "arrow.down.circle") }
+                        .anhePaginationMarker()
                 } else if tracks.isEmpty && playlistRows.isEmpty {
                     Text("没有找到匹配的在线\(kind.rawValue)。").foregroundStyle(.secondary)
                 }
@@ -285,6 +287,16 @@ struct MusicSearchView: View {
         request = Request(criteria: criteria, offset: offset); problem = nil
     }
 
+    private var onlineCanAutoPage: Bool {
+        request != nil && request?.criteria == criteria && request == completed && problem == nil && nextOffset != nil
+            && (!tracks.isEmpty || !playlistRows.isEmpty)
+    }
+
+    private func loadMore() {
+        guard onlineCanAutoPage, let nextOffset else { return }
+        loadPage(nextOffset)
+    }
+
     private func isCurrent(_ target: Request) -> Bool {
         !Task.isCancelled && request == target && criteria == target.criteria
     }
@@ -306,8 +318,10 @@ struct MusicSearchView: View {
                 playlistRows.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
                 nextOffset = page.nextOffset
             }
+            AppDiagnostics.shared.record(.search, .pageLoaded, count: target.criteria.kind == .songs ? tracks.count : playlistRows.count)
         } catch {
             guard isCurrent(target) else { return }
+            AppDiagnostics.shared.record(.search, .pageFailed)
             problem = (error as? PlayerIssue)?.message ?? "网络请求失败，请检查连接后重试。"
         }
         completed = target

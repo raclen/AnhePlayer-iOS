@@ -36,6 +36,60 @@ extension View {
     func anheFloatingSurface(radius: CGFloat) -> some View {
         modifier(AnheFloatingSurface(radius: radius))
     }
+
+    func anhePaginationMarker() -> some View {
+        background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: PaginationTail.self, value: geometry.frame(in: .named("anhe-page-viewport")).minY)
+            }
+        }
+    }
+
+    func anheAutoPagination<Scope: Equatable>(enabled: Bool, scope: Scope, load: @escaping () -> Void) -> some View {
+        modifier(AnheAutoPagination(enabled: enabled, scope: scope, load: load))
+    }
+}
+
+private struct PaginationTail: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
+}
+
+private struct AnheAutoPagination<Scope: Equatable>: ViewModifier {
+    let enabled: Bool
+    let scope: Scope
+    let load: () -> Void
+    @State private var tail: CGFloat?
+    @State private var dragEndedAt: TimeInterval?
+
+    func body(content: Content) -> some View {
+        GeometryReader { geometry in
+            content.coordinateSpace(name: "anhe-page-viewport")
+                .simultaneousGesture(DragGesture(minimumDistance: 18).onChanged { _ in
+                    dragEndedAt = nil
+                }.onEnded { gesture in
+                    guard enabled, gesture.translation.height < -18,
+                          abs(gesture.translation.height) > abs(gesture.translation.width) else { return }
+                    dragEndedAt = ProcessInfo.processInfo.systemUptime
+                    consider(tail, viewport: geometry.size.height)
+                })
+                .onPreferenceChange(PaginationTail.self) { value in
+                    tail = value
+                    consider(value, viewport: geometry.size.height)
+                }
+        }
+        .onChange(of: scope) { _ in dragEndedAt = nil }
+        .onChange(of: enabled) { _ in dragEndedAt = nil }
+        .onDisappear { dragEndedAt = nil }
+    }
+
+    private func consider(_ position: CGFloat?, viewport: CGFloat) {
+        // 只消费一次向列表尾部的真实拖动，允许惯性滚动到达页尾。
+        guard enabled, let dragEndedAt, ProcessInfo.processInfo.systemUptime - dragEndedAt <= 1,
+              let position, position >= 0, position < viewport else { return }
+        self.dragEndedAt = nil
+        load()
+    }
 }
 
 private struct AnheFloatingSurface: ViewModifier {

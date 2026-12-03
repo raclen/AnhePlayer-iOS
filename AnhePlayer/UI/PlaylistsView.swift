@@ -61,10 +61,10 @@ struct PlaylistImportView: View {
             switch self { case .playlist: return "原歌单"; case .chart: return "原榜单" }
         }
 
-        func load() async throws -> PlaylistImportPreview {
+        func browse(offset: Int) async throws -> OnlineCollectionPage {
             switch self {
-            case .playlist(let item): return try await PublicPlaylistImport.load(item)
-            case .chart(let item): return try await PublicCharts.load(item)
+            case .playlist(let item): return try await PublicPlaylistImport.browse(item, offset: offset)
+            case .chart(let item): return try await PublicCharts.browse(item, offset: offset)
             }
         }
     }
@@ -83,6 +83,9 @@ struct PlaylistImportView: View {
     @State private var showFilePicker = false
     @State private var request: Task<Void, Never>?
     @State private var problem: String?
+    @State private var pageProblem: String?
+    @State private var nextOffset: Int?
+    @State private var pageScope = 0
     private let onlineItem: OnlineItem?
     private var preview: PlaylistImportPreview? { previews.indices.contains(selectedSheet) ? previews[selectedSheet] : nil }
 
@@ -104,9 +107,9 @@ struct PlaylistImportView: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         if problem != nil && preview == nil && request == nil {
-                            Button("重试") { loadOnline(onlineItem) }
+                            Button("重试") { browse(onlineItem, offset: 0) }
                         }
-                    } footer: { Text("最多预览前 200 首。播放需要支持此平台的洛雪音源。") }
+                    }
                 } else {
                     Picker("导入方式", selection: $input) {
                         ForEach(Input.allCases) { mode in Text(mode.rawValue).tag(mode) }
@@ -136,6 +139,14 @@ struct PlaylistImportView: View {
                             ForEach(preview.tracks.indices, id: \.self) { index in
                                 Button { play(preview.tracks, at: index) } label: { trackLabel(preview.tracks[index]) }
                             }
+                            if request == nil, let onlineItem, let nextOffset {
+                                Button {
+                                    browse(onlineItem, offset: nextOffset)
+                                } label: {
+                                    Label(pageProblem == nil ? "加载更多歌曲" : "重试加载更多", systemImage: "arrow.down.circle")
+                                }.anhePaginationMarker()
+                            }
+                            if let pageProblem { Text(pageProblem).foregroundStyle(.secondary) }
                         } else {
                             ForEach(preview.tracks.prefix(5)) { trackLabel($0) }
                         }
@@ -147,6 +158,7 @@ struct PlaylistImportView: View {
             }
             .scrollContentBackground(.hidden)
             .background(AnheTheme.paper.ignoresSafeArea())
+            .anheAutoPagination(enabled: canAutoPage, scope: pageScope, load: loadMore)
             .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
                 guard input != .link else { return }
                 switch result {
@@ -158,8 +170,8 @@ struct PlaylistImportView: View {
             .onChange(of: address) { _ in resetPreview() }
             .onChange(of: idPlatform) { _ in resetPreview() }
             .onChange(of: selectedSheet) { _ in if previews.count > 1 { resetTarget() } }
-            .onDisappear { request?.cancel() }
-            .task { if let onlineItem, preview == nil, request == nil, problem == nil { loadOnline(onlineItem) } }
+            .onDisappear { request?.cancel(); request = nil }
+            .task { if let onlineItem, preview == nil, request == nil, problem == nil { browse(onlineItem, offset: 0) } }
             .navigationTitle(onlineItem?.pageTitle ?? "导入歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -167,6 +179,15 @@ struct PlaylistImportView: View {
             }
         }
         .tint(AnheTheme.accent)
+    }
+
+    private var canAutoPage: Bool {
+        request == nil && nextOffset != nil && pageProblem == nil && preview?.tracks.isEmpty == false
+    }
+
+    private func loadMore() {
+        guard canAutoPage, let onlineItem, let nextOffset else { return }
+        browse(onlineItem, offset: nextOffset)
     }
 
     @ViewBuilder private var inputSection: some View {
@@ -200,7 +221,9 @@ struct PlaylistImportView: View {
         switch input {
         case .file: return "可导入 \(preview.tracks.count) 首，跳过 \(skipped) 条重复、无效或不支持的曲目。"
         case .m3u: return "已匹配 \(preview.tracks.count) 首，跳过 \(skipped) 条重复、未匹配或不支持的记录。"
-        case .link: return "\(onlineItem?.collectionName ?? "原歌单") \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。"
+        case .link:
+            if let onlineItem { return "已加载 \(preview.tracks.count) 首 · \(onlineItem.collectionName) \(preview.total) 首" }
+            return "原歌单 \(preview.total) 首，本次可导入 \(preview.tracks.count) 首。"
         }
     }
 
@@ -233,6 +256,7 @@ struct PlaylistImportView: View {
 
     private func resetPreview() {
         request?.cancel(); request = nil; previews = []; selectedSheet = 0; problem = nil
+        nextOffset = nil; pageProblem = nil; pageScope &+= 1
     }
 
     private func resetTarget() {
@@ -246,9 +270,29 @@ struct PlaylistImportView: View {
         }
     }
 
-    private func loadOnline(_ item: OnlineItem) {
-        read(failure: "无法读取\(item.pageTitle)，请检查网络后重试。") {
-            [try await item.load()]
+    private func browse(_ item: OnlineItem, offset: Int) {
+        guard request == nil, offset == 0 || offset == nextOffset else { return }
+        pageScope &+= 1
+        pageProblem = nil; problem = nil
+        request = Task { @MainActor in
+            do {
+                let page = try await item.browse(offset: offset)
+                guard !Task.isCancelled else { return }
+                let previous = offset == 0 ? [] : (preview?.tracks ?? [])
+                var seen = Set(previous.map(\.id))
+                let songs = previous + page.tracks.filter { seen.insert($0.id).inserted }
+                previews = [.init(title: preview?.title ?? page.title, tracks: songs, total: max(songs.count, page.total))]
+                nextOffset = page.nextOffset
+                if offset == 0 || previous.isEmpty && name.isEmpty { resetTarget() }
+                AppDiagnostics.shared.record(.discovery, .pageLoaded, count: songs.count)
+            } catch {
+                guard !Task.isCancelled else { return }
+                let message = (error as? PlayerIssue)?.message ?? "无法读取\(item.pageTitle)，请检查网络后重试。"
+                if offset == 0 { problem = message }
+                else { pageProblem = message }
+                AppDiagnostics.shared.record(.discovery, .pageFailed)
+            }
+            request = nil
         }
     }
 

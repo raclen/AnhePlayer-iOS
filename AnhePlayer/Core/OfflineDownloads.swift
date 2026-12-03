@@ -357,8 +357,9 @@ final class OfflineDownloads: ObservableObject {
 
     @discardableResult func start(_ track: Track) -> Bool {
         guard canStart, item(for: track) == nil, OfflineDownloadFiles.canDownload(track) else { return false }
-        let active = Job(track: track), id = active.id
+        let active = Job(track: track), id = active.id, quality = sources.downloadQuality
         job = active
+        AppDiagnostics.shared.record(.downloads, .start)
         failure = nil
         presentationMessage = nil
         task = Task { [weak self] in
@@ -366,17 +367,21 @@ final class OfflineDownloads: ObservableObject {
             defer { self.task = nil; self.job = nil }
             do {
                 try Task.checkCancellation()
-                let address = try await self.sources.playbackAddress(for: track)
+                let address = try await self.sources.downloadAddress(for: track, quality: quality)
                 let staged = try await self.files.stage(track, from: address.url, using: self.session) { [weak self] progress in
                     await self?.update(progress, for: id)
                 }
                 defer { self.files.discard(staged) }
                 let item = try self.files.commit(staged)
                 self.items.insert(item, at: 0)
+                AppDiagnostics.shared.record(.downloads, .success)
                 self.job?.savingPresentation = true
                 await self.savePresentation(for: track)
             } catch {
-                if !Task.isCancelled {
+                if Task.isCancelled {
+                    AppDiagnostics.shared.record(.downloads, .cancelled)
+                } else {
+                    AppDiagnostics.shared.record(.downloads, .failure)
                     self.failure = Failure(track: track, message: (error as? PlayerIssue)?.message ?? "下载失败，请检查网络及设备剩余空间后重试。")
                 }
             }

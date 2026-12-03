@@ -33,7 +33,7 @@ struct WebDAVLocalState: Equatable {
             let tracks = sheet.rows.compactMap(WebDAVBackup.track)
             if sheet.id == WebDAVBackup.favoritesID {
                 let keep = replacing ? favorites.filter { WebDAVBackup.row(for: $0) == nil } : favorites
-                output.favorites = Self.unique(keep + tracks, by: \.id)
+                output.favorites = Self.mergeTracks(keep, with: tracks)
                 continue
             }
             if tracks.isEmpty && !sheet.rows.isEmpty { continue }
@@ -48,7 +48,7 @@ struct WebDAVLocalState: Equatable {
                 playlist.tracks = playlist.tracks.filter { WebDAVBackup.row(for: $0) == nil }
             }
             playlist.webDAVID = sheet.id == playlist.id.uuidString.lowercased() ? nil : sheet.id
-            playlist.tracks = Self.unique(playlist.tracks + tracks, by: \.id)
+            playlist.tracks = Self.mergeTracks(playlist.tracks, with: tracks)
             if let index = output.playlists.firstIndex(where: { $0.id == playlist.id }) { output.playlists[index] = playlist }
             else { output.playlists.append(playlist) }
         }
@@ -61,6 +61,16 @@ struct WebDAVLocalState: Equatable {
         }
         guard output.stations.count <= RadioFavorites.limit else { throw PlayerIssue("合并结果超过 500 个电台收藏，未更改本机。") }
         return output
+    }
+
+    private static func mergeTracks(_ existing: [Track], with incoming: [Track]) -> [Track] {
+        let remoteOrigins = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return unique(existing.map { track in
+            guard let original = remoteOrigins[track.id]?.backupOrigin else { return track }
+            var updated = track
+            updated.backupOrigin = original
+            return updated
+        } + incoming, by: \.id)
     }
 
     private static func unique<T, Key: Hashable>(_ values: [T], by key: KeyPath<T, Key>) -> [T] {

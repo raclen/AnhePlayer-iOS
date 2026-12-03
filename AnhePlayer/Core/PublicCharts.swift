@@ -10,7 +10,7 @@ enum PublicCharts {
     }
 
     static let platforms: [MusicPlatform] = [.kugou, .netease, .qq]
-    private static let pageSize = 50
+    private static let pageSize = OnlineCollectionPage.size
     private static let transport = Web.session(allowsRedirects: false)
     private typealias Object = [String: Any]
 
@@ -39,54 +39,64 @@ enum PublicCharts {
     }
 
     static func load(_ item: Item, using session: URLSession = transport) async throws -> PlaylistImportPreview {
+        // 网易云的榜单 ID 本身就是歌单 ID；QQ 和酷狗的榜单编号不用于普通歌单接口。
+        if item.platform == .netease {
+            guard let id = chartID(item.sourceID) else { throw PlayerIssue("排行榜编号无效。") }
+            return try await NeteasePlaylistImport.load(id, using: session)
+        }
+        var tracks: [Track] = [], seen = Set<String>(), total = 0
+        for offset in stride(from: 0, to: PublicPlaylistImport.limit, by: pageSize) {
+            try Task.checkCancellation()
+            let page = try await browse(item, offset: offset, using: session)
+            if page.tracks.isEmpty, page.total > offset { throw invalid(item.platform) }
+            total = page.total
+            tracks.append(contentsOf: page.tracks.filter { seen.insert($0.id).inserted })
+            if page.nextOffset == nil { break }
+        }
+        try Task.checkCancellation()
+        return .init(title: item.title, tracks: tracks, total: max(total, tracks.count))
+    }
+
+    static func browse(_ item: Item, offset: Int, using session: URLSession = transport) async throws -> OnlineCollectionPage {
+        try OnlineCollectionPage.validate(offset)
         let platform = item.platform
         guard platforms.contains(platform) else { throw PlayerIssue("暂不支持\(platform.title)排行榜。") }
         guard let id = chartID(item.sourceID) else { throw PlayerIssue("排行榜编号无效。") }
-        // 网易云的榜单 ID 本身就是歌单 ID；QQ 和酷狗的榜单编号不用于普通歌单接口。
-        if platform == .netease { return try await NeteasePlaylistImport.load(id, using: session) }
+        if platform == .netease { return try await NeteasePlaylistImport.browse(id, offset: offset, using: session) }
 
-        var tracks: [Track] = [], seen = Set<String>(), total: Int?
-        for offset in stride(from: 0, to: PublicPlaylistImport.limit, by: pageSize) {
-            try Task.checkCancellation()
-            let request: URLRequest
-            if platform == .qq {
-                request = try makeRequest(platform, path: "/v8/fcg-bin/fcg_v8_toplist_cp.fcg", query: [
-                    "format": "json", "topid": id, "page": "detail", "type": "top",
-                    "song_begin": String(offset), "song_num": String(pageSize)
-                ])
-            } else {
-                request = try makeRequest(platform, path: "/api/v3/rank/song", query: [
-                    "rankid": id, "page": String(offset / pageSize + 1), "pagesize": String(pageSize), "version": "9108", "plat": "0"
-                ])
-            }
-            let root = try await read(request, platform: platform, using: session)
-            let reportedTotal: Int?, rows: [Any]?
-            if platform == .qq {
-                if let returnedID = (root["topinfo"] as? Object)?["topID"], chartID(returnedID) != id { throw invalid(platform) }
-                if let returnedOffset = root["song_begin"], count(returnedOffset) != offset { throw invalid(platform) }
-                reportedTotal = count(root["total_song_num"])
-                rows = root["songlist"] as? [Any]
-            } else {
-                let data = root["data"] as? Object
-                reportedTotal = count(data?["total"])
-                rows = data?["info"] as? [Any]
-            }
-            guard let reportedTotal, let rows,
-                  rows.isEmpty ? offset >= reportedTotal : offset < reportedTotal else { throw invalid(platform) }
-            total = reportedTotal
-            if rows.isEmpty { break }
-            let page = rows.prefix(min(pageSize, PublicPlaylistImport.limit - offset)).compactMap { value -> Track? in
-                guard let row = value as? Object else { return nil }
-                if platform == .qq { return QQCatalog.track(from: row["data"] as? Object ?? row) }
-                return KugouKuwoCatalog.track(row, platform: .kugou)
-            }
-            guard !page.isEmpty else { throw invalid(platform) }
-            tracks.append(contentsOf: page.filter { seen.insert($0.id).inserted })
-            // 页号按服务端跨度推进；重复或无效条目不改变下一页的起点。
-            if offset + pageSize >= reportedTotal { break }
+        let request: URLRequest
+        if platform == .qq {
+            request = try makeRequest(platform, path: "/v8/fcg-bin/fcg_v8_toplist_cp.fcg", query: [
+                "format": "json", "topid": id, "page": "detail", "type": "top",
+                "song_begin": String(offset), "song_num": String(pageSize)
+            ])
+        } else {
+            request = try makeRequest(platform, path: "/api/v3/rank/song", query: [
+                "rankid": id, "page": String(offset / pageSize + 1), "pagesize": String(pageSize), "version": "9108", "plat": "0"
+            ])
         }
-        try Task.checkCancellation()
-        return .init(title: item.title, tracks: tracks, total: max(total ?? 0, tracks.count))
+        let root = try await read(request, platform: platform, using: session)
+        let reportedTotal: Int?, rows: [Any]?
+        if platform == .qq {
+            if let returnedID = (root["topinfo"] as? Object)?["topID"], chartID(returnedID) != id { throw invalid(platform) }
+            if let returnedOffset = root["song_begin"], count(returnedOffset) != offset { throw invalid(platform) }
+            reportedTotal = count(root["total_song_num"])
+            rows = root["songlist"] as? [Any]
+        } else {
+            let data = root["data"] as? Object
+            reportedTotal = count(data?["total"])
+            rows = data?["info"] as? [Any]
+        }
+        guard let reportedTotal, let rows,
+              rows.isEmpty ? offset >= reportedTotal : offset < reportedTotal else { throw invalid(platform) }
+        var seen = Set<String>()
+        let page = rows.prefix(pageSize).compactMap { value -> Track? in
+            guard let row = value as? Object else { return nil }
+            if platform == .qq { return QQCatalog.track(from: row["data"] as? Object ?? row) }
+            return KugouKuwoCatalog.track(row, platform: .kugou)
+        }.filter { seen.insert($0.id).inserted }
+        return .init(title: item.title, tracks: page, total: reportedTotal,
+                     nextOffset: OnlineCollectionPage.next(after: offset, rawCount: rows.count, total: reportedTotal))
     }
 
     static func artwork(for item: Item) async throws -> Data? {

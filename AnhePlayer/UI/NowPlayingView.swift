@@ -298,7 +298,9 @@ struct NowPlayingView: View {
         } label: {
             Image(systemName: "list.bullet").font(.body.weight(.semibold))
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-        }.accessibilityLabel(player.isRadio ? "电台队列" : "播放队列")
+        }.simultaneousGesture(TapGesture().onEnded {
+            AppDiagnostics.shared.record(.player, .queueOpen, count: player.queue.count, index: player.index)
+        }).accessibilityLabel(player.isRadio ? "电台队列" : "播放队列")
         SleepTimerMenu()
         if player.isRadio {
             Button {

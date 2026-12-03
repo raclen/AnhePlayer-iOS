@@ -39,12 +39,17 @@ struct CatalogPage {
 }
 
 struct Track: Identifiable, Codable, Equatable, Sendable {
+    struct BackupOrigin: Codable, Equatable, Sendable {
+        let platform, id: String
+    }
+
     let source: String
     let sourceId: String
     let title: String
     let artist: String
     let seconds: Int
     let sourceData: MusicInfo?
+    var backupOrigin: BackupOrigin? = nil
     var id: String { "\(source)_\(sourceId)" }
     var isRadio: Bool { source == "radio" }
     var isLocal: Bool { source == "local" }

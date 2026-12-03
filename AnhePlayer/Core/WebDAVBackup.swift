@@ -98,10 +98,11 @@ struct WebDAVBackup {
     }
 
     static func rowKey(_ row: Row) -> String? {
-        guard let platform = safeKey(row["platform"]), let id = safeKey(row["id"]) else { return nil }
-        let key = MusicPlatform(rawValue: platform).flatMap { trackID(id, for: $0) }
-            ?? (platform == radioPlatform ? UUID(uuidString: id)?.uuidString.lowercased() : nil) ?? id
-        return "\(platform)\u{0}\(key)"
+        if let (platform, id, _) = origin(row), !text(row["title"] ?? row["name"], limit: 500).isEmpty {
+            return "\(platform.rawValue)\u{0}\(id)"
+        }
+        if let station = station(row) { return "\(radioPlatform)\u{0}\(station.id.uuidString.lowercased())" }
+        return nil
     }
 
     static func playlistName(_ raw: String) -> String {
@@ -110,8 +111,8 @@ struct WebDAVBackup {
     }
 
     static func track(_ row: Row) -> Track? {
-        guard let source = identifier(row["platform"]), let platform = MusicPlatform(rawValue: source),
-              let rawID = identifier(row["id"]), let id = trackID(rawID, for: platform) else { return nil }
+        guard let (platform, id, original) = origin(row) else { return nil }
+        let source = platform.rawValue
         let title = text(row["title"] ?? row["name"], limit: 500)
         guard !title.isEmpty else { return nil }
         let singer = text(row["artist"] ?? row["singer"], limit: 500)
@@ -136,7 +137,8 @@ struct WebDAVBackup {
                              hash: platform == .kugou ? id : nil,
                              qishui: platform == .qishui ? .init(artists: [], duration: seconds > 0 ? Double(seconds) : nil) : nil,
                              lxFile: details)
-        return .init(source: source, sourceId: id, title: title, artist: singer, seconds: seconds, sourceData: info)
+        return .init(source: source, sourceId: id, title: title, artist: singer, seconds: seconds, sourceData: info,
+                     backupOrigin: original.platform == source && original.id == id ? nil : original)
     }
 
     static func row(for track: Track) -> Row? {
@@ -144,6 +146,12 @@ struct WebDAVBackup {
         let info = track.sourceData
         var row: Row = ["platform": track.source, "id": id, "title": track.title, "artist": track.artist,
                         "duration": track.seconds, "album": info?.meta.albumName ?? "", "songmid": info?.songmid ?? id]
+        if let original = track.backupOrigin,
+           let restored = origin(["platform": original.platform, "id": original.id, "source": track.source]),
+           restored.0 == platform, restored.1 == id {
+            row["platform"] = original.platform; row["id"] = original.id
+            if alias(original.platform) == nil { row["source"] = track.source }
+        }
         row["artwork"] = coverURL(info?.meta.picUrl, for: platform)
         row["albumId"] = info?.meta.albumId
         row["hash"] = info?.hash; row["mid"] = info?.mid; row["musicId"] = info?.musicId
@@ -198,10 +206,43 @@ struct WebDAVBackup {
         identifier(value).flatMap { QQCatalog.validMID($0) ? $0 : nil }
     }
 
+    private static func excluded(_ value: String) -> Bool {
+        let key = value.lowercased()
+        return ["local", "本地", "本地音乐", radioPlatform, "kg_concept", "qsvip", "qq svip"].contains(key)
+            || value.contains("概念")
+    }
+
+    private static func alias(_ value: String) -> String? {
+        let key = value.lowercased()
+        guard !excluded(key) else { return nil }
+        if ["wy", "netease", "163", "网易音乐"].contains(key) || key.hasSuffix("-wy") || key.contains("网易云") || key.contains("小芸") { return "wy" }
+        if ["tx", "qq", "yqq", "qqmusic", "tencent"].contains(key) || key.hasSuffix("-tx") || key.contains("qq音乐") || key.contains("qq 音乐") || key.contains("腾讯音乐") || key.contains("小秋") { return "tx" }
+        if ["kg", "kugou"].contains(key) || key.hasSuffix("-kg") || key.contains("酷狗") || key.contains("小枸") { return "kg" }
+        if ["kw", "kuwo"].contains(key) || key.hasSuffix("-kw") || key.contains("酷我") || key.contains("小蜗") { return "kw" }
+        if ["qs", "qishui", "soda"].contains(key) || key.hasSuffix("-qs") || key.hasSuffix("-qishui") || key.contains("汽水") { return "qs" }
+        if ["mg", "migu"].contains(key) || key.hasSuffix("-mg") || key.contains("咪咕") || key.contains("小蜜") { return "mg" }
+        return nil
+    }
+
+    private static func origin(_ row: Row) -> (MusicPlatform, String, Track.BackupOrigin)? {
+        guard let rawID = safeKey(row["id"]) else { return nil }
+        let rawPlatform = identifier(row["platform"]) ?? "", source = identifier(row["source"]) ?? ""
+        guard !excluded(rawPlatform), !excluded(source), rawPlatform.isEmpty || safeKey(rawPlatform) != nil else { return nil }
+        let parts = rawID.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+        let prefix = parts.count == 2 ? String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        guard !excluded(prefix) else { return nil }
+        let prefixCode = alias(prefix)
+        let declared = [alias(rawPlatform), prefixCode, alias(source)].compactMap { $0 }
+        let candidate = prefixCode != nil ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : rawID
+        guard Set(declared).count == 1, let code = declared.first, let platform = MusicPlatform(rawValue: code),
+              let id = trackID(candidate, for: platform) else { return nil }
+        return (platform, id, .init(platform: rawPlatform.isEmpty ? (prefix.isEmpty ? code : prefix) : rawPlatform, id: rawID))
+    }
+
     private static func trackID(_ id: String, for platform: MusicPlatform) -> String? {
         switch platform {
         case .netease, .qishui: return digits(id)
-        case .kuwo: return digits(id.hasPrefix("MUSIC_") ? String(id.dropFirst(6)) : id)
+        case .kuwo: return digits(id.lowercased().hasPrefix("music_") ? String(id.dropFirst(6)) : id)
         case .kugou: return KugouKuwoCatalog.isHash(id) ? id.lowercased() : nil
         case .qq: return qqID(id)
         }

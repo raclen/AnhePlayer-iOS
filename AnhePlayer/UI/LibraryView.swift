@@ -11,7 +11,7 @@ private enum ListeningCollection: Hashable {
 
 struct LibraryView: View {
     private enum Destination: Hashable {
-        case home, search, sources, presentation, backup, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
+        case home, search, sources, presentation, backup, diagnostics, about, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
 
         var label: (title: String, icon: String) {
             switch self {
@@ -20,6 +20,8 @@ struct LibraryView: View {
             case .sources: return ("洛雪音源", "waveform.path.ecg")
             case .presentation: return ("歌词与封面", "text.quote")
             case .backup: return ("备份与同步", "externaldrive.badge.icloud")
+            case .diagnostics: return ("日志与错误排查", "waveform.path.ecg.rectangle")
+            case .about: return ("关于", "info.circle")
             case .charts: return ("排行榜", "chart.bar")
             case .popularPlaylists: return ("热门歌单", "music.note.list")
             case .radio: return ("在线电台", "radio")
@@ -27,6 +29,20 @@ struct LibraryView: View {
             case .downloads: return ("已下载", "arrow.down.circle")
             case .collection(let collection): return (collection.title, collection.symbol)
             case .playlists, .playlist(_): return ("我的歌单", "music.note.list")
+            }
+        }
+
+        var diagnosticArea: AppDiagnostics.Area {
+            switch self {
+            case .home: return .home
+            case .search: return .search
+            case .sources: return .source
+            case .backup: return .backup
+            case .presentation, .diagnostics, .about: return .settings
+            case .charts, .popularPlaylists: return .discovery
+            case .radio: return .radio
+            case .downloads: return .downloads
+            case .localMusic, .collection, .playlists, .playlist: return .library
             }
         }
     }
@@ -55,6 +71,7 @@ struct LibraryView: View {
                     .toolbar { drawerToolbar(for: nil) }
                     .navigationDestination(for: Destination.self) { destination in
                         page(for: destination)
+                            .onAppear { AppDiagnostics.shared.record(destination.diagnosticArea, .page) }
                             .toolbar { drawerToolbar(for: destination) }
                             .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
                     }
@@ -125,6 +142,10 @@ struct LibraryView: View {
                         shortcut(.presentation)
                         Divider().padding(.leading, 52)
                         shortcut(.backup)
+                        Divider().padding(.leading, 52)
+                        shortcut(.diagnostics)
+                        Divider().padding(.leading, 52)
+                        shortcut(.about)
                     }
                     .padding(.horizontal, 12)
                     .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 20))
@@ -226,6 +247,8 @@ struct LibraryView: View {
         case .sources: SourcesView(incomingSource: $incomingSource)
         case .presentation: SongPresentationSettings()
         case .backup: WebDAVSettingsView()
+        case .diagnostics: DiagnosticsView()
+        case .about: AboutView()
         case .charts: ChartsView()
         case .popularPlaylists: PopularPlaylistsView()
         case .radio: RadioView()
@@ -305,7 +328,7 @@ struct LibraryView: View {
                     drawerGroup("导航", [.home, .search])
                     drawerGroup("在线发现", [.charts, .popularPlaylists, .radio])
                     drawerGroup("我的音乐", [.localMusic, .downloads, .collection(.favorites), .collection(.recent), .playlists])
-                    drawerGroup("设置", [.sources, .presentation, .backup])
+                    drawerGroup("设置", [.sources, .presentation, .backup, .diagnostics, .about])
                 }.padding(12)
             }
         }
@@ -591,6 +614,7 @@ private struct ListeningCollectionView: View {
 
 struct QueueView: View {
     @EnvironmentObject private var player: Player
+    @State private var loggedDrag = false
     var body: some View {
         List {
             if player.queue.isEmpty { Text("播放队列为空").foregroundStyle(.secondary) }
@@ -621,6 +645,14 @@ struct QueueView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .onAppear {
+            AppDiagnostics.shared.record(.player, .queueRows, count: player.queue.count, index: player.index)
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 16).onChanged { value in
+            guard !loggedDrag, abs(value.translation.height) > abs(value.translation.width) else { return }
+            loggedDrag = true
+            AppDiagnostics.shared.record(.player, .queueDrag, count: player.queue.count, index: player.index)
+        }.onEnded { _ in loggedDrag = false })
         .navigationTitle(player.isRadio ? "电台队列" : "播放队列").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -703,7 +735,10 @@ private struct SourcesView: View {
                 Picker("默认播放音质", selection: Binding(get: { sources.preferredQuality }, set: { sources.setPreferredQuality($0) })) {
                     ForEach(PlaybackQuality.allCases) { quality in Text(quality.title).tag(quality) }
                 }
-            } footer: { Text("取流时优先使用所选音质，再匹配曲目和音源都支持的音质。不会重播当前歌曲；已预载的歌曲仍使用原音质。") }
+                Picker("下载音质", selection: Binding(get: { sources.downloadQuality }, set: { sources.setDownloadQuality($0) })) {
+                    ForEach(PlaybackQuality.allCases) { quality in Text(quality.title).tag(quality) }
+                }
+            } header: { Text("音质") }
             if sources.unreadableStore {
                 Section {
                     Button("清除损坏的音源数据", role: .destructive) { pendingRemoval = nil; confirmRemove = true }

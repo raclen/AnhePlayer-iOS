@@ -196,13 +196,19 @@ final class WebDAVSync: ObservableObject {
         needsLaterSync = !satisfiesAutoSync && (needsLaterSync || autoTask != nil)
         autoTask?.cancel(); autoTask = nil
         operation = title; message = nil; problem = nil
+        AppDiagnostics.shared.record(.backup, .start)
         Task {
             defer {
                 operation = nil
                 if needsLaterSync { scheduleAuto() }
             }
-            do { message = try await work() }
-            catch { show(error) }
+            do {
+                message = try await work()
+                AppDiagnostics.shared.record(.backup, .success)
+            } catch {
+                AppDiagnostics.shared.record(.backup, .failure)
+                show(error)
+            }
         }
     }
 

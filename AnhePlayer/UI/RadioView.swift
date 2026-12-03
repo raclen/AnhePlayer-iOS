@@ -380,8 +380,6 @@ private struct RadioStationBrowser: View {
     @State private var mode: Mode
     @State private var favoriteQuery = ""
     @State private var favoriteRevision = 0
-    @State private var tail: CGFloat?
-    @State private var wantsNextPage = false
     @FocusState private var editing: Bool
     @Binding var query: String
     let directory: [RadioStation]
@@ -414,8 +412,7 @@ private struct RadioStationBrowser: View {
 
     var body: some View {
         let favoriteRequest: Int? = isFavoriteMode ? favoriteRevision : nil
-        GeometryReader { geometry in
-            List {
+        List {
                 Section {
                     Picker("电台列表范围", selection: $mode) {
                         Text("全部").tag(Mode.directory)
@@ -448,19 +445,10 @@ private struct RadioStationBrowser: View {
                     if isFavoriteMode { Text("\(visible.count) 个电台") }
                     else { Text("已加载 \(directory.count) 个") }
                 }
-            }
-            .anheLibraryListStyle()
-            .coordinateSpace(name: "radio-browser-list")
-            .scrollDismissesKeyboard(.interactively)
-            .simultaneousGesture(DragGesture(minimumDistance: 15).onEnded { gesture in
-                wantsNextPage = autoPaging && gesture.translation.height < -15 && abs(gesture.translation.height) > abs(gesture.translation.width)
-                considerNextPage(at: tail, viewport: geometry.size.height)
-            })
-            .onPreferenceChange(RadioBrowseTail.self) { value in
-                tail = value
-                considerNextPage(at: value, viewport: geometry.size.height)
-            }
         }
+        .anheLibraryListStyle()
+        .scrollDismissesKeyboard(.interactively)
+        .anheAutoPagination(enabled: autoPaging, scope: query, load: loadMore)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -476,9 +464,7 @@ private struct RadioStationBrowser: View {
                 }
             }
         }
-        .onChange(of: mode) { _ in editing = false; wantsNextPage = false }
-        .onChange(of: query) { _ in wantsNextPage = false }
-        .onChange(of: loading) { _ in wantsNextPage = false }
+        .onChange(of: mode) { _ in editing = false }
         .task(id: favoriteRequest) {
             if favoriteRequest != nil { await favorites.refreshMetadata() }
         }
@@ -511,27 +497,12 @@ private struct RadioStationBrowser: View {
         }
         if !loading && hasMore {
             Button(action: loadMore) { Label("加载更多电台", systemImage: "arrow.down.circle") }
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.preference(key: RadioBrowseTail.self, value: geometry.frame(in: .named("radio-browser-list")).minY)
-                    }
-                }
+                .anhePaginationMarker()
         } else if !loading && error == nil && !directory.isEmpty {
             Text("已加载全部匹配电台").font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    private func considerNextPage(at position: CGFloat?, viewport: CGFloat) {
-        // 必须发生用户向下浏览，且触到列表尾部；首屏出现、切换标签或分页完成不续触发。
-        guard wantsNextPage, autoPaging, let position, position >= 0, position < viewport else { return }
-        wantsNextPage = false
-        loadMore()
-    }
-}
-
-private struct RadioBrowseTail: PreferenceKey {
-    static let defaultValue: CGFloat? = nil
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
 }
 
 private struct RadioSettingsView: View {

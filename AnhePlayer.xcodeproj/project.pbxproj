@@ -6,6 +6,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A46EFB9CC3884CEB815ECD01 /* AppDiagnostics.swift */ = {isa = PBXBuildFile; fileRef = A46EFB9CC3884CEB815ECD03 /* AppDiagnostics.swift */; };
+		A46EFB9CC3884CEB815ECD02 /* SupportViews.swift */ = {isa = PBXBuildFile; fileRef = A46EFB9CC3884CEB815ECD04 /* SupportViews.swift */; };
 		FA48852C44BBB87C4E439569 /* AnhePlayerApp.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 68EF9607C4B487C28DB2F97C /* AnhePlayerApp.swift */;
@@ -174,6 +176,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A46EFB9CC3884CEB815ECD03 /* AppDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDiagnostics.swift; sourceTree = "<group>"; };
+		A46EFB9CC3884CEB815ECD04 /* SupportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportViews.swift; sourceTree = "<group>"; };
 		68EF9607C4B487C28DB2F97C /* AnhePlayerApp.swift */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -465,6 +469,7 @@
 				F38182AD00BD435D8DEA0003 /* WebDAVLocalState.swift */,
 				F38182AD00BD435D8DEA0004 /* WebDAVSync.swift */,
 				17D19EC8C94CD3EB755A2493 /* Catalog.swift */,
+				A46EFB9CC3884CEB815ECD03 /* AppDiagnostics.swift */,
 				08D2ECE9DFA04B6A8C4ACB21 /* ListeningLibrary.swift */,
 				8D972B7E48C54A3DBCE9D6AF /* PlaybackOrder.swift */,
 				07ABAB9D997341B792020B9A /* KugouKuwoCatalog.swift */,
@@ -516,6 +521,7 @@
 				1A93D48E5BC640708E210003 /* SongMatchPicker.swift */,
 				F38182AD00BD435D8DEA0005 /* WebDAVSettingsView.swift */,
 				BB52CB3BCD8C48B9AD751982 /* AnheTheme.swift */,
+				A46EFB9CC3884CEB815ECD04 /* SupportViews.swift */,
 				03BB7E95D8125CE8A359BAEC /* LibraryView.swift */,
 				24D6352926BF452783F7152B /* MusicSearchView.swift */,
 				FF07E14863A449C6BD2AFE0C /* NowPlayingView.swift */,
@@ -622,6 +628,8 @@
 				F38182AD00BD435D8DED0005 /* WebDAVSettingsView.swift */,
 				FA48852C44BBB87C4E439569 /* AnhePlayerApp.swift */,
 				0DC617D57E6E66208F003854 /* Catalog.swift */,
+				A46EFB9CC3884CEB815ECD01 /* AppDiagnostics.swift */,
+				A46EFB9CC3884CEB815ECD02 /* SupportViews.swift */,
 				BC08E27C24B5412CA0652251 /* ListeningLibrary.swift */,
 				7661AFE091994AD8BD92F9E3 /* PlaybackOrder.swift */,
 				695BC2BE449741EDBF722FE6 /* KugouKuwoCatalog.swift */,
@@ -693,11 +701,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 25;
+				CURRENT_PROJECT_VERSION = 26;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.13;
+				MARKETING_VERSION = 0.1.14;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -712,11 +720,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 25;
+				CURRENT_PROJECT_VERSION = 26;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.13;
+				MARKETING_VERSION = 0.1.14;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

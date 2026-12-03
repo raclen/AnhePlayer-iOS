@@ -245,6 +245,7 @@ final class Player: ObservableObject {
     }
 
     private func loadQueue(_ entries: [QueueEntry], at position: Int, autoplay: Bool, resumeAt seconds: Double = 0) {
+        if autoplay { AppDiagnostics.shared.record(isRadio ? .radio : .player, .play, count: entries.count, index: position) }
         cancelRadioRecovery()
         if entries.isEmpty { offlineOnly = false }
         if case .endOfTrack(let expected)? = sleepTimer, !entries.indices.contains(position) || entries[position].id != expected {
@@ -569,6 +570,7 @@ final class Player: ObservableObject {
                 guard self.generation == token, !Task.isCancelled else { return }
                 self.fetch = nil
                 guard self.nextToLoad == entry.id, let position = self.position(of: entry.id) else { self.fill(); return }
+                AppDiagnostics.shared.record(self.isRadio ? .radio : .player, .resolveFailed, count: self.queue.count, index: position)
                 let message = (error as? PlayerIssue)?.message ?? (entry.track.isRadio ? "无法连接直播电台，请重试。" : "歌曲解析失败，请重试。")
                 self.deferredError = message
                 if self.audio.items().isEmpty {
@@ -630,6 +632,7 @@ final class Player: ObservableObject {
         fill(); updateStatus()
     }
     private func stopWithError(_ message: String) {
+        AppDiagnostics.shared.record(isRadio ? .radio : .player, .playbackFailed, count: queue.count, index: index)
         cancelRadioRecovery()
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
         pendingSeek = nil; resumePoint?.inFlight = false
@@ -774,6 +777,7 @@ final class Player: ObservableObject {
         if !track.isRadio, let item, audio.timeControlStatus == .playing, pendingSeek == nil, actualTime.isFinite, actualTime > 0,
            item !== recordedItem, let active = resolved[ObjectIdentifier(item)], active.entryID == currentEntry?.id {
             recordedItem = item
+            AppDiagnostics.shared.record(.player, .playing, count: queue.count, index: index)
             listening.recordPlayback(track)
         }
         var info: [String: Any] = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,

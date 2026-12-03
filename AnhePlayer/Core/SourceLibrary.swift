@@ -23,6 +23,7 @@ final class SourceLibrary: ObservableObject {
     @Published private(set) var activity: Activity?
     @Published private(set) var feedback: Feedback?
     @Published private(set) var preferredQuality: PlaybackQuality
+    @Published private(set) var downloadQuality: PlaybackQuality
     var busy: Bool { activity != nil }
     var activeID: UUID? { name == nil ? nil : store.activeID }
     var savedSources: [SourceSummary] {
@@ -36,6 +37,7 @@ final class SourceLibrary: ObservableObject {
     private let downloadSession: URLSession
     private let preferences: UserDefaults
     private static let qualityKey = "preferred-playback-quality"
+    private static let downloadQualityKey = "preferred-download-quality"
     private static let maximumSources = 8
 
     struct SourceSummary: Identifiable {
@@ -72,12 +74,19 @@ final class SourceLibrary: ObservableObject {
         self.downloadSession = downloadSession
         self.preferences = preferences
         preferredQuality = preferences.string(forKey: Self.qualityKey).flatMap(PlaybackQuality.init(rawValue:)) ?? .high
+        downloadQuality = preferences.string(forKey: Self.downloadQualityKey).flatMap(PlaybackQuality.init(rawValue:)) ?? .high
     }
 
     func setPreferredQuality(_ quality: PlaybackQuality) {
         guard quality != preferredQuality else { return }
         preferences.set(quality.rawValue, forKey: Self.qualityKey)
         preferredQuality = quality
+    }
+
+    func setDownloadQuality(_ quality: PlaybackQuality) {
+        guard quality != downloadQuality else { return }
+        preferences.set(quality.rawValue, forKey: Self.downloadQualityKey)
+        downloadQuality = quality
     }
 
     private func location() throws -> URL {
@@ -141,6 +150,7 @@ final class SourceLibrary: ObservableObject {
         guard !busy else { reportFailure("当前正在处理另一个音源，请稍后重试。"); return }
         guard !unreadableStore else { reportFailure("音源列表不可读取，请先处理损坏的音源数据。"); return }
         feedback = nil; activity = initialActivity; defer { activity = nil }
+        AppDiagnostics.shared.record(.source, initialActivity == .reading ? .importFile : .importLink)
         do {
             let saved = try await load()
             var updated = store
@@ -154,12 +164,17 @@ final class SourceLibrary: ObservableObject {
             }
             updated.activeID = entry.id
             activity = .validating
+            AppDiagnostics.shared.record(.source, .activate)
             try await activate(entry.source, saving: updated)
             feedback = .imported
+            AppDiagnostics.shared.record(.source, .success)
         } catch { reportFailure((error as? PlayerIssue)?.message ?? "无法保存音源；原有音源未更改。") }
     }
 
-    func reportFailure(_ message: String) { feedback = .failure(message) }
+    func reportFailure(_ message: String) {
+        AppDiagnostics.shared.record(.source, .failure)
+        feedback = .failure(message)
+    }
 
     private func prepare(_ saved: SourceScript) async throws -> LXRuntime {
         guard let bridgeURL else { throw PlayerIssue("安装包缺少音源桥。") }
@@ -224,13 +239,20 @@ final class SourceLibrary: ObservableObject {
         if track.source == "demo", let url = Bundle.main.url(forResource: track.sourceId, withExtension: "m4a") {
             return PlaybackAddress(url: url, upgradedToHTTPS: false)
         }
+        return try await resolveOnline(track, quality: preferredQuality)
+    }
+
+    func downloadAddress(for track: Track, quality: PlaybackQuality) async throws -> PlaybackAddress {
+        try await resolveOnline(track, quality: quality)
+    }
+
+    private func resolveOnline(_ track: Track, quality: PlaybackQuality) async throws -> PlaybackAddress {
         guard let info = track.sourceData, info.source == track.source, let platform = MusicPlatform(rawValue: info.source) else {
             throw PlayerIssue("无法识别歌曲来源。")
         }
         await restore()
         try Task.checkCancellation()
         guard let runtime else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入支持\(platform.title)的音源脚本。") }
-        let quality = preferredQuality
         do { return try await runtime.resolve(info, preferredQuality: quality) }
         catch {
             // 切换关闭旧运行时可能取消正在取流的请求；如果仍需播放，用新的音源再解析一次。
