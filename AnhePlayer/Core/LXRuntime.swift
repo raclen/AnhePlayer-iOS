@@ -57,14 +57,16 @@ final class LXRuntime {
                     } else { reply(ok ? .success(value) : .failure(PlayerIssue(value))) }
                 }
             }
-            let http: @convention(block) (String, String, String) -> Void = { [weak runtime] in runtime?.http($0, $1, $2) }
+            let http: @convention(block) (String, String, String, String) -> Void = { [weak runtime] id, url, options, owner in
+                runtime?.http(id, url, options, owner: owner)
+            }
             let cancel: @convention(block) (String) -> Void = { [weak runtime] id in
                 runtime?.requests.removeValue(forKey: id)?.cancel(); runtime?.timers.removeValue(forKey: id)?.cancel()
             }
-            let timer: @convention(block) (String, Double) -> Void = { [weak runtime] id, delay in
+            let timer: @convention(block) (String, Double, String) -> Void = { [weak runtime] id, delay, owner in
                 guard let runtime else { return }
                 let item = DispatchWorkItem { [weak runtime] in
-                    runtime?.timers[id] = nil; runtime?.invoke("tick", [id])
+                    runtime?.timers[id] = nil; runtime?.invoke("tick", [id, owner], owner: owner)
                 }
                 runtime.timers[id] = item
                 runtime.queue.asyncAfter(deadline: .now() + delay / 1000, execute: item)
@@ -90,7 +92,7 @@ final class LXRuntime {
     func resolve(_ info: MusicInfo, preferredQuality: PlaybackQuality = .high) async throws -> PlaybackAddress {
         let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
         let id = UUID().uuidString
-        let text = try await perform(id: id, seconds: 35) { runtime in runtime.invoke("resolve", [id, json, preferredQuality.rawValue]) }
+        let text = try await perform(id: id, seconds: 35) { runtime in runtime.invoke("resolve", [id, json, preferredQuality.rawValue], owner: id) }
         return try Web.playbackAddress(text)
     }
 
@@ -104,15 +106,17 @@ final class LXRuntime {
         }
     }
 
-    private func invoke(_ name: String, _ args: [Any]) {
-        bridge?.invokeMethod(name, withArguments: args)
-        if let context, context.exception != nil {
-            context.exception = nil
-            pending.removeValue(forKey: "init")?(.failure(PlayerIssue("脚本在初始化回调中出错，请检查音源版本或兼容性。")))
-        }
+    private func invoke(_ name: String, _ args: [Any], owner: String) {
+        let result = bridge?.invokeMethod(name, withArguments: args)
+        // reply/tick 返回 false 表示 JS 已拦住同步异常；原生调用异常也只结束其所属等待。
+        let failed = context?.exception != nil || result == nil || (result?.isBoolean == true && result?.toBool() == false)
+        context?.exception = nil
+        guard failed, !owner.isEmpty else { return }
+        let message = owner == "init" ? "脚本在初始化回调中出错，请检查音源版本或兼容性。" : "音源回调出错，请重试或更换脚本。"
+        pending.removeValue(forKey: owner)?(.failure(PlayerIssue(message)))
     }
 
-    private func http(_ id: String, _ url: String, _ json: String) {
+    private func http(_ id: String, _ url: String, _ json: String, owner: String) {
         let session = self.session
         requests[id] = Task { [weak self] in
             var response = "", message = ""
@@ -124,10 +128,10 @@ final class LXRuntime {
                 let packet: [String: Any] = ["body": body, "headers": headers, "statusCode": http.statusCode, "statusMessage": HTTPURLResponse.localizedString(forStatusCode: http.statusCode)]
                 response = String(decoding: try JSONSerialization.data(withJSONObject: packet), as: UTF8.self)
             } catch { message = (error as? PlayerIssue)?.message ?? "音源网络请求失败。" }
-            let args = [id, message, response]
+            let args = [id, message, response, owner]
             self?.queue.async { [weak self] in
                 guard let self, self.requests.removeValue(forKey: id) != nil else { return }
-                self.invoke("reply", args)
+                self.invoke("reply", args, owner: owner)
             }
         }
     }

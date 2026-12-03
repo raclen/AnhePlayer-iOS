@@ -10,10 +10,18 @@ const info = { source: 'wy', id: 'wy_9007199254740993', songmid: '90071992547409
 
 function runtime(extra = {}) {
   const ctx = vm.createContext({}), finished = [], http = [], ticks = [], cancelled = []
-  const bridge = vm.runInContext(bootstrap, ctx)({
-    finish: (...args) => finished.push(args), http: (...args) => http.push(args), timer: id => ticks.push(id),
+  const owners = new Map()
+  const js = vm.runInContext(bootstrap, ctx)({
+    finish: (...args) => finished.push(args),
+    http: (...args) => { http.push(args); owners.set(args[0], args[3]) },
+    timer: (id, _, owner) => { ticks.push(id); owners.set(id, owner) },
     cancel: id => cancelled.push(id), ...extra
   }, { name: '测试', rawScript: fixture })
+  const bridge = {
+    ...js,
+    reply(id, error, packet) { return js.reply(id, error, packet, owners.get(id)) },
+    tick(id) { return js.tick(id, owners.get(id)) }
+  }
   return { bridge, ctx, finished, http, ticks, cancelled, run: code => vm.runInContext(code, ctx) }
 }
 
@@ -26,6 +34,61 @@ test('异步初始化、网易云参数、音质交集、请求/回调以及 mus
   assert.deepEqual(JSON.parse(json).form, { id: '9007199254740993', type: '128k' })
   r.bridge.reply(id, '', JSON.stringify({ statusCode: 200, body: { url: 'https://media.invalid/song' } }))
   await result; assert.deepEqual(r.finished[1], ['song-1', true, 'https://media.invalid/song'])
+})
+
+function callbackFixture(handler) {
+  const r = runtime()
+  r.run(`lx.on('request', ${handler});
+    lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })`)
+  return r
+}
+
+test('HTTP 错误页触发回调异常，同步告知宿主，不影响并行成功或纯文本响应', async () => {
+  const r = callbackFixture(`() => new Promise(resolve => {
+    lx.request('https://fixture.invalid/source', {}, (_, response, body) => {
+      resolve(response.statusCode === 404 ? body : JSON.parse(body).url)
+    })
+  })`)
+  void r.bridge.resolve('bad', JSON.stringify(info))
+  const parallel = r.bridge.resolve('parallel', JSON.stringify(info))
+  const plain = r.bridge.resolve('plain', JSON.stringify(info))
+  const [bad, good, text] = r.http
+  assert.deepEqual(r.http.map(args => args[3]), ['bad', 'parallel', 'plain'])
+  const respond = (id, statusCode, body) => r.bridge.reply(id, '', JSON.stringify({ statusCode, body }))
+  assert.equal(respond(bad[0], 500, 'Internal Server Error'), false)
+  assert.equal(respond(bad[0], 500, 'Internal Server Error'), true)
+  assert.equal(respond(good[0], 200, '{"url":"https://fixture.invalid/good"}'), true)
+  assert.equal(respond(text[0], 404, 'https://fixture.invalid/text'), true)
+  await Promise.all([parallel, plain])
+  assert.deepEqual(r.finished, [['init', true, ''], ['parallel', true, 'https://fixture.invalid/good'], ['plain', true, 'https://fixture.invalid/text']])
+})
+
+test('异步回调拒绝和 HTTP 回调建立的定时器都保留请求归属', async () => {
+  const r = callbackFixture(`({ info }) => new Promise(() => {
+    lx.request('https://fixture.invalid/source', {}, info.musicInfo.id === 'async'
+      ? async () => { throw Error('不要回显的正文') }
+      : () => setTimeout(() => { throw Error('不要回显的定时器异常') }, 0))
+  })`)
+  void r.bridge.resolve('timer', JSON.stringify(info))
+  void r.bridge.resolve('async', JSON.stringify({ ...info, id: 'async' }))
+  for (const [id] of r.http) assert.equal(r.bridge.reply(id, '', '{"body":{}}'), true)
+  assert.equal(r.ticks.length, 1)
+  assert.equal(r.bridge.tick(r.ticks[0]), false)
+  assert.equal(r.bridge.tick(r.ticks[0]), true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(r.finished, [['init', true, ''], ['async', false, '音源回调出错，请重试或更换脚本。']])
+})
+
+test('初始化回调同步抛错优先于已发出的就绪消息', () => {
+  const r = runtime()
+  r.run(`setTimeout(() => {
+    lx.on('request', () => 'https://fixture.invalid/song')
+    lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'] } } })
+    throw Error('不要回显的异常')
+  }, 0)`)
+  // Swift 在处理已排队的就绪消息前检查此失败标志。
+  assert.equal(r.bridge.tick(r.ticks[0]), false)
+  assert.deepEqual(r.finished, [['init', true, '']])
 })
 
 test('先声明能力，后异步注册解析回调，只在两者都就绪时确认初始化', () => {

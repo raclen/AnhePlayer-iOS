@@ -14,7 +14,32 @@
     return order.find(quality => available.includes(quality))
   }
   let serial = 0, handler, capabilities, initialized = false, readySent = false
+  let activeOwner = ''
   const next = () => String(++serial)
+  const ownerForCallback = () => activeOwner || (readySent ? '' : 'init')
+  const callbackFailure = owner => owner === 'init'
+    ? '脚本在初始化回调中出错，请检查音源版本或兼容性。'
+    : '音源回调出错，请重试或更换脚本。'
+
+  // 只在同步调用期间设置归属，HTTP 和定时器注册时保存下来，不会串到另一首歌。
+  function withOwner(owner, run) {
+    const previous = activeOwner
+    activeOwner = owner
+    try { return run() } finally { activeOwner = previous }
+  }
+  function dispatchCallback(owner, run) {
+    try {
+      const result = withOwner(owner, run)
+      if (result != null && typeof result.then === 'function') {
+        Promise.resolve(result).catch(() => { if (owner) host.finish(owner, false, callbackFailure(owner)) })
+      }
+      return true
+    } catch (_) {
+      // Swift 立即结束所属请求。在初始化阶段，这也优先于同步回调里已排队的就绪消息。
+      return false
+    }
+  }
+
   function fail(message) { throw new Error(message) }
   function finishInitIfReady() {
     // 声明和注册可以分别由不同的异步回调完成。
@@ -106,7 +131,7 @@
       if (typeof callback !== 'function' || callbacks.size >= 24) fail('音源请求无效或过多')
       const id = next(), json = JSON.stringify(options || {})
       if (json.length > 2 * 1024 * 1024) fail('音源请求过大')
-      callbacks.set(id, callback); host.http(id, String(url), json)
+      callbacks.set(id, callback); host.http(id, String(url), json, ownerForCallback())
       return () => { if (callbacks.delete(id)) host.cancel(id) }
     }
   }
@@ -114,16 +139,22 @@
   globalThis.console = Object.freeze({ log() {}, info() {}, warn() {}, error() {}, debug() {} })
   globalThis.setTimeout = (fn, ms, ...args) => {
     if (typeof fn !== 'function' || timers.size >= 64) fail('音源定时器无效或过多')
-    const id = next(); timers.set(id, () => fn(...args)); host.timer(id, Math.max(0, Math.min(Number(ms) || 0, 60000))); return id
+    const id = next(); timers.set(id, () => fn(...args)); host.timer(id, Math.max(0, Math.min(Number(ms) || 0, 60000)), ownerForCallback()); return id
   }
   globalThis.clearTimeout = id => { if (timers.delete(String(id))) host.cancel(String(id)) }
   return {
     ready() { return !!capabilities && typeof handler === 'function' },
-    tick(id) { const fn = timers.get(id); timers.delete(id); if (fn) fn() },
-    reply(id, error, json) {
-      const cb = callbacks.get(id); callbacks.delete(id); if (!cb) return
-      if (error) cb(new Error(error), null, null)
-      else { const resp = JSON.parse(json); cb(null, resp, resp.body) }
+    tick(id, owner) {
+      const fn = timers.get(id); timers.delete(id)
+      return !fn || dispatchCallback(owner, fn)
+    },
+    reply(id, error, json, owner) {
+      const cb = callbacks.get(id); callbacks.delete(id); if (!cb) return true
+      return dispatchCallback(owner, () => {
+        if (error) return cb(new Error(error), null, null)
+        const resp = JSON.parse(json)
+        return cb(null, resp, resp.body)
+      })
     },
     async resolve(id, json, qualityPreference) {
       try {
@@ -171,7 +202,7 @@
           }
         }
         if (!type) { host.finish(id, false, '当前歌曲与音源没有共同音质。'); return }
-        const url = await handler.call(lx, { source: scriptSource, action: 'musicUrl', info: { type, musicInfo } })
+        const url = await withOwner(id, () => handler.call(lx, { source: scriptSource, action: 'musicUrl', info: { type, musicInfo } }))
         // HTTP 播放地址只交给原生端做 HTTPS 升级，不在脚本桥里请求。
         if (typeof url !== 'string' || url.length > 8192 || !/^https?:\/\//i.test(url)) {
           host.finish(id, false, '音源未返回有效的网络播放地址。'); return

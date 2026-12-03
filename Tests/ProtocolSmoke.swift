@@ -184,6 +184,10 @@ private final class FixtureProtocol: URLProtocol {
             fixture = (200, "application/json", Data(#"{"status":1,"data":{"specialid":804,"specialname":"酷狗公开歌单"}}"#.utf8))
         case ("fixture.invalid", "POST", "/resolve") where request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-www-form-urlencoded") == true:
             fixture = (200, "application/json", Data(#"{"url":"https://media.invalid/fixture.m4a"}"#.utf8))
+        case ("fixture.invalid", "GET", "/bridge-fault/http"), ("fixture.invalid", "GET", "/bridge-fault/async"):
+            fixture = (500, "text/plain", Data("Internal Server Error".utf8))
+        case ("fixture.invalid", "GET", "/bridge-fault/ok"):
+            fixture = (200, "application/json", Data(#"{"url":"https://media.invalid/parallel.m4a"}"#.utf8))
         case ("fixture.invalid", "GET", "/download") where url.query == "version=1":
             fixture = (200, "text/plain", Data("""
                 // @name 链接音源
@@ -373,6 +377,7 @@ enum ProtocolSmoke {
         let resolved = try await runtime.resolve(info)
         precondition(resolved.url.absoluteString == "https://media.invalid/fixture.m4a" && !resolved.upgradedToHTTPS)
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
+        try await checkSourceCallbackIsolation(bridge: bridge, info: info)
         try await checkQQCatalogAndPlayback(bridge: bridgeURL, netease: info,
                                             temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoCatalog(bridge: bridgeURL)
@@ -1763,6 +1768,44 @@ enum ProtocolSmoke {
             preconditionFailure("播放地址升级不应放宽脚本请求协议")
         } catch is PlayerIssue { }
         print("播放地址仅升级协议并保留签名参数，脚本请求仍拒绝 HTTP：通过")
+    }
+
+    private static func checkSourceCallbackIsolation(bridge: String, info: MusicInfo) async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
+        let runtime = LXRuntime(session: URLSession(configuration: config)); defer { runtime.close() }
+        let script = """
+        lx.on('request', ({ info }) => new Promise(resolve => {
+            const mode = info.musicInfo.id
+            if (mode === 'timer') { setTimeout(() => { throw Error('不可回显的错误') }, 1); return }
+            lx.request('https://fixture.invalid/bridge-fault/' + mode, {}, mode === 'async'
+                ? async (_, response) => { resolve(JSON.parse(response.body).url) }
+                : (_, response) => { resolve(mode === 'ok' ? response.body.url : JSON.parse(response.body).url) })
+        }))
+        lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+        """
+        try await runtime.start(script: script, name: "回调隔离", bootstrap: bridge)
+        func song(_ id: String) -> MusicInfo {
+            MusicInfo(id: id, songmid: info.songmid, name: info.name, singer: info.singer,
+                      source: info.source, interval: info.interval, meta: info.meta)
+        }
+        func checkFailure(_ mode: String) async throws {
+            do {
+                _ = try await runtime.resolve(song(mode))
+                preconditionFailure("音源回调异常未让所属请求失败")
+            } catch let issue as PlayerIssue {
+                precondition(issue.message == "音源回调出错，请重试或更换脚本。", "回调异常未直接结束请求或未脱敏")
+            }
+        }
+        let healthy = song("ok")
+        async let parallel = runtime.resolve(healthy)
+        try await checkFailure("http")
+        let address = try await parallel
+        precondition(address.url.absoluteString == "https://media.invalid/parallel.m4a")
+        try await checkFailure("async")
+        try await checkFailure("timer")
+        let afterFailure = try await runtime.resolve(healthy)
+        precondition(afterFailure.url == address.url)
+        print("JavaScriptCore HTTP 错误页、异步拒绝与定时器异常按请求隔离：通过")
     }
 
     @MainActor
