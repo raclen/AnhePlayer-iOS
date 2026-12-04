@@ -20,7 +20,9 @@ final class Player: ObservableObject {
     }
 
     nonisolated static let radioReconnectKey = "radio-auto-reconnect"
+    private static let audioMixingKey = "allow-audio-mixing"
 
+    @Published private(set) var allowsAudioMixing: Bool
     @Published private(set) var queue: [QueueEntry] = []
     @Published private(set) var index = 0
     @Published private(set) var wantsPlay = false
@@ -103,6 +105,7 @@ final class Player: ObservableObject {
     var canSleepAfterTrack: Bool { !isRadio && currentEntry != nil && !finished && problem == nil }
 
     init(sources: SourceLibrary, listening: ListeningLibrary, localMusic: LocalMusicFiles, offlineDownloads: OfflineDownloadFiles) {
+        allowsAudioMixing = UserDefaults.standard.bool(forKey: Self.audioMixingKey)
         self.sources = sources
         self.listening = listening
         offlineFiles = OfflinePlaybackFiles(local: localMusic, downloads: offlineDownloads)
@@ -464,7 +467,22 @@ final class Player: ObservableObject {
     }
     private func activate() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default); try session.setActive(true)
+        try configureAudioSession(session, mixing: allowsAudioMixing)
+        try session.setActive(true)
+    }
+
+    func setAudioMixing(_ enabled: Bool) throws {
+        guard enabled != allowsAudioMixing else { return }
+        if wantsPlay {
+            // 活跃会话可以直接更新类别选项，无需停播或重新激活。
+            try configureAudioSession(AVAudioSession.sharedInstance(), mixing: enabled)
+        }
+        UserDefaults.standard.set(enabled, forKey: Self.audioMixingKey)
+        allowsAudioMixing = enabled
+    }
+
+    private func configureAudioSession(_ session: AVAudioSession, mixing: Bool) throws {
+        try session.setCategory(.playback, mode: .default, options: mixing ? [.mixWithOthers] : [])
     }
 
     private func seekableRanges(for item: AVPlayerItem) -> [ClosedRange<Double>] {

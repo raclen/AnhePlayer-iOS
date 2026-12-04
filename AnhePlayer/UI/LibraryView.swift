@@ -11,13 +11,14 @@ private enum ListeningCollection: Hashable {
 
 struct LibraryView: View {
     private enum Destination: Hashable {
-        case home, search, sources, presentation, backup, diagnostics, about, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
+        case home, search, sources, playbackSettings, presentation, backup, diagnostics, about, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
 
         var label: (title: String, icon: String) {
             switch self {
             case .home: return ("首页", "house")
             case .search: return ("搜索音乐", "magnifyingglass")
             case .sources: return ("洛雪音源", "waveform.path.ecg")
+            case .playbackSettings: return ("播放设置", "slider.horizontal.3")
             case .presentation: return ("歌词与封面", "text.quote")
             case .backup: return ("备份与同步", "externaldrive.badge.icloud")
             case .diagnostics: return ("日志与错误排查", "waveform.path.ecg.rectangle")
@@ -38,7 +39,7 @@ struct LibraryView: View {
             case .search: return .search
             case .sources: return .source
             case .backup: return .backup
-            case .presentation, .diagnostics, .about: return .settings
+            case .playbackSettings, .presentation, .diagnostics, .about: return .settings
             case .charts, .popularPlaylists: return .discovery
             case .radio: return .radio
             case .downloads: return .downloads
@@ -138,6 +139,8 @@ struct LibraryView: View {
                     AnheSectionTitle(title: "设置")
                     VStack(spacing: 0) {
                         shortcut(.sources, detail: sources.activity?.rawValue ?? sources.name ?? "未启用 · 在线播放前请先导入")
+                        Divider().padding(.leading, 52)
+                        shortcut(.playbackSettings)
                         Divider().padding(.leading, 52)
                         shortcut(.presentation)
                         Divider().padding(.leading, 52)
@@ -245,6 +248,7 @@ struct LibraryView: View {
         case .home: home
         case .search: MusicSearchView(createPlaylist: { createPlaylist($0) }, openPlaylist: { path.append(.playlist($0)) })
         case .sources: SourcesView(incomingSource: $incomingSource)
+        case .playbackSettings: PlaybackSettingsView()
         case .presentation: SongPresentationSettings()
         case .backup: WebDAVSettingsView()
         case .diagnostics: DiagnosticsView()
@@ -328,7 +332,7 @@ struct LibraryView: View {
                     drawerGroup("导航", [.home, .search])
                     drawerGroup("在线发现", [.charts, .popularPlaylists, .radio])
                     drawerGroup("我的音乐", [.localMusic, .downloads, .collection(.favorites), .collection(.recent), .playlists])
-                    drawerGroup("设置", [.sources, .presentation, .backup, .diagnostics, .about])
+                    drawerGroup("设置", [.sources, .playbackSettings, .presentation, .backup, .diagnostics, .about])
                 }.padding(12)
             }
         }
@@ -412,6 +416,36 @@ struct LibraryView: View {
         }
     }
 
+}
+
+private struct PlaybackSettingsView: View {
+    @EnvironmentObject private var player: Player
+    @State private var showMixingError = false
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("允许与其他应用同时播放", isOn: Binding(
+                    get: { player.allowsAudioMixing },
+                    set: { enabled in
+                        do { try player.setAudioMixing(enabled) }
+                        catch { showMixingError = true }
+                    }
+                ))
+            } footer: {
+                Text("开启后，歌曲和电台可以与其他应用同时出声。锁屏仍可收听，但 AnhePlayer 的播放卡片可能不显示，耳机按键由系统分配。")
+            }
+        }
+        .anheLibraryListStyle()
+        .navigationTitle("播放设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(AnheTheme.accent)
+        .alert("未能更改播放设置", isPresented: $showMixingError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("系统暂时无法切换音频模式，已保留原设置。请稍后重试。")
+        }
+    }
 }
 
 private struct HomeFeatureCard: View {
