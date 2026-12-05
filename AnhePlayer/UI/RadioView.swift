@@ -145,7 +145,8 @@ struct RadioView: View {
                     .frame(width: 30, height: 30)
                     .background(.black.opacity(0.14), in: Circle())
                     .accessibilityHidden(true)
-                Text(station.name).font(.headline).lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                let title = station.domesticID == "qtfm:15318569" ? "亚洲粤语台" : station.name
+                Text(title).font(.headline).lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
             }
             .padding(.leading, 12).padding(.trailing, 7).padding(.vertical, 9)
             .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
