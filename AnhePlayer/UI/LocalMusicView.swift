@@ -131,13 +131,9 @@ struct LocalMusicView: View {
                 Button { player.play(songs.map(\.track), from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
                 ForEach(songs) { song in
                     let track = song.track
-                    Button {
+                    SongListRow(track: track, album: song.album, createPlaylist: createPlaylist,
+                                removeCopy: { confirmRemove = song }, canRemoveCopy: !library.busy) {
                         if let index = songs.firstIndex(where: { $0.id == song.id }) { player.play(songs.map(\.track), from: index) }
-                    } label: { localSongLabel(song) }
-                    .contextMenu {
-                        TrackActions(track: track, createPlaylist: createPlaylist)
-                        Button(role: .destructive) { confirmRemove = song } label: { Label("移除应用副本", systemImage: "trash") }
-                            .disabled(library.busy)
                     }
                     .swipeActions(allowsFullSwipe: false) {
                         Button(role: .destructive) { confirmRemove = song } label: { Label("移除副本", systemImage: "trash") }

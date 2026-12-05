@@ -53,16 +53,19 @@ struct PlaybackOrder {
 
     func traversal(in ids: [UUID]) -> [UUID] { mode == .shuffle ? shuffled : ids }
 
-    mutating func reconcile(with ids: [UUID], current: UUID, playNext: UUID? = nil) {
+    mutating func reconcile(with ids: [UUID], current: UUID, playNext: [UUID] = []) {
         guard mode == .shuffle else { return }
         let valid = Set(ids)
         shuffled.removeAll { !valid.contains($0) }
         let existing = Set(shuffled)
         shuffled.append(contentsOf: ids.filter { !existing.contains($0) })
-        if let playNext, playNext != current, let old = shuffled.firstIndex(of: playNext) {
-            shuffled.remove(at: old)
-            if let anchor = shuffled.firstIndex(of: current) { shuffled.insert(playNext, at: anchor + 1) }
-            else { shuffled.append(playNext) }
+        var seen = Set<UUID>()
+        let next = playNext.filter { $0 != current && valid.contains($0) && seen.insert($0).inserted }
+        if !next.isEmpty {
+            let nextIDs = Set(next)
+            shuffled.removeAll { nextIDs.contains($0) }
+            if let anchor = shuffled.firstIndex(of: current) { shuffled.insert(contentsOf: next, at: anchor + 1) }
+            else { shuffled.append(contentsOf: next) }
         }
     }
 

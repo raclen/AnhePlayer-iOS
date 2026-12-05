@@ -70,6 +70,15 @@ enum RadioCatalog {
         }
     }
 
+    private struct NetworkStation {
+        let station: RadioStation
+        let category: Category
+        init(_ id: Int64, _ name: String, _ category: Category = .music) {
+            station = .domestic("qtfm:\(id)", name: name, region: RadioCatalog.networkRegion)
+            self.category = category
+        }
+    }
+
     static let nationwide = "全国"
     static let networkRegion = "网络台"
     static let regions = [nationwide, "央广", "北京", "天津", "河北", "山西", "内蒙古", "辽宁", "吉林", "黑龙江", "上海",
@@ -84,7 +93,29 @@ enum RadioCatalog {
         .init("cn:xm-asia-music", "AsiaFM亚洲音乐台", networkRegion, "https://live.xmcdn.com/live/764/64.m3u8", [.music]),
     ]
     private static let shanghai = RadioStation.domestic("wyfm:7", name: "上海动感101", region: "上海")
-    static let featured = [presets[0].station, presets[1].station, shanghai, presets[2].station]
+    // 蜻蜓 FM 407 专区完整快照，与 Android 保持同序；直播是否可用在播放时判断。
+    private static let networkDirectory: [NetworkStation] = [
+        .init(20500149, "两广之声音乐台"),
+        .init(4804, "怀集音乐之声"),
+        .init(4915, "清晨音乐台"),
+        .init(15318569, "AsiaFM 亚洲粤语台"),
+        .init(20500172, "国际新闻", .general),
+        .init(20500150, "顺德音乐之声"),
+        .init(5022107, "动听音乐台"),
+        .init(15318341, "AsiaFM HD音乐台"),
+        .init(20210755, "星河音乐"),
+        .init(5021912, "AsiaFM 亚洲经典台"),
+        .init(20071, "AsiaFM 亚洲天空台"),
+        .init(20500187, "云梦音乐台"),
+        .init(5022405, "AsiaFM 亚洲音乐台"),
+        .init(20500215, "891线上音乐台"),
+        .init(20500169, "新闻听天下", .general),
+        .init(20500170, "海上财经", .economy),
+        .init(20500208, "AsiaFM 亚洲热歌台"),
+        .init(5022379, "西江之声", .general),
+        .init(20026, "郁南音乐台"),
+        .init(20500153, "CityFM城市音乐台"),
+    ]
     static let directoryLimit = 3_000
     private static let pageSize = 1_000
     private static let transport = Web.session(allowsRedirects: false, resourceTimeout: 8)
@@ -95,13 +126,18 @@ enum RadioCatalog {
         category != .bilingual && category != .dialect
     }
 
-    static func isDomesticID(_ key: String) -> Bool {
-        neteaseID(key) != nil || presets.contains { $0.station.domesticID == key }
+    static func networkStations(category: Category? = nil) -> [RadioStation] {
+        networkDirectory.filter { category == nil || $0.category == category }.map(\.station)
     }
 
-    private static func neteaseID(_ key: String) -> Int64? {
-        guard key.hasPrefix("wyfm:") else { return nil }
-        let digits = key.dropFirst(5)
+    static func isDomesticID(_ key: String) -> Bool {
+        numericID(key, prefix: "wyfm:") != nil || numericID(key, prefix: "qtfm:") != nil ||
+            presets.contains { $0.station.domesticID == key }
+    }
+
+    private static func numericID(_ key: String, prefix: String) -> Int64? {
+        guard key.hasPrefix(prefix) else { return nil }
+        let digits = key.dropFirst(prefix.count)
         guard (1...18).contains(digits.utf8.count), digits.utf8.first != 48,
               digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
         return Int64(digits)
@@ -136,7 +172,7 @@ enum RadioCatalog {
             let payload = try JSONDecoder().decode(Response<Rows>.self, from: data)
             guard payload.code == 200, let rows = payload.data, rows.list.count <= pageSize else { throw invalidDirectory }
             for entry in rows.list {
-                guard entry.source == "QT", let name = entry.name, let id = neteaseID("wyfm:\(entry.id)") else { continue }
+                guard entry.source == "QT", let name = entry.name, let id = numericID("wyfm:\(entry.id)", prefix: "wyfm:") else { continue }
                 let title = MusicText.display(String(name.prefix(160))).split(whereSeparator: \.isNewline).joined(separator: " ")
                 let region = entry.regionName ?? (id == 619 ? "内蒙古" : "")
                 guard !title.isEmpty, regionSet.contains(region) else { continue }
@@ -158,7 +194,10 @@ enum RadioCatalog {
         if let preset = presets.first(where: { $0.station.domesticID == track.sourceId }), let url = Web.secureURL(preset.address) {
             return .init(url: url, upgradedToHTTPS: false)
         }
-        guard let id = neteaseID(track.sourceId) else { throw PlayerIssue("旧收藏未收录国内直播地址，请从新目录选择电台。") }
+        if let id = numericID(track.sourceId, prefix: "qtfm:"), let url = Web.secureURL("https://lhttp.qtfm.cn/live/\(id)/64k.mp3") {
+            return .init(url: url, upgradedToHTTPS: false)
+        }
+        guard let id = numericID(track.sourceId, prefix: "wyfm:") else { throw PlayerIssue("旧收藏未收录国内直播地址，请从新目录选择电台。") }
         let (data, _) = try await read("currentinfo", query: ["channelId": String(id)], using: session)
         let payload = try JSONDecoder().decode(Response<Stream>.self, from: data)
         guard payload.code == 200, let stream = payload.data, stream.id == id, let raw = stream.playUrl,

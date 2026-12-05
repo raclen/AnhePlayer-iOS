@@ -75,6 +75,7 @@ struct NowPlayingView: View {
     @EnvironmentObject private var listening: ListeningLibrary
     @EnvironmentObject private var favorites: RadioFavorites
     @EnvironmentObject private var downloads: OfflineDownloads
+    @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(SongMetadataMatcher.Kind.lyrics.preferenceKey) private var autoLyrics = false
@@ -83,6 +84,9 @@ struct NowPlayingView: View {
     @State private var matchRequest: MatchRequest?
     @State private var lyricsChoice: Chosen<SongLyrics>?
     @State private var artworkChoice: Chosen<Data>?
+    @State private var playlistName = ""
+    @State private var playlistTrack: Track?
+    @State private var showCreatePlaylist = false
 
     private var canMatch: Bool {
         guard !player.offlineOnly, let track = player.current, SongMetadataMatcher.supports(track) else { return false }
@@ -123,6 +127,12 @@ struct NowPlayingView: View {
         }
         .onChange(of: player.currentEntry?.id) { _ in clearMatch() }
         .onChange(of: canMatch) { enabled in if !enabled { clearMatch() } }
+        .songBrowsing()
+        .alert("新建歌单", isPresented: $showCreatePlaylist) {
+            TextField("歌单名称", text: $playlistName)
+            Button("创建") { playlists.create(playlistName, with: playlistTrack); playlistTrack = nil }
+            Button("取消", role: .cancel) { playlistTrack = nil }
+        }
     }
 
     private func clearMatch() {
@@ -243,6 +253,16 @@ struct NowPlayingView: View {
                 PlayerControl(symbol: "magnifyingglass", label: "查找封面", emphasis: .compact) {
                     openMatch(.artwork, entry)
                 }
+            }
+            if !track.isRadio {
+                Menu {
+                    TrackActions(track: track) { selected in
+                        playlistName = ""; playlistTrack = selected; showCreatePlaylist = true
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("歌曲的更多操作")
             }
         }
         .buttonStyle(.plain)

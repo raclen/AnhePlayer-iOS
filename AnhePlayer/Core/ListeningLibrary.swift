@@ -86,6 +86,21 @@ final class ListeningLibrary: ObservableObject {
         }
     }
 
+    @discardableResult func setFavorite(_ tracks: [Track], to favorite: Bool) -> Bool {
+        var seen = Set<String>()
+        let chosen = tracks.filter { $0.source != "demo" && !$0.isRadio && seen.insert($0.id).inserted }
+        guard !chosen.isEmpty else { return false }
+        let chosenIDs = Set(chosen.map(\.id))
+        return save {
+            if favorite {
+                let existing = Set($0.favorites.map(\.id))
+                $0.favorites.insert(contentsOf: chosen.filter { !existing.contains($0.id) }, at: 0)
+            } else {
+                $0.favorites.removeAll { chosenIDs.contains($0.id) }
+            }
+        }
+    }
+
     func recordPlayback(_ track: Track, at date: Date = Date()) {
         guard track.source != "demo", !track.isRadio else { return }
         save {

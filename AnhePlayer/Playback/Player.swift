@@ -163,6 +163,11 @@ final class Player: ObservableObject {
         startMusic(list, from: position, offlineOnly: false)
     }
 
+    func playShuffled(_ list: [Track]) {
+        guard let position = list.indices.randomElement() else { return }
+        startMusic(list, from: position, offlineOnly: false, playbackMode: .shuffle)
+    }
+
     func playOffline(_ list: [Track]) async -> Int? {
         let token = generation, files = offlineFiles
         let work = Task.detached(priority: .userInitiated) { files.availableTracks(in: list) }
@@ -172,10 +177,10 @@ final class Player: ObservableObject {
         return available.count
     }
 
-    private func startMusic(_ list: [Track], from position: Int, offlineOnly: Bool) {
+    private func startMusic(_ list: [Track], from position: Int, offlineOnly: Bool, playbackMode: PlaybackMode? = nil) {
         guard list.indices.contains(position), !list.contains(where: \.isRadio) else { return }
         let entries = list.map { QueueEntry(track: $0) }
-        let musicMode = suspendedMusic?.order.mode ?? mode
+        let musicMode = playbackMode ?? suspendedMusic?.order.mode ?? mode
         clearRadioSession()
         self.offlineOnly = offlineOnly
         order = PlaybackOrder(musicMode, ids: entries.map(\.id), current: entries[position].id)
@@ -295,15 +300,34 @@ final class Player: ObservableObject {
 
     func enqueue(_ track: Track, next: Bool) {
         guard canEnqueue(track) else { return }
+        insertInQueue([track], next: next)
+    }
+
+    func enqueue(_ tracks: [Track], next: Bool = false) async -> Int? {
+        guard !isRadio, !Task.isCancelled else { return nil }
+        let music = tracks.filter { !$0.isRadio }
+        var available = music
+        if offlineOnly {
+            let token = generation, files = offlineFiles
+            let work = Task.detached(priority: .userInitiated) { files.availableTracks(in: music) }
+            available = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled, generation == token, offlineOnly, !isRadio else { return nil }
+        }
+        insertInQueue(available, next: next)
+        return available.count
+    }
+
+    private func insertInQueue(_ tracks: [Track], next: Bool) {
+        guard !tracks.isEmpty else { return }
         syncCurrentIndex()
-        let entry = QueueEntry(track: track)
+        let entries = tracks.map { QueueEntry(track: $0) }
         guard let currentEntry else {
-            order = PlaybackOrder(mode, ids: [entry.id], current: entry.id)
-            loadQueue([entry], at: 0, autoplay: false); return
+            order = PlaybackOrder(mode, ids: entries.map(\.id), current: entries.first?.id)
+            loadQueue(entries, at: 0, autoplay: false); return
         }
         var updated = queue
-        updated.insert(entry, at: next ? index + 1 : updated.count)
-        editQueue(updated, keeping: currentEntry.id, playNext: next ? entry.id : nil)
+        updated.insert(contentsOf: entries, at: next ? index + 1 : updated.count)
+        editQueue(updated, keeping: currentEntry.id, playNext: next ? entries.map(\.id) : [])
     }
 
     func removeFromQueue(_ id: UUID) {
@@ -336,7 +360,7 @@ final class Player: ObservableObject {
         }
     }
 
-    private func editQueue(_ entries: [QueueEntry], keeping currentID: UUID, playNext: UUID? = nil) {
+    private func editQueue(_ entries: [QueueEntry], keeping currentID: UUID, playNext: [UUID] = []) {
         guard let position = entries.firstIndex(where: { $0.id == currentID }) else { return }
         let previousTarget = nextToLoad
         let submitted = resolved.values.contains { $0.entryID == currentID }

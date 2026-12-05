@@ -54,9 +54,21 @@ struct OfflineDownloadsView: View {
                 }
                 ForEach(items) { item in
                     if item.available {
-                        Button {
-                            if let index = tracks.firstIndex(where: { $0.id == item.id }) { player.play(tracks, from: index) }
-                        } label: { downloadRow(item) }
+                        HStack(spacing: 6) {
+                            Button {
+                                if let index = tracks.firstIndex(where: { $0.id == item.id }) { player.play(tracks, from: index) }
+                            } label: { downloadRow(item) }
+                                .buttonStyle(.borderless)
+                            Menu {
+                                TrackActions(track: item.record.track, createPlaylist: createPlaylist)
+                                Button { downloads.fillPresentation(for: item.record.track) } label: {
+                                    Label("补齐歌词和封面", systemImage: "arrow.down.doc")
+                                }.disabled(!downloads.canStart)
+                                removeButton(item)
+                            } label: {
+                                Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
+                            }.accessibilityLabel("\(item.record.track.title)的更多操作")
+                        }
                         .contextMenu {
                             TrackActions(track: item.record.track, createPlaylist: createPlaylist)
                             Button { downloads.fillPresentation(for: item.record.track) } label: {

@@ -120,6 +120,7 @@ struct LibraryView: View {
             }
             if path.last != .sources { path = [.sources] }
         }
+        .songBrowsing()
     }
 
     private var home: some View {
@@ -614,6 +615,8 @@ struct TrackActions: View {
                 }
             } label: { Label("加入歌单", systemImage: "music.note.list") }
         }
+        Divider()
+        SongBrowseActions(track: track)
     }
 }
 
@@ -642,18 +645,15 @@ private struct ListeningCollectionView: View {
             } else {
                 Button { player.play(items, from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
                 ForEach(items) { track in
-                    Button {
-                        if let position = items.firstIndex(where: { $0.id == track.id }) { player.play(items, from: position) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            trackLabel(track)
-                            if collection == .recent, let entry = listening.recent.first(where: { $0.id == track.id }) {
-                                Text(entry.playedAt, format: .dateTime.month().day().hour().minute())
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
+                    VStack(alignment: .leading, spacing: 4) {
+                        SongListRow(track: track, createPlaylist: createPlaylist) {
+                            if let position = items.firstIndex(where: { $0.id == track.id }) { player.play(items, from: position) }
+                        }
+                        if collection == .recent, let entry = listening.recent.first(where: { $0.id == track.id }) {
+                            Text(entry.playedAt, format: .dateTime.month().day().hour().minute())
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                     }
-                    .contextMenu { TrackActions(track: track, createPlaylist: createPlaylist) }
                     .swipeActions(allowsFullSwipe: false) {
                         Button(role: .destructive) {
                             if collection == .favorites { listening.toggleFavorite(track) }

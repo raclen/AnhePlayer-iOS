@@ -329,11 +329,33 @@ struct PlaylistImportView: View {
 }
 
 struct PlaylistDetailView: View {
+    private enum Removal {
+        case playlist, tracks(Set<String>)
+
+        var title: String {
+            switch self {
+            case .playlist: return "删除歌单？"
+            case .tracks: return "从当前歌单移除所选歌曲？"
+            }
+        }
+    }
+
     @EnvironmentObject private var playlists: LocalPlaylists
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var listening: ListeningLibrary
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var query = ""
+    @State private var sortOrder: PlaylistTrackBrowsing.Order = .original
+    @State private var editMode: EditMode = .inactive
+    @State private var isSelecting = false
+    @State private var selection = PlaylistTrackSelection()
+    @State private var showDestinations = false
+    @State private var newPlaylistName = ""
+    @State private var removal: Removal?
+    @State private var enqueueRequest: Task<Void, Never>?
+    @State private var batchStatus: String?
     @State private var renamed = ""
     @State private var showRename = false
-    @State private var showDelete = false
     @State private var offlineRequest: Task<Void, Never>?
     @State private var showOfflineEmpty = false
     let id: UUID
@@ -341,69 +363,34 @@ struct PlaylistDetailView: View {
     let close: () -> Void
 
     private var playlist: LocalPlaylists.Playlist? { playlists.lists.first { $0.id == id } }
+    private var browsing: PlaylistTrackBrowsing { .init(query: query, order: sortOrder) }
+    private var canEditOrder: Bool { !isSelecting && (playlist?.tracks.count ?? 0) > 1 && browsing.allowsManualReorder }
+    private var selectedTracks: [Track] { selection.tracks(in: playlist?.tracks ?? []) }
 
     var body: some View {
         List {
             if let problem = playlists.problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
             }
+            if let batchStatus { Text(batchStatus).font(.subheadline).foregroundStyle(.secondary) }
             if let playlist {
                 let tracks = playlist.tracks
-                PlaylistHero(title: playlist.name, subtitle: "我的歌单 · \(tracks.count) 首",
-                             symbol: "music.note.list", firstTrack: tracks.first) {
-                    if !tracks.isEmpty {
-                        PlaylistPlayButton { player.play(tracks, from: 0) }
-                        Button { playOffline(tracks) } label: {
-                            if offlineRequest == nil {
-                                Label("只播放离线可用歌曲", systemImage: "wifi.slash")
-                                    .font(.subheadline.weight(.semibold))
-                            } else {
-                                ProgressView("正在检查离线歌曲…")
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                        .tint(.white)
-                        .frame(minHeight: 44)
-                        .disabled(offlineRequest != nil)
-                    }
+                if !isSelecting && (!browsing.isFiltering || tracks.isEmpty) {
+                    playlistHero(name: playlist.name, tracks: tracks)
                 }
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
                 if tracks.isEmpty {
                     LibraryEntryLabel(title: "歌单里还没有歌曲", symbol: "music.note.list",
                                       detail: "长按搜索结果里的歌曲，即可将它加入这个歌单。")
                 } else {
-                    Section("歌曲 · \(tracks.count) 首") {
-                        ForEach(tracks) { track in
-                            Button {
-                                if let position = tracks.firstIndex(where: { $0.id == track.id }) { player.play(tracks, from: position) }
-                            } label: { trackLabel(track) }
-                            .contextMenu { TrackActions(track: track, createPlaylist: createPlaylist) }
-                            .swipeActions(allowsFullSwipe: false) {
-                                Button(role: .destructive) { playlists.removeTrack(track.id, from: id) } label: {
-                                    Label("移除", systemImage: "trash")
-                                }
-                            }
-                        }
-                        .onMove { playlists.moveTracks(in: id, from: $0, to: $1) }
-                    }
+                    trackSection(tracks)
                 }
             }
         }
+        .environment(\.editMode, $editMode)
         .anheLibraryListStyle()
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索歌名或歌手")
         .navigationTitle(playlist?.name ?? "歌单").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if let playlist {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if playlist.tracks.count > 1 { EditButton() }
-                    Menu {
-                        Button { renamed = playlist.name; showRename = true } label: { Label("重命名", systemImage: "pencil") }
-                        Button(role: .destructive) { showDelete = true } label: { Label("删除歌单", systemImage: "trash") }
-                    } label: { Label("歌单选项", systemImage: "ellipsis.circle") }
-                }
-            }
-        }
+        .toolbar { detailToolbar }
         .tint(AnheTheme.accent)
         .alert("重命名歌单", isPresented: $showRename) {
             TextField("歌单名称", text: $renamed)
@@ -413,15 +400,309 @@ struct PlaylistDetailView: View {
         .alert("没有离线可用歌曲", isPresented: $showOfflineEmpty) {
             Button("知道了", role: .cancel) { }
         } message: { Text("可先导入本地音频，或长按在线曲目逐首下载。当前播放未改变。") }
-        .confirmationDialog("删除歌单？", isPresented: $showDelete, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                playlists.remove(id)
-                if playlist == nil { close() }
+        .confirmationDialog(removal?.title ?? "确认移除", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible, presenting: removal) { target in
+            switch target {
+            case .playlist:
+                Button("删除", role: .destructive) {
+                    playlists.remove(id)
+                    if playlist == nil { close() }
+                }
+            case .tracks(let ids):
+                Button("移除", role: .destructive) { removeSelection(ids) }
             }
             Button("取消", role: .cancel) { }
-        } message: { Text("这不会删除收藏、播放历史或当前队列中的歌曲。") }
-        .onDisappear(perform: cancelOfflineRequest)
-        .onChange(of: playlist?.tracks) { _ in cancelOfflineRequest() }
+        } message: { _ in Text("不会删除音频、收藏、播放历史或在播队列中的歌曲。") }
+        .sheet(isPresented: $showDestinations) { batchDestinations }
+        .onDisappear { cancelOfflineRequest(); cancelEnqueueRequest() }
+        .onChange(of: playlist?.tracks) { tracks in
+            cancelOfflineRequest()
+            selection.retain(tracks ?? [])
+            if tracks?.isEmpty != false { endSelection() }
+        }
+        .onChange(of: canEditOrder) { if !$0 { editMode = .inactive } }
+    }
+
+    @ToolbarContentBuilder private var detailToolbar: some ToolbarContent {
+        if let playlist {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if isSelecting {
+                    Button("完成", action: endSelection)
+                } else if canEditOrder {
+                    Button(editMode.isEditing ? "完成" : "编辑") {
+                        withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+                    }
+                }
+                if !playlist.tracks.isEmpty { sortMenu }
+                if !isSelecting {
+                    Menu {
+                        if !playlist.tracks.isEmpty && !editMode.isEditing {
+                            Button(action: beginSelection) { Label("多选", systemImage: "checkmark.circle") }
+                        }
+                        Button { renamed = playlist.name; showRename = true } label: { Label("重命名", systemImage: "pencil") }
+                        Button(role: .destructive) { removal = .playlist } label: { Label("删除歌单", systemImage: "trash") }
+                    } label: { Label("歌单选项", systemImage: "ellipsis.circle") }
+                }
+            }
+        }
+    }
+
+    private func playlistHero(name: String, tracks: [Track]) -> some View {
+        PlaylistHero(title: name, subtitle: "我的歌单 · \(tracks.count) 首",
+                     symbol: "music.note.list", firstTrack: tracks.first) {
+            if !tracks.isEmpty {
+                PlaylistPlayButton { player.play(tracks, from: 0) }
+                Button { playOffline(tracks) } label: {
+                    if offlineRequest == nil {
+                        Label("只播放离线可用歌曲", systemImage: "wifi.slash")
+                            .font(.subheadline.weight(.semibold))
+                    } else {
+                        ProgressView("正在检查离线歌曲…")
+                    }
+                }
+                .buttonStyle(.borderless)
+                .tint(.white)
+                .frame(minHeight: 44)
+                .disabled(offlineRequest != nil)
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder private func trackSection(_ tracks: [Track]) -> some View {
+        let browsing = self.browsing
+        let visible = browsing.visibleTracks(in: tracks)
+        let countLabel = browsing.isFiltering ? "搜索结果" : "歌曲"
+        let moveDisabled = !canEditOrder
+        if isSelecting { batchControls(visible) }
+        Section("\(countLabel) · \(visible.count) 首") {
+            if visible.isEmpty {
+                LibraryEntryLabel(title: "没有匹配的歌曲", symbol: "magnifyingglass")
+            }
+            ForEach(visible) { track in
+                if isSelecting {
+                    selectionRow(track).moveDisabled(true)
+                } else {
+                    SongListRow(track: track, createPlaylist: createPlaylist) {
+                        if let position = tracks.firstIndex(where: { $0.id == track.id }) { player.play(tracks, from: position) }
+                    }
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button(role: .destructive) { playlists.removeTrack(track.id, from: id) } label: {
+                            Label("移除", systemImage: "trash")
+                        }
+                    }
+                    .moveDisabled(moveDisabled)
+                }
+            }
+            .onMove { offsets, destination in
+                // 拖动索引只适用于当前完整且未排序的快照。
+                guard !moveDisabled, canEditOrder, playlist?.tracks == tracks else { return }
+                playlists.moveTracks(in: id, from: offsets, to: destination)
+            }
+        }
+    }
+
+    private func selectionRow(_ track: Track) -> some View {
+        let selected = selection.ids.contains(track.id)
+        return Button { selection.toggle(track.id) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? AnheTheme.accent : Color.secondary)
+                    .accessibilityHidden(true)
+                trackLabel(track)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(enqueueRequest != nil)
+    }
+
+    private func batchControls(_ visible: [Track]) -> some View {
+        let visibleIDs = Set(visible.map(\.id))
+        let allVisible = !visibleIDs.isEmpty && visibleIDs.isSubset(of: selection.ids)
+        let selectedCount = selection.ids.count
+        let favorites = selectedTracks.filter { $0.source != "demo" && !$0.isRadio }
+        let favoriteIDs = Set(listening.favorites.map(\.id))
+        let allFavorite = !favorites.isEmpty && favorites.allSatisfy { favoriteIDs.contains($0.id) }
+        let columns = dynamicTypeSize.isAccessibilitySize ? 1 : (dynamicTypeSize >= .xxLarge ? 2 : 3)
+        return Section("已选 \(selectedCount) 首") {
+            Button {
+                selection.toggleVisible(visibleIDs)
+            } label: {
+                Label(allVisible ? "取消全选当前列表" : "全选当前列表", systemImage: allVisible ? "square" : "checkmark.square")
+            }
+            .disabled(visibleIDs.isEmpty || enqueueRequest != nil)
+            if enqueueRequest != nil {
+                ProgressView("正在检查离线歌曲…")
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+                    PlaylistBatchAction(title: "播放所选", symbol: "play.fill") { playSelection(shuffled: false) }
+                    PlaylistBatchAction(title: "接下来播放", symbol: "text.insert") { enqueueSelection(next: true) }
+                        .disabled(player.isRadio)
+                    PlaylistBatchAction(title: "随机播放", symbol: "shuffle") { playSelection(shuffled: true) }
+                    PlaylistBatchAction(title: "加入队列", symbol: "text.badge.plus") { enqueueSelection() }
+                        .disabled(player.isRadio)
+                    PlaylistBatchAction(title: "加入歌单", symbol: "music.note.list") {
+                        newPlaylistName = ""; showDestinations = true
+                    }
+                    PlaylistBatchAction(title: allFavorite ? "取消所选收藏" : "收藏所选", symbol: allFavorite ? "heart.slash" : "heart") {
+                        setSelectionFavorite(!allFavorite)
+                    }
+                    .disabled(favorites.isEmpty)
+                    PlaylistBatchAction(title: "从歌单移除", symbol: "trash", destructive: true) { removal = .tracks(selection.ids) }
+                }
+                .disabled(selectedCount == 0)
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private var batchDestinations: some View {
+        let destinations = playlists.lists.filter { $0.id != id }
+        return NavigationStack {
+            List {
+                if let problem = playlists.problem {
+                    Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                }
+                Section("新建歌单") {
+                    TextField("歌单名称", text: $newPlaylistName)
+                    Button(action: createFromSelection) { Label("创建并加入所选歌曲", systemImage: "plus") }
+                        .disabled(newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedTracks.isEmpty)
+                }
+                Section("已有歌单") {
+                    if destinations.isEmpty {
+                        LibraryEntryLabel(title: "没有其他歌单", symbol: "music.note.list")
+                    }
+                    ForEach(destinations) { destination in
+                        Button {
+                            addSelection(to: destination.id)
+                        } label: {
+                            LibraryEntryLabel(title: destination.name, symbol: "music.note.list", detail: "\(destination.tracks.count) 首")
+                        }
+                        .disabled(selectedTracks.isEmpty)
+                    }
+                }
+            }
+            .anheLibraryListStyle()
+            .navigationTitle("加入歌单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showDestinations = false } } }
+        }
+        .tint(AnheTheme.accent)
+    }
+
+    private func beginSelection() {
+        cancelOfflineRequest()
+        editMode = .inactive
+        selection = PlaylistTrackSelection()
+        batchStatus = nil
+        isSelecting = true
+    }
+
+    private func endSelection() {
+        cancelEnqueueRequest()
+        showDestinations = false
+        removal = nil
+        isSelecting = false
+        selection = PlaylistTrackSelection()
+    }
+
+    private func addSelection(to destinationID: UUID) {
+        let chosen = selectedTracks
+        guard !chosen.isEmpty, destinationID != id,
+              let destination = playlists.lists.first(where: { $0.id == destinationID }) else { return }
+        let existing = Set(destination.tracks.map(\.id))
+        let newTracks = chosen.filter { !existing.contains($0.id) }
+        guard playlists.add(newTracks, to: destinationID) else { return }
+        batchStatus = newTracks.isEmpty ? "所选歌曲已在目标歌单中。" : "已加入 \(newTracks.count) 首，跳过 \(chosen.count - newTracks.count) 首重复歌曲。"
+        endSelection()
+    }
+
+    private func removeSelection(_ ids: Set<String>) {
+        let count = playlist?.tracks.filter { ids.contains($0.id) }.count ?? 0
+        guard count > 0, playlists.removeTracks(ids, from: id) else { return }
+        batchStatus = "已从当前歌单移除 \(count) 首。"
+        endSelection()
+    }
+
+    private func playSelection(shuffled: Bool) {
+        let chosen = selectedTracks
+        guard !chosen.isEmpty else { return }
+        cancelOfflineRequest()
+        if shuffled { player.playShuffled(chosen) }
+        else { player.play(chosen, from: 0) }
+        endSelection()
+        batchStatus = shuffled ? "正在随机播放所选 \(chosen.count) 首歌曲。" : "已播放所选 \(chosen.count) 首歌曲。"
+    }
+
+    private func setSelectionFavorite(_ favorite: Bool) {
+        let chosen = selectedTracks.filter { $0.source != "demo" && !$0.isRadio }
+        guard !chosen.isEmpty else { return }
+        guard listening.setFavorite(chosen, to: favorite) else {
+            batchStatus = listening.problem ?? "无法更新所选歌曲的收藏。"
+            return
+        }
+        batchStatus = favorite ? "所选歌曲已收藏。" : "已取消所选歌曲的收藏。"
+    }
+
+    private func createFromSelection() {
+        let chosen = selectedTracks
+        guard !chosen.isEmpty, playlists.create(newPlaylistName, tracks: chosen) else { return }
+        batchStatus = "已新建歌单并加入 \(chosen.count) 首歌曲。"
+        endSelection()
+    }
+
+    private func enqueueSelection(next: Bool = false) {
+        let chosen = selectedTracks
+        guard !chosen.isEmpty, enqueueRequest == nil else { return }
+        batchStatus = nil
+        enqueueRequest = Task { @MainActor in
+            let count = await player.enqueue(chosen, next: next)
+            guard !Task.isCancelled else { return }
+            enqueueRequest = nil
+            guard let count else {
+                batchStatus = "播放队列已变化，未加入所选歌曲。"
+                return
+            }
+            if count == 0 {
+                batchStatus = "所选歌曲无法加入当前队列。"
+            } else {
+                let action = next ? "已设为接下来播放" : "已加入播放队列"
+                batchStatus = count == chosen.count ? "\(action) \(count) 首。"
+                    : "\(action) \(count) 首，跳过 \(chosen.count - count) 首不可用歌曲。"
+                endSelection()
+            }
+        }
+    }
+
+    private func cancelEnqueueRequest() {
+        enqueueRequest?.cancel(); enqueueRequest = nil
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("歌曲排序", selection: $sortOrder) {
+                ForEach(PlaylistTrackBrowsing.Order.allCases, id: \.self) { order in
+                    Text(sortTitle(order)).tag(order)
+                }
+            }
+        } label: {
+            Label("歌曲排序", systemImage: "arrow.up.arrow.down")
+        }
+        .accessibilityValue(Text(sortTitle(sortOrder)))
+    }
+
+    private func sortTitle(_ order: PlaylistTrackBrowsing.Order) -> String {
+        switch order {
+        case .original: return "原顺序"
+        case .titleAscending: return "歌名升序"
+        case .titleDescending: return "歌名降序"
+        case .artistAscending: return "歌手升序"
+        case .artistDescending: return "歌手降序"
+        }
     }
 
     private func playOffline(_ tracks: [Track]) {
@@ -435,6 +716,29 @@ struct PlaylistDetailView: View {
 
     private func cancelOfflineRequest() {
         offlineRequest?.cancel(); offlineRequest = nil
+    }
+}
+
+private struct PlaylistBatchAction: View {
+    @Environment(\.isEnabled) private var isEnabled
+    let title, symbol: String
+    var destructive = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: destructive ? .destructive : nil, action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: symbol).font(.title3).accessibilityHidden(true)
+                Text(title).font(.subheadline).multilineTextAlignment(.center)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, minHeight: 76)
+            .foregroundStyle(destructive ? Color.red : AnheTheme.accent)
+            .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 13))
+            .contentShape(RoundedRectangle(cornerRadius: 13))
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.45)
     }
 }
 

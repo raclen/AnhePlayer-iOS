@@ -6,6 +6,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5D71BE98B40F4ACD9F5E0101 /* SongDetails.swift */ = {isa = PBXBuildFile; fileRef = 5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */; };
+		5D71BE98B40F4ACD9F5E0102 /* SongDetailsView.swift */ = {isa = PBXBuildFile; fileRef = 5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */; };
 		A46EFB9CC3884CEB815ECD01 /* AppDiagnostics.swift */ = {isa = PBXBuildFile; fileRef = A46EFB9CC3884CEB815ECD03 /* AppDiagnostics.swift */; };
 		A46EFB9CC3884CEB815ECD02 /* SupportViews.swift */ = {isa = PBXBuildFile; fileRef = A46EFB9CC3884CEB815ECD04 /* SupportViews.swift */; };
 		FA48852C44BBB87C4E439569 /* AnhePlayerApp.swift */ = {
@@ -176,6 +178,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongDetails.swift; sourceTree = "<group>"; };
+		5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongDetailsView.swift; sourceTree = "<group>"; };
 		A46EFB9CC3884CEB815ECD03 /* AppDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDiagnostics.swift; sourceTree = "<group>"; };
 		A46EFB9CC3884CEB815ECD04 /* SupportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportViews.swift; sourceTree = "<group>"; };
 		68EF9607C4B487C28DB2F97C /* AnhePlayerApp.swift */ = {
@@ -462,6 +466,7 @@
 		8B3DAF8DD2CA9AA2DA38E9A8 /* Core */ = {
 			isa = PBXGroup;
 			children = (
+				5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */,
 				1A93D48E5BC640708E210001 /* EmbeddedSongLyrics.swift */,
 				1A93D48E5BC640708E210002 /* SongMetadataMatcher.swift */,
 				F38182AD00BD435D8DEA0001 /* WebDAVBackup.swift */,
@@ -518,6 +523,7 @@
 		C7FCCD153A2CC505D43DD7C4 /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */,
 				1A93D48E5BC640708E210003 /* SongMatchPicker.swift */,
 				F38182AD00BD435D8DEA0005 /* WebDAVSettingsView.swift */,
 				BB52CB3BCD8C48B9AD751982 /* AnheTheme.swift */,
@@ -618,6 +624,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5D71BE98B40F4ACD9F5E0101 /* SongDetails.swift */,
+				5D71BE98B40F4ACD9F5E0102 /* SongDetailsView.swift */,
 				1A93D48E5BC640708E200001 /* EmbeddedSongLyrics.swift */,
 				1A93D48E5BC640708E200002 /* SongMetadataMatcher.swift */,
 				1A93D48E5BC640708E200003 /* SongMatchPicker.swift */,
@@ -701,11 +709,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.17;
+				MARKETING_VERSION = 0.1.18;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -720,11 +728,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.17;
+				MARKETING_VERSION = 0.1.18;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

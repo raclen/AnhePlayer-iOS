@@ -19,7 +19,7 @@ struct MusicSearchView: View {
     @EnvironmentObject private var library: LocalMusic
     @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @AppStorage("search-platform") private var platform: MusicPlatform = .netease
+    @AppStorage("search-platform") private var preferredPlatform: MusicPlatform = .netease
     @AppStorage("music-search-history") private var historyData = Data()
     @State private var kind = Kind.songs
     @State private var draft = ""
@@ -30,10 +30,14 @@ struct MusicSearchView: View {
     @State private var nextOffset: Int?
     @State private var problem: String?
     @State private var preview: PlaylistSearch.Item?
+    @State private var scopedPlatform: MusicPlatform?
+    @State private var appliedInitialSearch = false
     @FocusState private var editing: Bool
     let createPlaylist: (Track) -> Void
     let openPlaylist: (UUID) -> Void
+    var initialSearch: SongSearchIntent? = nil
 
+    private var platform: MusicPlatform { scopedPlatform ?? preferredPlatform }
     private var query: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var criteria: Criteria { Criteria(query: query, platform: platform, kind: kind) }
     private var isSupported: Bool { kind == .songs || PlaylistSearch.supports(platform) }
@@ -61,7 +65,14 @@ struct MusicSearchView: View {
         .anheAutoPagination(enabled: onlineCanAutoPage, scope: activeRequest?.id, load: loadMore)
         .navigationTitle("搜索音乐")
         .navigationBarTitleDisplayMode(.inline)
-        .task { if query.isEmpty { editing = true } }
+        .task {
+            if let initialSearch, !appliedInitialSearch {
+                appliedInitialSearch = true
+                scopedPlatform = initialSearch.platform
+                draft = initialSearch.query
+                submit(recordHistory: false)
+            } else if initialSearch == nil && query.isEmpty { editing = true }
+        }
         .task(id: activeRequest) {
             if let activeRequest { await load(activeRequest) }
         }
@@ -90,7 +101,10 @@ struct MusicSearchView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(MusicPlatform.allCases, id: \.self) { option in
-                        Button { platform = option } label: {
+                        Button {
+                            if initialSearch != nil { scopedPlatform = option }
+                            else { preferredPlatform = option }
+                        } label: {
                             Text(option.title).lineLimit(1).fixedSize()
                                 .font(.subheadline.weight(platform == option ? .semibold : .regular))
                                 .foregroundStyle(platform == option ? AnheTheme.accent : Color.primary)

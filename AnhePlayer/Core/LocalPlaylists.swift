@@ -7,6 +7,63 @@ struct PlaylistImportPreview {
     let total: Int
 }
 
+struct PlaylistTrackBrowsing {
+    enum Order: CaseIterable, Hashable {
+        case original, titleAscending, titleDescending, artistAscending, artistDescending
+    }
+
+    let order: Order
+    private let words: [String]
+
+    init(query: String, order: Order) {
+        self.order = order
+        words = query.split(whereSeparator: \.isWhitespace).map { String($0) }
+    }
+
+    var isFiltering: Bool { !words.isEmpty }
+    var allowsManualReorder: Bool { !isFiltering && order == .original }
+
+    func visibleTracks(in tracks: [Track]) -> [Track] {
+        let matches = isFiltering ? tracks.filter { track in
+            words.allSatisfy { track.title.localizedStandardContains($0) || track.artist.localizedStandardContains($0) }
+        } : tracks
+
+        let key: KeyPath<Track, String>
+        let ascending: Bool
+        switch order {
+        case .original: return matches
+        case .titleAscending: key = \.title; ascending = true
+        case .titleDescending: key = \.title; ascending = false
+        case .artistAscending: key = \.artist; ascending = true
+        case .artistDescending: key = \.artist; ascending = false
+        }
+        return matches.enumerated().sorted { first, second in
+            let comparison = first.element[keyPath: key].localizedStandardCompare(second.element[keyPath: key])
+            if comparison == .orderedSame { return first.offset < second.offset }
+            return comparison == (ascending ? .orderedAscending : .orderedDescending)
+        }.map(\.element)
+    }
+}
+
+struct PlaylistTrackSelection {
+    private(set) var ids: Set<String> = []
+
+    func tracks(in tracks: [Track]) -> [Track] { tracks.filter { ids.contains($0.id) } }
+
+    mutating func toggle(_ id: String) {
+        if !ids.insert(id).inserted { ids.remove(id) }
+    }
+
+    mutating func toggleVisible(_ visibleIDs: Set<String>) {
+        if visibleIDs.isSubset(of: ids) { ids.subtract(visibleIDs) }
+        else { ids.formUnion(visibleIDs) }
+    }
+
+    mutating func retain(_ tracks: [Track]) {
+        if !ids.isEmpty { ids.formIntersection(tracks.map(\.id)) }
+    }
+}
+
 @MainActor
 final class LocalPlaylists: ObservableObject {
     struct Playlist: Codable, Identifiable, Equatable {
@@ -100,9 +157,13 @@ final class LocalPlaylists: ObservableObject {
     }
 
     func removeTrack(_ trackID: String, from id: UUID) {
+        removeTracks([trackID], from: id)
+    }
+
+    @discardableResult func removeTracks(_ trackIDs: Set<String>, from id: UUID) -> Bool {
         edit {
-            guard let index = $0.firstIndex(where: { $0.id == id }) else { return }
-            $0[index].tracks.removeAll { $0.id == trackID }
+            guard let index = $0.firstIndex(where: { $0.id == id }) else { throw PlayerIssue("找不到该歌单。") }
+            $0[index].tracks.removeAll { trackIDs.contains($0.id) }
         }
     }
 

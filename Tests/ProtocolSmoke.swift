@@ -355,6 +355,7 @@ enum ProtocolSmoke {
     static func main() async throws {
         checkPlaybackOrder()
         checkListOrdering()
+        checkSongDetails()
         checkNowPlayingArtworkState()
         func file(_ name: String) -> URL { URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(name) }
         let rows = try NeteaseCatalog.parse(Data(contentsOf: file("Tests/fixtures/catalog.json"))).tracks
@@ -388,6 +389,8 @@ enum ProtocolSmoke {
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkWebDAV(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkPlaylistBrowsing(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkPlaylistBatchEditing(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
         try await checkQQPlaylistImport(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoPlaylistImport()
@@ -588,6 +591,9 @@ enum ProtocolSmoke {
         let available = offlineFiles.availableTracks(in: playlists.lists[1].tracks)
         precondition(available == [second, imported.track, retried])
         precondition(offlineFiles.availableTracks(in: [first, cancelled]).isEmpty)
+        let offlineDetails = try SongFileDetails.read(for: second, local: local, downloads: restarted)
+        let missingDetails = try SongFileDetails.read(for: first, local: local, downloads: restarted)
+        precondition(offlineDetails?.byteCount == Int64(secondBefore.count) && missingDetails == nil)
         for track in available {
             let address = try offlineFiles.address(for: track)
             precondition(address.url.isFileURL)
@@ -635,6 +641,9 @@ enum ProtocolSmoke {
         precondition(report.added.map(\.format) == [.mp3, .flac, .m4a] && report.duplicates == 1 && report.rejected.count == 2)
         let tagged = report.added[0]
         precondition(tagged.title == "Fixture Sunrise" && tagged.artist == "Fixture Artist" && tagged.album == "Fixture Album")
+        let fileDetails = try SongFileDetails.read(for: tagged.track, local: files, downloads: OfflineDownloadFiles(directory: temp.appendingPathComponent("no-downloads")))
+        precondition(fileDetails?.format == "MP3" && fileDetails?.byteCount == Int64(original.count))
+        precondition((fileDetails?.sampleRate ?? 0) > 0 && (fileDetails?.channelCount ?? 0) > 0)
         precondition(report.added.allSatisfy { $0.folderComponents == nil })
         precondition(LocalSong.matching(" sunrise\tALBUM ", in: report.added) == [tagged])
         precondition(LocalSong.matching("fixture artist", in: report.added) == [tagged])
@@ -956,7 +965,7 @@ enum ProtocolSmoke {
         let station = musicDirectory.stations[0], invalidStream = musicDirectory.stations[2]
         precondition(station.name == "上海动感101" && station.country == "上海" && station.track.sourceId == "wyfm:7")
         precondition(station.track.isRadio && station.track.sourceData == nil && station.track.seconds == 0)
-        precondition(station.id == RadioCatalog.featured[2].id && musicDirectory.stations[1].country == "内蒙古")
+        precondition(station.id == RadioStation.domestic("wyfm:7", name: "旧台名", region: "上海").id && musicDirectory.stations[1].country == "内蒙古")
         let music = RadioCatalog.list(category: .music, online: musicDirectory.stations)
         precondition(RadioCatalog.filter(music, region: "上海", query: " 动感 101 ") == [station])
         precondition(RadioCatalog.filter(music, region: "广东", query: "上海").isEmpty)
@@ -973,8 +982,30 @@ enum ProtocolSmoke {
         }
         let address = try await RadioCatalog.resolve(station.track, using: session)
         precondition(address.url.absoluteString == "https://ls-open.qingting.fm/live/1.m3u8?sign=a%2Bb" && !address.upgradedToHTTPS)
-        let preset = try await RadioCatalog.resolve(RadioCatalog.featured[0].track, using: session)
+        let preset = try await RadioCatalog.resolve(RadioStation.domestic("cn:cnr-news", name: "中国之声", region: "央广").track, using: session)
         precondition(preset.url.host == "ngcdn001.cnr.cn")
+        let network = RadioCatalog.networkStations()
+        precondition(network.count == 20 && Set(network.map(\.id)).count == network.count)
+        precondition(network.prefix(4).map(\.domesticID) == ["qtfm:20500149", "qtfm:4804", "qtfm:4915", "qtfm:15318569"])
+        precondition(network[13].domesticID == "qtfm:20500215" && network[18].domesticID == "qtfm:20026")
+        precondition(network.allSatisfy { $0.canPlay && $0.country == RadioCatalog.networkRegion && $0.track.sourceData == nil })
+        precondition(RadioCatalog.networkStations(category: .general).map(\.domesticID) == ["qtfm:20500172", "qtfm:20500169", "qtfm:5022379"])
+        precondition(RadioCatalog.networkStations(category: .economy).map(\.domesticID) == ["qtfm:20500170"])
+        precondition(RadioCatalog.networkStations(category: .dialect).isEmpty)
+        precondition(RadioCatalog.filter(network, region: RadioCatalog.networkRegion, query: "asiafm 亚洲音乐台").map(\.domesticID) == ["qtfm:5022405"])
+        let networkMusic = RadioCatalog.networkStations(category: .music)
+        precondition(RadioCatalog.filter(networkMusic, region: RadioCatalog.networkRegion, query: "891 线上音乐台") == [network[13]])
+        precondition(RadioCatalog.filter(networkMusic, region: RadioCatalog.networkRegion, query: "郁南音乐台") == [network[18]])
+        let networkAddress = try await RadioCatalog.resolve(network[0].track, using: session)
+        precondition(networkAddress.url.absoluteString == "https://lhttp.qtfm.cn/live/20500149/64k.mp3")
+        let outsideNetwork = RadioStation.domestic("qtfm:999999999999999999", name: "目录外的旧收藏", region: RadioCatalog.networkRegion)
+        precondition(outsideNetwork.canPlay && !network.contains { $0.id == outsideNetwork.id })
+        let savedNetworkStations = [("20500215", network[13]), ("20026", network[18]), ("999999999999999999", outsideNetwork)]
+        for (channelID, channel) in savedNetworkStations {
+            let savedAddress = try await RadioCatalog.resolve(channel.track, using: session)
+            precondition(savedAddress.url.absoluteString == "https://lhttp.qtfm.cn/live/\(channelID)/64k.mp3")
+        }
+        precondition(!RadioCatalog.isDomesticID("qtfm:01"))
         for invalid in [invalidStream, musicDirectory.stations[1]] {
             do {
                 _ = try await RadioCatalog.resolve(invalid.track, using: session)
@@ -1041,6 +1072,13 @@ enum ProtocolSmoke {
         let recent = RadioRecentHistory.record(station, in: RadioRecentHistory.record(station, in: [], at: now), at: staleDate)
         let restoredRecent = RadioRecentHistory.restore(try JSONEncoder().encode(recent))
         precondition(restoredRecent.count == 1 && restoredRecent.first?.playedAt == staleDate)
+        for (channelID, channel) in savedNetworkStations {
+            let networkFavoritesFile = temp.appendingPathComponent("网络台-\(channelID).json")
+            RadioFavorites(storageURL: networkFavoritesFile).toggle(channel)
+            precondition(RadioFavorites(storageURL: networkFavoritesFile).stations == [channel])
+            let networkHistory = try JSONEncoder().encode(RadioRecentHistory.record(channel, in: [], at: now))
+            precondition(RadioRecentHistory.restore(networkHistory).first?.station == channel)
+        }
 
         let library = ListeningLibrary(storageURL: temp.appendingPathComponent("音乐.json"))
         let musicQueue = ListeningLibrary.QueueSnapshot(tracks: Track.samples, index: 1, seconds: 3.5)
@@ -1546,8 +1584,25 @@ enum ProtocolSmoke {
         precondition(shuffle.next(after: a, in: ids) == c && shuffle.next(after: c, in: ids) == b)
         precondition(shuffle.next(after: b, in: ids) == a && shuffle.skip(-1, from: a, in: ids) == b)
         let edited = [a, new, b]
-        shuffle.reconcile(with: edited, current: a, playNext: new)
+        shuffle.reconcile(with: edited, current: a, playNext: [new])
         precondition(shuffle.traversal(in: edited) == [a, new, b] && shuffle.savedOrder(in: edited) == [0, 1, 2])
+        let another = UUID(), last = UUID(), appended = edited + [another, last]
+        shuffle.reconcile(with: appended, current: a)
+        precondition(shuffle.traversal(in: appended) == [a, new, b, another, last] && shuffle.next(after: a, in: appended) == new)
+        var batchShuffle = PlaybackOrder(.shuffle, ids: ids, current: a, savedOrder: [0, 2, 1])
+        let queued = [a, new, another, b, c]
+        batchShuffle.reconcile(with: queued, current: a, playNext: [new, another])
+        precondition(batchShuffle.traversal(in: queued) == [a, new, another, c, b])
+        precondition(batchShuffle.next(after: a, in: queued) == new && batchShuffle.next(after: new, in: queued) == another)
+        precondition(batchShuffle.savedOrder(in: queued) == [0, 1, 2, 4, 3])
+        batchShuffle.reconcile(with: queued, current: a, playNext: [a, c, c, UUID(), b])
+        precondition(batchShuffle.traversal(in: queued) == [a, c, b, new, another])
+        var withoutCurrent = PlaybackOrder(.shuffle, ids: ids, current: a, savedOrder: [0, 2, 1])
+        withoutCurrent.reconcile(with: [b, c, new, another], current: a, playNext: [another, new])
+        precondition(withoutCurrent.traversal(in: [b, c, new, another]) == [c, b, another, new])
+        var ordinary = PlaybackOrder(.sequential)
+        ordinary.reconcile(with: queued, current: a, playNext: [new, another])
+        precondition(ordinary.traversal(in: queued) == queued)
         let repaired = PlaybackOrder(.shuffle, ids: ids, current: b, savedOrder: [0, 0, 3]).traversal(in: ids)
         precondition(repaired.first == b && Set(repaired) == Set(ids) && repaired.count == ids.count)
         print("播放顺序：列表循环、单曲循环、随机顺序恢复与编辑通过")
@@ -1574,6 +1629,39 @@ enum ProtocolSmoke {
         precondition(!state.accept("清空后迟到", for: updated))
         precondition(SongArtworkImage.thumbnail(Data("not an image".utf8)) == nil)
         print("系统封面请求：换曲清除、重复队列条目、迟到结果及补齐刷新通过")
+    }
+
+    private static func checkSongDetails() {
+        let local = LocalSong(id: "local", title: "本地歌曲", artist: "AC/DC", album: "本地专辑", seconds: 120, format: .mp3)
+        let details = SongDetails(track: local.track, localSongs: [local])
+        precondition(details.title == local.title && details.seconds == 120 && details.artists == ["AC/DC"])
+        precondition(details.artistTarget("AC/DC") == .local(.init(kind: .artist, song: local)))
+        precondition(details.albumTarget == .local(.init(kind: .album, song: local)))
+        let missing = SongDetails(track: local.track, localSongs: [])
+        precondition(missing.localSong == nil && missing.artistTarget("AC/DC") == nil && missing.albumTarget == nil)
+        let empty = LocalSong(id: "empty", title: "无标签", artist: "", album: "", seconds: 0, format: .m4a)
+        let noTags = SongDetails(track: empty.track, localSongs: [empty])
+        precondition(noTags.artists.isEmpty && noTags.albumTarget == nil)
+        for platform in MusicPlatform.allCases {
+            let info = MusicInfo(id: "test", songmid: "1", name: "歌曲", singer: "甲 / 乙 / 甲", source: platform.rawValue, interval: "02:00",
+                                 meta: .init(songId: "1", albumName: " 专辑 ", albumId: "platform-album-id", qualitys: [], _qualitys: [:]))
+            let track = Track(source: platform.rawValue, sourceId: "1", title: "歌曲", artist: info.singer, seconds: 120, sourceData: info)
+            let online = SongDetails(track: track, localSongs: [local])
+            precondition(online.localSong == nil && online.artists == ["甲", "乙"] && online.sourceTitle == platform.title)
+            precondition(online.artistTarget("乙") == .search(.init(query: "乙", platform: platform)))
+            precondition(online.albumTarget == .search(.init(query: "专辑", platform: platform)))
+            precondition(online.artistTarget("其他歌手") == nil)
+        }
+        var info = MusicInfo(id: "qs_1", songmid: "1", name: "歌曲", singer: "旧歌手文本", source: "qs", interval: "02:00",
+                             meta: .init(songId: "1", albumName: "", albumId: nil, qualitys: [], _qualitys: [:]))
+        info.qishui = .init(artists: [.init(id: "a", name: "甲"), .init(id: "b", name: "乙"), .init(id: "a", name: "甲")], duration: nil)
+        let qishui = Track(source: "qs", sourceId: "1", title: "歌曲", artist: info.singer, seconds: 120, sourceData: info)
+        let structured = SongDetails(track: qishui, localSongs: [])
+        precondition(structured.artists == ["甲", "乙"] && structured.artistTarget("甲") == .search(.init(query: "甲", platform: .qishui)))
+        let unknown = Track(source: "other", sourceId: "1", title: "歌曲", artist: "歌手", seconds: 0, sourceData: nil)
+        precondition(SongDetails(track: unknown, localSongs: []).artistTarget("歌手") == nil)
+        precondition(SongDetails(track: Track.samples[0], localSongs: []).albumTarget == nil)
+        print("歌曲详情：本地标签、多人歌手、按原平台搜索及不可用入口保护通过")
     }
 
     private static func checkListOrdering() {
@@ -1747,6 +1835,98 @@ enum ProtocolSmoke {
         print("本地歌单创建、添加去重、重命名、重新打开及防覆盖：通过")
     }
 
+    @MainActor
+    private static func checkPlaylistBrowsing(temp: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let url = temp.appendingPathComponent("local-playlists.json")
+        func track(_ id: String, _ title: String, _ artist: String) -> Track {
+            Track(source: "local", sourceId: id, title: title, artist: artist, seconds: 1, sourceData: nil)
+        }
+        let first = track("1", "Song 10", "Alpha")
+        let second = track("2", "Song 2", "Zulu")
+        let third = track("3", "Song 2", "Alpha")
+        let fourth = track("4", "Café", "Zulu")
+        let tracks = [first, second, third, fourth]
+        let playlists = LocalPlaylists(storageURL: url)
+        precondition(playlists.create("浏览测试", tracks: tracks))
+        let saved = try Data(contentsOf: url)
+
+        func browse(_ query: String = "", _ order: PlaylistTrackBrowsing.Order = .original) -> [Track] {
+            PlaylistTrackBrowsing(query: query, order: order).visibleTracks(in: playlists.lists[0].tracks)
+        }
+        precondition(browse(" \n\t") == tracks)
+        precondition(browse(" alpha\tSONG ") == [first, third])
+        precondition(browse("CAFE") == [fourth])
+        precondition(browse("song missing").isEmpty)
+        precondition(browse("", .titleAscending) == [fourth, second, third, first])
+        precondition(browse("", .titleDescending) == [first, second, third, fourth])
+        precondition(browse("", .artistAscending) == [first, third, second, fourth])
+        precondition(browse("", .artistDescending) == [second, fourth, first, third])
+        precondition(browse("SONG Alpha", .titleAscending) == [third, first])
+
+        let original = PlaylistTrackBrowsing(query: " \n ", order: .original)
+        precondition(!original.isFiltering && original.allowsManualReorder && original.visibleTracks(in: []).isEmpty)
+        let filtering = PlaylistTrackBrowsing(query: "song", order: .original)
+        precondition(filtering.isFiltering && !filtering.allowsManualReorder)
+        for order in PlaylistTrackBrowsing.Order.allCases where order != .original {
+            precondition(!PlaylistTrackBrowsing(query: "", order: order).allowsManualReorder)
+        }
+
+        let afterBrowsing = try Data(contentsOf: url)
+        precondition(afterBrowsing == saved && playlists.lists[0].tracks == tracks)
+        precondition(LocalPlaylists(storageURL: url).lists.first?.tracks == tracks)
+        print("本地歌单多词搜索、稳定排序与原顺序保护：通过")
+    }
+
+    @MainActor
+    private static func checkPlaylistBatchEditing(temp: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let url = temp.appendingPathComponent("local-playlists.json")
+        let a = Track(source: "wy", sourceId: "1", title: "B Side", artist: "Alpha", seconds: 3, sourceData: nil)
+        let b = Track(source: "kw", sourceId: "1", title: "A Side", artist: "Beta", seconds: 4, sourceData: nil)
+        let c = Track(source: "wy", sourceId: "2", title: "C Side", artist: "Alpha", seconds: 5, sourceData: nil)
+        let tracks = [a, b, c]
+        var selection = PlaylistTrackSelection()
+        selection.toggle(b.id)
+        let visible = PlaylistTrackBrowsing(query: "alpha", order: .titleDescending).visibleTracks(in: tracks)
+        precondition(visible == [c, a])
+        let visibleIDs = Set(visible.map(\.id))
+        selection.toggleVisible(visibleIDs)
+        precondition(selection.tracks(in: tracks) == tracks)
+        selection.toggleVisible(visibleIDs)
+        precondition(selection.tracks(in: tracks) == [b])
+        selection.toggle(b.id)
+        precondition(selection.ids.isEmpty)
+        selection.toggleVisible(visibleIDs)
+        selection.retain([a, b])
+        precondition(selection.ids == [a.id])
+        selection.toggle(b.id)
+
+        let playlists = LocalPlaylists(storageURL: url)
+        precondition(playlists.create("来源歌单", tracks: tracks))
+        precondition(playlists.create("目标歌单", tracks: [c, b]))
+        let source = playlists.lists[0].id, target = playlists.lists[1].id
+        precondition(playlists.add(selection.tracks(in: playlists.lists[0].tracks), to: target))
+        precondition(playlists.lists[0].tracks == tracks && playlists.lists[1].tracks == [c, b, a])
+        precondition(playlists.create("所选新歌单", tracks: selection.tracks(in: playlists.lists[0].tracks)))
+        precondition(playlists.lists[2].tracks == [a, b])
+        let listening = ListeningLibrary(storageURL: temp.appendingPathComponent("favorites.json"))
+        precondition(listening.setFavorite([a, b, a], to: true) && listening.favorites == [a, b])
+        precondition(listening.setFavorite([a], to: false) && listening.favorites == [b])
+        precondition(playlists.removeTracks(selection.ids.union(["missing"]), from: source))
+        let restored = LocalPlaylists(storageURL: url)
+        precondition(restored.lists[0].tracks == [c] && restored.lists[1].tracks == [c, b, a])
+        let saved = try Data(contentsOf: url)
+        precondition(!restored.removeTracks(selection.ids, from: UUID()))
+        let afterMissingTarget = try Data(contentsOf: url)
+        precondition(saved == afterMissingTarget)
+        print("歌单多选、跨筛选保留、追加去重与批量移除：通过")
+    }
+
     private static func checkCatalogPagination() throws {
         let request = try NeteaseCatalog.request(for: "测试", offset: 15)
         precondition(request.url?.query?.contains("offset=15") == true)
@@ -1809,6 +1989,19 @@ enum ProtocolSmoke {
         let withQueue = ListeningLibrary(storageURL: url)
         precondition(withQueue.queue == snapshot && withQueue.isFavorite(tracks[0]))
         precondition(withQueue.queue?.tracks[0].sourceData?.musicId == "002")
+        precondition(withQueue.setFavorite([tracks[1], tracks[0], tracks[1]], to: true))
+        precondition(withQueue.favorites == [tracks[1], tracks[0]] && withQueue.queue == snapshot)
+        precondition(withQueue.setFavorite([tracks[0]], to: false))
+        precondition(withQueue.favorites == [tracks[1]] && withQueue.recent.isEmpty)
+        precondition(withQueue.setFavorite(tracks, to: true) && withQueue.favorites == tracks)
+        let batchRestored = ListeningLibrary(storageURL: url)
+        precondition(batchRestored.favorites == tracks && batchRestored.queue == snapshot && batchRestored.recent.isEmpty)
+        precondition(batchRestored.setFavorite(tracks, to: false) && batchRestored.favorites.isEmpty)
+        let radio = Track(source: "radio", sourceId: "fixture", title: "直播", artist: "", seconds: 0, sourceData: nil)
+        precondition(!batchRestored.setFavorite([Track.samples[0], radio], to: true))
+        precondition(batchRestored.favorites.isEmpty && batchRestored.queue == snapshot)
+        precondition(batchRestored.setFavorite([Track.samples[0], tracks[1], radio, tracks[1]], to: true))
+        precondition(batchRestored.favorites == [tracks[1]])
         precondition(!withQueue.storeQueue(.init(tracks: tracks, index: 9, seconds: 0)))
         precondition(!withQueue.storeQueue(.init(tracks: tracks, index: 0, seconds: .infinity)))
         precondition(!withQueue.storeQueue(.init(tracks: tracks, index: 0, seconds: 1e20)))
@@ -1821,9 +2014,10 @@ enum ProtocolSmoke {
         try invalid.write(to: url)
         let corrupt = ListeningLibrary(storageURL: url)
         corrupt.toggleFavorite(tracks[0])
+        precondition(!corrupt.setFavorite(tracks, to: true) && corrupt.favorites.isEmpty)
         let unchanged = try Data(contentsOf: url)
         precondition(corrupt.problem != nil && unchanged == invalid)
-        print("收藏、最近播放及队列快照持久化，保留重复曲目、进度和来源参数，异常数据不覆盖：通过")
+        print("单曲与批量收藏、最近播放及队列快照持久化，保留重复曲目、进度和来源参数，异常数据不覆盖：通过")
     }
 
     private static func checkPlaybackAddresses() throws {

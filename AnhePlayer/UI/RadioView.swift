@@ -13,8 +13,9 @@ struct RadioBrowseRoute: Hashable {
         return region == RadioCatalog.nationwide ? "全部电台" : "\(region)电台"
     }
 
+    var isNetworkDirectory: Bool { region == RadioCatalog.networkRegion }
     var usesOnlineDirectory: Bool {
-        !favorites && region != "央广" && RadioCatalog.usesOnlineDirectory(category)
+        !favorites && !isNetworkDirectory && region != "央广" && RadioCatalog.usesOnlineDirectory(category)
     }
 }
 
@@ -113,7 +114,8 @@ struct RadioView: View {
     }
 
     private var featuredSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let featured = Array(RadioCatalog.networkStations().prefix(4))
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 sectionTitle("网络电台")
                 Spacer()
@@ -123,16 +125,20 @@ struct RadioView: View {
                 }.buttonStyle(.plain).foregroundStyle(AnheTheme.accent)
                     .accessibilityLabel("全部网络台")
             }
-            LazyVGrid(columns: columns(dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
-                ForEach(Array(RadioCatalog.featured.enumerated()), id: \.element.id) { index, station in
-                    featuredCard(station, index: index)
+            if featured.isEmpty {
+                Text("暂无网络台").font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: columns(dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
+                    ForEach(Array(featured.enumerated()), id: \.element.id) { index, station in
+                        featuredCard(station, index: index, candidates: featured)
+                    }
                 }
             }
         }
     }
 
-    private func featuredCard(_ station: RadioStation, index: Int) -> some View {
-        Button { player.playRadio(RadioCatalog.featured, at: station.id, origin: .directory) } label: {
+    private func featuredCard(_ station: RadioStation, index: Int, candidates: [RadioStation]) -> some View {
+        Button { player.playRadio(candidates, at: station.id, origin: .directory) } label: {
             VStack(alignment: .leading, spacing: 9) {
                 Image(systemName: index == 1 ? "music.note" : "radio")
                     .font(.subheadline.weight(.medium))
@@ -241,8 +247,9 @@ struct RadioListView: View {
     }
 
     var body: some View {
-        let stations = RadioCatalog.filter(route.favorites ? favorites.stations : RadioCatalog.list(category: route.category, online: directory),
-                                          region: route.region, query: query)
+        let candidates = route.favorites ? favorites.stations : route.isNetworkDirectory ? RadioCatalog.networkStations(category: route.category) :
+            RadioCatalog.list(category: route.category, online: directory)
+        let stations = RadioCatalog.filter(candidates, region: route.region, query: query)
         List {
             if !route.favorites { Text("地区：\(route.region)").font(.footnote).foregroundStyle(.secondary) }
             if loading { ProgressView("正在加载国内电台…") }
