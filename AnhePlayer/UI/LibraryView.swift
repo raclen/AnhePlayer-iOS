@@ -11,7 +11,7 @@ private enum ListeningCollection: Hashable {
 
 struct LibraryView: View {
     private enum Destination: Hashable {
-        case home, search, sources, playbackSettings, presentation, backup, diagnostics, about, charts, popularPlaylists, radio, localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
+        case home, search, sources, playbackSettings, presentation, backup, diagnostics, about, charts, popularPlaylists, radio, radioList(RadioBrowseRoute), localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
 
         var label: (title: String, icon: String) {
             switch self {
@@ -26,6 +26,7 @@ struct LibraryView: View {
             case .charts: return ("排行榜", "chart.bar")
             case .popularPlaylists: return ("热门歌单", "music.note.list")
             case .radio: return ("在线电台", "radio")
+            case .radioList(let route): return (route.title, "radio")
             case .localMusic: return ("本地音乐", "folder")
             case .downloads: return ("已下载", "arrow.down.circle")
             case .collection(let collection): return (collection.title, collection.symbol)
@@ -41,9 +42,16 @@ struct LibraryView: View {
             case .backup: return .backup
             case .playbackSettings, .presentation, .diagnostics, .about: return .settings
             case .charts, .popularPlaylists: return .discovery
-            case .radio: return .radio
+            case .radio, .radioList: return .radio
             case .downloads: return .downloads
             case .localMusic, .collection, .playlists, .playlist: return .library
+            }
+        }
+
+        var isRadioPage: Bool {
+            switch self {
+            case .radio, .radioList: return true
+            default: return false
             }
         }
     }
@@ -74,9 +82,9 @@ struct LibraryView: View {
                         page(for: destination)
                             .onAppear { AppDiagnostics.shared.record(destination.diagnosticArea, .page) }
                             .toolbar { drawerToolbar(for: destination) }
-                            .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
+                            .safeAreaInset(edge: .bottom, spacing: 0) { playerInset(showingRadio: destination.isRadioPage) }
                     }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { playerInset }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { playerInset(showingRadio: false) }
             }
             .tint(AnheTheme.accent)
             .allowsHitTesting(!drawerOpen)
@@ -95,6 +103,10 @@ struct LibraryView: View {
             Button("取消", role: .cancel) { newPlaylistTrack = nil }
         } message: {
             if let track = newPlaylistTrack { Text("创建后将加入《\(track.title)》。") }
+        }
+        .onChange(of: path) { destinations in
+            // App 内离开电台才停播；进入列表、锁屏或切到后台不走这里的退出分支。
+            if destinations.last?.isRadioPage != true { player.leaveRadio() }
         }
         .onOpenURL { url in
             guard url.isFileURL else { return }
@@ -255,7 +267,15 @@ struct LibraryView: View {
         case .about: AboutView()
         case .charts: ChartsView()
         case .popularPlaylists: PopularPlaylistsView()
-        case .radio: RadioView()
+        case .radio:
+            RadioView(open: { route in
+                if path.last == .radio { path.append(.radioList(route)) }
+            }, exit: {
+                guard path.last == .radio else { return }
+                player.leaveRadio()
+                _ = path.popLast()
+            })
+        case .radioList(let route): RadioListView(route: route)
         case .localMusic: LocalMusicView(createPlaylist: { createPlaylist($0) })
         case .downloads: OfflineDownloadsView(createPlaylist: { createPlaylist($0) })
         case .collection(let collection): ListeningCollectionView(collection: collection, createPlaylist: { createPlaylist($0) })
@@ -265,7 +285,7 @@ struct LibraryView: View {
     }
 
     @ToolbarContentBuilder private func drawerToolbar(for destination: Destination?) -> some ToolbarContent {
-        if path.last == destination {
+        if path.last == destination, destination?.isRadioPage != true {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button {
                     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -395,8 +415,14 @@ struct LibraryView: View {
         playlistName = ""; newPlaylistTrack = track; showCreatePlaylist = true
     }
 
-    @ViewBuilder private var playerInset: some View {
-        if let track = player.current { miniPlayer(track).padding(.horizontal, 12).padding(.vertical, 6) }
+    @ViewBuilder private func playerInset(showingRadio: Bool) -> some View {
+        if showingRadio {
+            if let station = player.currentRadioStation {
+                RadioMiniBar(station: station) { showNowPlaying = true }.padding(.horizontal, 12).padding(.vertical, 6)
+            }
+        } else if let track = player.current {
+            miniPlayer(track).padding(.horizontal, 12).padding(.vertical, 6)
+        }
     }
 
     @ViewBuilder private func miniPlayer(_ track: Track) -> some View {
@@ -420,6 +446,7 @@ struct LibraryView: View {
 
 private struct PlaybackSettingsView: View {
     @EnvironmentObject private var player: Player
+    @AppStorage(Player.radioReconnectKey) private var radioReconnect = true
     @State private var showMixingError = false
 
     var body: some View {
@@ -434,6 +461,13 @@ private struct PlaybackSettingsView: View {
                 ))
             } footer: {
                 Text("开启后，歌曲和电台可以与其他应用同时出声。锁屏仍可收听，但 AnhePlayer 的播放卡片可能不显示，耳机按键由系统分配。")
+            }
+            Section {
+                Toggle("电台掉线与卡顿自动重连", isOn: $radioReconnect)
+            } header: {
+                Text("在线电台")
+            } footer: {
+                Text("只尝试恢复正在收听的频道，不会自动改播其他频道。")
             }
         }
         .anheLibraryListStyle()

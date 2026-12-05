@@ -5,93 +5,95 @@ import Foundation
 final class RadioFavorites: ObservableObject {
     @Published private(set) var stations: [RadioStation] = []
     @Published private(set) var problem: String?
-    @Published private(set) var refreshProblem: String?
-    @Published private(set) var isRefreshing = false
+    private var legacy: [RadioStation] = []
+    private var domestic: [RadioStation] = []
     private let storageURL: URL?
-    private var loaded = false
-    private var refreshID: UUID?
+    private var loadedLegacy = false
+    private var loadedDomestic = false
     nonisolated static let limit = 500
 
     init(storageURL: URL? = nil) {
         self.storageURL = storageURL
-        do { try readIfNeeded() }
-        catch { problem = "无法读取电台收藏，原数据未更改。" }
+        do { try readIfNeeded(domestic: false) }
+        catch { problem = "无法读取旧电台收藏，原数据未更改。" }
+        do { try readIfNeeded(domestic: true) }
+        catch { problem = "无法读取国内电台收藏，原数据未更改。" }
     }
 
     func contains(_ id: UUID) -> Bool { stations.contains { $0.id == id } }
 
     func backupStations() throws -> [RadioStation] {
-        try readIfNeeded()
-        return stations
+        try readIfNeeded(domestic: false)
+        return legacy
     }
 
     func prepareBackupWrite(_ values: [RadioStation]) throws -> WebDAVLocalWrite? {
-        try readIfNeeded()
-        guard values.count <= Self.limit else { throw PlayerIssue("最多收藏 500 个电台。") }
-        guard values != stations else { return nil }
-        return try WebDAVLocalWrite(url: location(), data: JSONEncoder().encode(values)) {
-            self.stations = values; self.problem = nil
+        try readIfNeeded(domestic: false)
+        guard values.count <= Self.limit, values.allSatisfy({ $0.domesticID == nil }) else { throw PlayerIssue("旧电台收藏格式无效或超过 500 台。") }
+        guard values != legacy else { return nil }
+        return try WebDAVLocalWrite(url: location(domestic: false), data: JSONEncoder().encode(values)) {
+            self.legacy = values; self.publish(); self.problem = nil
         }
     }
 
     func toggle(_ station: RadioStation) {
+        let isDomestic = station.domesticID != nil
+        guard !isDomestic || station.canPlay else { return }
         do {
-            try readIfNeeded()
-            var updated = stations
+            try readIfNeeded(domestic: isDomestic)
+            var updated = isDomestic ? domestic : legacy
             if let index = updated.firstIndex(where: { $0.id == station.id }) { updated.remove(at: index) }
             else {
-                guard updated.count < Self.limit else { throw PlayerIssue("最多收藏 500 个电台。") }
+                guard updated.count < Self.limit else { throw PlayerIssue("此收藏最多保存 500 个电台。") }
                 updated.append(station)
             }
-            try store(updated)
+            try JSONEncoder().encode(updated).write(to: location(domestic: isDomestic), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            if isDomestic { domestic = updated } else { legacy = updated }
+            publish(); problem = nil
         } catch { problem = (error as? PlayerIssue)?.message ?? "无法保存电台收藏，原数据未更改。" }
     }
 
-    func refreshMetadata(fetch: @MainActor ([UUID]) async throws -> [RadioStation] = { try await RadioCatalog.favoriteMetadata($0) }) async {
-        let request = UUID()
-        refreshID = request; refreshProblem = nil; isRefreshing = true
-        defer {
-            if refreshID == request { refreshID = nil; isRefreshing = false }
-        }
-        do {
-            try readIfNeeded()
-            let original = Dictionary(uniqueKeysWithValues: stations.map { ($0.id, $0) })
-            let ids = Array(original.keys)
-            guard !ids.isEmpty else { return }
-            let values = try await fetch(ids)
-            guard refreshID == request, !Task.isCancelled else { return }
-            let requested = Set(ids)
-            let updated = Dictionary(values.filter { requested.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            // 以写入时的收藏列表为准，不恢复请求期间取消的收藏，也不覆盖并发更新。
-            let merged = stations.map { station in original[station.id] == station ? updated[station.id] ?? station : station }
-            if merged != stations { try store(merged) }
-            if stations.contains(where: { requested.contains($0.id) && updated[$0.id] == nil }) {
-                refreshProblem = "部分收藏电台暂时无法更新，已保留原信息。"
-            }
-        } catch {
-            guard refreshID == request, !Task.isCancelled else { return }
-            refreshProblem = "收藏更新失败，已保留原信息，请联网后重试。"
-        }
-    }
+    private func publish() { stations = domestic + legacy }
 
-    private func store(_ updated: [RadioStation]) throws {
-        try JSONEncoder().encode(updated).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        stations = updated; problem = nil
-    }
-
-    private func location() throws -> URL {
-        if let storageURL { return storageURL }
+    private func location(domestic: Bool) throws -> URL {
+        if let storageURL {
+            return domestic ? storageURL.appendingPathExtension("domestic") : storageURL
+        }
         return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent("radio-favorites.json")
+            .appendingPathComponent(domestic ? "domestic-radio-favorites.json" : "radio-favorites.json")
     }
 
-    private func readIfNeeded() throws {
-        guard !loaded else { return }
+    private func readIfNeeded(domestic isDomestic: Bool) throws {
+        guard !(isDomestic ? loadedDomestic : loadedLegacy) else { return }
         do {
-            let decoded = try JSONDecoder().decode([RadioStation].self, from: Data(contentsOf: location()))
-            guard decoded.count <= Self.limit, Set(decoded.map(\.id)).count == decoded.count else { throw CocoaError(.fileReadCorruptFile) }
-            stations = decoded
+            let decoded = try JSONDecoder().decode([RadioStation].self, from: Data(contentsOf: location(domestic: isDomestic)))
+            guard decoded.count <= Self.limit, Set(decoded.map(\.id)).count == decoded.count,
+                  decoded.allSatisfy({ isDomestic ? $0.canPlay : $0.domesticID == nil }) else { throw CocoaError(.fileReadCorruptFile) }
+            if isDomestic { domestic = decoded } else { legacy = decoded }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile { }
-        loaded = true
+        if isDomestic { loadedDomestic = true } else { loadedLegacy = true }
+        publish()
+    }
+}
+
+struct RadioRecentEntry: Codable, Identifiable, Equatable {
+    var id: UUID { station.id }
+    let station: RadioStation
+    let playedAt: Date
+}
+
+enum RadioRecentHistory {
+    private static let limit = 20
+
+    static func restore(_ data: Data?) -> [RadioRecentEntry] {
+        guard let data, data.count <= 128 * 1024, let decoded = try? JSONDecoder().decode([RadioRecentEntry].self, from: data) else { return [] }
+        var seen = Set<UUID>()
+        return Array(decoded.sorted { $0.playedAt > $1.playedAt }
+            .filter { $0.station.canPlay && seen.insert($0.id).inserted }.prefix(limit))
+    }
+
+    static func record(_ station: RadioStation, in history: [RadioRecentEntry], at date: Date = .now) -> [RadioRecentEntry] {
+        guard station.canPlay else { return history }
+        return Array(([RadioRecentEntry(station: station, playedAt: date)] + history.filter { $0.id != station.id }).prefix(limit))
     }
 }

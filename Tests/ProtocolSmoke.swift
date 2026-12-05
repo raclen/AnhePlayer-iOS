@@ -47,45 +47,33 @@ private final class FixtureProtocol: URLProtocol {
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let query = components?.queryItems
         switch (url.host ?? "", request.httpMethod ?? "", components?.path ?? "") {
-        case ("de1.api.radio-browser.info", "GET", "/json/stations/search"):
-            fixture = (503, "application/json", Data())
-        case ("de2.api.radio-browser.info", "GET", "/json/stations/search")
-            where query?.contains(.init(name: "name", value: "禁止缓存")) == true:
-            fixture = (200, "application/json", Data("[]".utf8))
-        case ("de2.api.radio-browser.info", "GET", "/json/stations/search")
-            where query?.contains(.init(name: "order", value: "random")) == true
-                && query?.contains(where: { $0.name == "reverse" }) == false
-                && query?.contains(.init(name: "offset", value: "0")) == true:
-            let station = #"{"stationuuid":"55555555-0000-4000-8000-555555555555","name":"末页","lastcheckok":1,"url":"https://stream.radiobrowser.info/second"}"#
-            let rows = ([station] + Array(repeating: "null", count: 79)).joined(separator: ",")
-            fixture = (200, "application/json", Data("[\(rows)]".utf8))
-        case ("de2.api.radio-browser.info", "GET", "/json/stations/search")
-            where query?.contains(.init(name: "limit", value: "80")) == true
-                && query?.contains(.init(name: "hidebroken", value: "true")) == true
-                && query?.contains(.init(name: "name", value: "A+B 中文")) == true
-                && query?.contains(.init(name: "countrycode", value: "CN")) == true
-                && query?.contains(.init(name: "language", value: "chinese")) == true
-                && query?.contains(.init(name: "bitrateMin", value: "320")) == true
-                && query?.contains(.init(name: "bitrateMax", value: "320")) == true
-                && url.absoluteString.contains("A%2BB") && request.value(forHTTPHeaderField: "Cookie") == nil:
-            if query?.contains(.init(name: "offset", value: "0")) == true {
-                let healthy = #"{"stationuuid":"11111111-0000-4000-8000-111111111111","name":"<em>测试电台</em>","country":"中国","language":"中文","codec":"mp3","bitrate":320,"lastcheckok":1,"url_resolved":"http://stream.radiobrowser.info/old","url":"https://stream.radiobrowser.info/live.m3u8?signed=never-save"}"#
-                let plain = #"{"stationuuid":"22222222-0000-4000-8000-222222222222","name":"仅明文","lastcheckok":1,"url":"http://some-station.radio-browser.info/stream"}"#
-                let local = #"{"stationuuid":"33333333-0000-4000-8000-333333333333","name":"本地地址","lastcheckok":1,"url":"https://192.168.1.20/stream"}"#
-                let broken = #"{"stationuuid":"44444444-0000-4000-8000-444444444444","name":"离线","lastcheckok":0,"url":"https://stream.radiobrowser.info/offline"}"#
-                let rows = ([healthy, healthy, plain, local, broken] + Array(repeating: "null", count: 75)).joined(separator: ",")
-                fixture = (200, "application/json", Data("[\(rows)]".utf8))
-            } else if query?.contains(.init(name: "offset", value: "80")) == true {
-                fixture = (200, "application/json", Data(#"[{"stationuuid":"55555555-0000-4000-8000-555555555555","name":"末页","lastcheckok":1,"url_resolved":"https://stream.radiobrowser.info/second"}]"#.utf8))
-            } else { client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return }
-        case ("de1.api.radio-browser.info", "GET", "/json/stations/byuuid/11111111-0000-4000-8000-111111111111") where query == nil:
-            fixture = (200, "application/json", Data(#"[{"stationuuid":"22222222-0000-4000-8000-222222222222","lastcheckok":1,"url":"https://stream.radiobrowser.info/wrong"},{"stationuuid":"11111111-0000-4000-8000-111111111111","lastcheckok":1,"url_resolved":"https://stream.radiobrowser.info/live%2F1.m3u8?signed=a%2Bb"}]"#.utf8))
-        case ("de1.api.radio-browser.info", "GET", "/json/stations/byuuid/55555555-0000-4000-8000-555555555555"):
-            fixture = (200, "application/json", Data(#"[{"stationuuid":"55555555-0000-4000-8000-555555555555","lastcheckok":1,"url_resolved":"https://user@stream.radiobrowser.info/live","url":"https://music.local/live"}]"#.utf8))
-        case ("de1.api.radio-browser.info", "GET", "/json/stations/byuuid")
-            where query?.contains(.init(name: "uuids", value: "11111111-0000-4000-8000-111111111111,55555555-0000-4000-8000-555555555555")) == true
-                && query?.contains(.init(name: "limit", value: "2")) == true && query?.count == 2:
-            fixture = (200, "application/json", Data(#"[{"stationuuid":"22222222-0000-4000-8000-222222222222","name":"其他电台"},{"stationuuid":"11111111-0000-4000-8000-111111111111","name":"已更新电台","lastcheckok":0,"url":"https://stream.radiobrowser.info/private?never-save=1"}]"#.utf8))
+        case ("music.163.com", "GET", "/api/voice/broadcast/channel/list"):
+            guard query?.contains(.init(name: "limit", value: "1000")) == true,
+                  query?.contains(.init(name: "regionId", value: "0")) == true,
+                  request.value(forHTTPHeaderField: "Cookie") == nil else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+            if query?.contains(.init(name: "categoryId", value: "1")) == true,
+               query?.contains(.init(name: "lastId", value: "0")) == true,
+               query?.contains(.init(name: "score", value: "-1")) == true {
+                fixture = (200, "application/json", Data(#"{"code":200,"data":{"hasMore":true,"list":[{"id":7,"name":"上海动感101","regionName":"上海","source":"QT","score":721},{"id":7,"name":"重复","regionName":"上海","source":"QT","score":721},{"id":619,"name":"鄂尔多斯蒙语综合广播","regionName":null,"source":"QT","score":806},{"id":31,"name":"非传统电台","regionName":null,"source":"RADIO_GPT","score":38}]}}"#.utf8))
+            } else if query?.contains(.init(name: "categoryId", value: "1")) == true,
+                      query?.contains(.init(name: "lastId", value: "31")) == true,
+                      query?.contains(.init(name: "score", value: "38")) == true {
+                fixture = (200, "application/json", Data(#"{"code":200,"data":{"hasMore":false,"list":[{"id":123,"name":"广东测试台","regionName":"广东","source":"QT","score":20}]}}"#.utf8))
+            } else if query?.contains(.init(name: "categoryId", value: "2")) == true {
+                fixture = (200, "application/json", Data(#"{"code":200,"data":{"hasMore":false,"list":[]}}"#.utf8))
+            } else if query?.contains(.init(name: "categoryId", value: "7")) == true {
+                fixture = (200, "application/json", Data(#"{"code":200,"data":{"hasMore":true,"list":[{"id":99,"name":"重复页","regionName":"广东","source":"QT","score":20}]}}"#.utf8))
+            } else { fixture = (503, "application/json", Data()) }
+        case ("music.163.com", "GET", "/api/voice/broadcast/channel/currentinfo"):
+            if query?.contains(.init(name: "channelId", value: "7")) == true {
+                fixture = (200, "application/json", Data(#"{"code":200,"data":{"id":7,"playUrl":"https://ls-open.qingting.fm/live/1.m3u8?sign=a%2Bb"}}"#.utf8))
+            } else if query?.contains(.init(name: "channelId", value: "123")) == true {
+                fixture = (200, "application/json", Data(#"{"code":200,"data":{"id":123,"playUrl":"https://ls-open.qingting.fm.example.com/live"}}"#.utf8))
+            } else {
+                fixture = (200, "application/json", Data(#"{"code":200,"data":{"id":7,"playUrl":"https://ls-open.qingting.fm/live.m3u8"}}"#.utf8))
+            }
         case ("www.kuwo.cn", "GET", "/newh5/singles/songinfoandlrc") where query?.contains(URLQueryItem(name: "musicId", value: "007")) == true:
             fixture = (200, "application/json", Data(#"{"status":200,"data":{"lrclist":[{"lineLyric":"第二行","time":"8"},{"lineLyric":"第一 &amp; 行","time":"1.5"},{"lineLyric":"无效","time":"-1"},{"lineLyric":"无效","time":"NaN"}]}}"#.utf8))
         case ("lyrics.kugou.com", "GET", "/search") where query?.contains(URLQueryItem(name: "hash", value: "0123456789abcdef0123456789abcdef")) == true:
@@ -221,7 +209,7 @@ private final class FixtureProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
         }
         var headers = ["Content-Type": fixture.mime]
-        if url.host == "de2.api.radio-browser.info", query?.contains(.init(name: "name", value: "禁止缓存")) == true {
+        if url.host == "music.163.com", components?.path == "/api/voice/broadcast/channel/list", query?.contains(.init(name: "categoryId", value: "2")) == true {
             headers["Cache-Control"] = "public, No-StOrE"
         }
         let response = HTTPURLResponse(url: url, statusCode: fixture.status, httpVersion: "HTTP/1.1", headerFields: headers)!
@@ -963,34 +951,36 @@ enum ProtocolSmoke {
     @MainActor private static func checkRadioCatalog(temp: URL) async throws {
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
-        let filter = RadioCatalog.Filter(country: "cn", language: "Chinese", bitrate: .max, name: " A+B 中文 ")
-        let first = try await RadioCatalog.search(filter, using: session)
-        precondition(first.nextOffset == 80 && first.stations.count == 1)
-        let station = first.stations[0]
-        precondition(station.name == "测试电台" && station.subtitle == "中国 · 中文 · MP3 · 320 kbps")
+        let musicDirectory = try await RadioCatalog.directory(.music, using: session)
+        precondition(musicDirectory.canCache && musicDirectory.stations.count == 3)
+        let station = musicDirectory.stations[0], invalidStream = musicDirectory.stations[2]
+        precondition(station.name == "上海动感101" && station.country == "上海" && station.track.sourceId == "wyfm:7")
         precondition(station.track.isRadio && station.track.sourceData == nil && station.track.seconds == 0)
-        let last = try await RadioCatalog.search(filter, offset: 80, using: session)
-        precondition(last.nextOffset == nil && last.stations.count == 1)
-        let random = try await RadioCatalog.search(filter, order: .random, using: session)
-        let metadata = try await RadioCatalog.favoriteMetadata([last.stations[0].id, station.id, station.id], using: session)
-        precondition(random.nextOffset == 80 && random.stations == last.stations)
-        precondition(metadata.map(\.id) == [station.id] && metadata.first?.name == "已更新电台")
-        let normalizedFilter = filter.normalized
-        var browsing = RadioDirectoryBrowsing()
-        let randomRequest = RadioDirectoryBrowsing.Request(filter: normalizedFilter, order: .random)
-        browsing.apply(random.stations, nextOffset: random.nextOffset, for: randomRequest)
-        guard let popularStart = browsing.nextPage else { preconditionFailure("随机首批应从热门目录继续") }
-        precondition(popularStart.append && popularStart.order == .popular && popularStart.offset == 0)
-        browsing.apply(first.stations, nextOffset: first.nextOffset, for: popularStart, cachedAt: .distantPast)
-        precondition(browsing.nextPage?.offset == 80 && browsing.cachedAt == .distantPast)
-        browsing.apply(first.stations, nextOffset: first.nextOffset, for: popularStart)
-        precondition(browsing.cachedAt == nil && browsing.stations == last.stations + first.stations)
-        precondition(browsing.candidateIndex(lastID: station.id) == 1 && browsing.candidateIndex(lastID: nil) == 0)
-        guard let popularEnd = browsing.nextPage else { preconditionFailure("热门目录缺少后续页") }
-        browsing.apply([], nextOffset: nil, for: .init(filter: .init(country: "US"), offset: 80, append: true))
-        precondition(browsing.nextPage == popularEnd)
-        browsing.apply(last.stations, nextOffset: last.nextOffset, for: popularEnd)
-        precondition(browsing.nextPage == nil && browsing.stations == last.stations + first.stations)
+        precondition(station.id == RadioCatalog.featured[2].id && musicDirectory.stations[1].country == "内蒙古")
+        let music = RadioCatalog.list(category: .music, online: musicDirectory.stations)
+        precondition(RadioCatalog.filter(music, region: "上海", query: " 动感 101 ") == [station])
+        precondition(RadioCatalog.filter(music, region: "广东", query: "上海").isEmpty)
+        precondition(RadioCatalog.Category.allCases.count == 13 && !RadioCatalog.usesOnlineDirectory(.bilingual))
+        precondition(RadioCatalog.list(category: .dialect, online: []).map(\.name) == ["广东珠江经济台"])
+        let empty = try await RadioCatalog.directory(.bilingual, using: session)
+        precondition(empty.stations.isEmpty)
+        let failedCategories: [RadioCatalog.Category?] = [nil, .sports]
+        for failed in failedCategories {
+            do {
+                _ = try await RadioCatalog.directory(failed, using: session)
+                preconditionFailure("非成功响应或重复游标不能当作有效目录")
+            } catch is PlayerIssue { }
+        }
+        let address = try await RadioCatalog.resolve(station.track, using: session)
+        precondition(address.url.absoluteString == "https://ls-open.qingting.fm/live/1.m3u8?sign=a%2Bb" && !address.upgradedToHTTPS)
+        let preset = try await RadioCatalog.resolve(RadioCatalog.featured[0].track, using: session)
+        precondition(preset.url.host == "ngcdn001.cnr.cn")
+        for invalid in [invalidStream, musicDirectory.stations[1]] {
+            do {
+                _ = try await RadioCatalog.resolve(invalid.track, using: session)
+                preconditionFailure("主机或编号不符的直播地址不能播放")
+            } catch is PlayerIssue { }
+        }
 
         var recovery = RadioPlaybackRecovery()
         precondition(recovery.next(canStep: true, canReconnect: false) == nil)
@@ -1003,93 +993,62 @@ enum ProtocolSmoke {
             precondition(recovery.next(canStep: true, canReconnect: true) == .reconnect(attempt: index + 1, delay: delay))
         }
         precondition(recovery.next(canStep: true, canReconnect: true) == nil)
-        let address = try await RadioCatalog.resolve(station.track, using: session)
-        precondition(address.url.absoluteString == "https://stream.radiobrowser.info/live%2F1.m3u8?signed=a%2Bb" && !address.upgradedToHTTPS)
-        do {
-            _ = try await RadioCatalog.resolve(last.stations[0].track, using: session)
-            preconditionFailure("带用户信息和本地后缀的直播地址不应被接收")
-        } catch let issue as PlayerIssue { precondition(issue.message.contains("暂无可用")) }
-        do {
-            _ = try await RadioCatalog.search(.init(), using: session)
-            preconditionFailure("目录连接失败不能当作正常空结果")
-        } catch is PlayerIssue { }
 
         let fm = FileManager.default
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: temp) }
         let cacheURL = temp.appendingPathComponent("radio-directory.json")
-        let sortedCache = RadioDirectoryCache(storageURL: temp.appendingPathComponent("orders.json"))
-        await sortedCache.store(random, for: filter, offset: 0, order: .random)
-        await sortedCache.store(first, for: filter, offset: 0)
-        let onlyRandom = await sortedCache.snapshot(for: normalizedFilter, offset: 0, order: .random)
-        let onlyPopular = await sortedCache.snapshot(for: normalizedFilter, offset: 0)
-        precondition(onlyRandom?.stations == random.stations && onlyPopular?.stations == first.stations)
-        let cache = RadioDirectoryCache(storageURL: cacheURL, capacity: 2)
+        let cache = RadioDirectoryCache(storageURL: cacheURL)
         let now = Date(timeIntervalSinceReferenceDate: 50_000)
-        let missing = await cache.snapshot(for: filter, offset: 0, at: now)
-        precondition(missing == nil && first.canCache && last.canCache)
-        await cache.store(first, for: filter, offset: 0, at: now)
-        await cache.store(last, for: filter, offset: 80, at: now.addingTimeInterval(1))
-        let reopened = RadioDirectoryCache(storageURL: cacheURL, capacity: 2)
-        let normalized = RadioCatalog.Filter(country: "CN", language: "chinese", bitrate: .max, name: "A+B 中文")
-        var other = normalized; other.bitrate = .high
-        let warm = await reopened.snapshot(for: normalized, offset: 0, at: now.addingTimeInterval(10))
-        let warmNext = await reopened.snapshot(for: normalized, offset: 80, at: now.addingTimeInterval(10))
-        let separate = await reopened.snapshot(for: other, offset: 0, at: now.addingTimeInterval(10))
-        precondition(warm?.stations == first.stations && warm?.nextOffset == 80 && warm?.isFresh(at: now.addingTimeInterval(10)) == true)
-        precondition(warmNext?.stations == last.stations && warmNext?.nextOffset == nil && separate == nil)
+        await cache.store(musicDirectory, for: .music, at: now)
+        let reopened = RadioDirectoryCache(storageURL: cacheURL)
+        let warm = await reopened.snapshot(for: .music, at: now.addingTimeInterval(10))
+        let separate = await reopened.snapshot(for: nil, at: now)
         let staleDate = now.addingTimeInterval(RadioDirectoryCache.freshness + 1)
-        let stale = await reopened.snapshot(for: filter, offset: 0, at: staleDate)
-        let expired = await reopened.snapshot(for: filter, offset: 0, at: now.addingTimeInterval(RadioDirectoryCache.retention + 1))
-        precondition(stale?.stations == first.stations && stale?.isFresh(at: staleDate) == false && expired == nil)
+        let stale = await reopened.snapshot(for: .music, at: staleDate)
+        let expired = await reopened.snapshot(for: .music, at: now.addingTimeInterval(RadioDirectoryCache.retention + 1))
+        precondition(warm?.stations == musicDirectory.stations && warm?.isFresh(at: now.addingTimeInterval(10)) == true)
+        precondition(separate == nil && stale?.isFresh(at: staleDate) == false && expired == nil)
         let cacheJSON = try String(contentsOf: cacheURL, encoding: .utf8)
-        precondition(!cacheJSON.contains("https:") && !cacheJSON.contains("never-save") && !cacheJSON.contains("A+B 中文"))
-
-        let restrictedFilter = RadioCatalog.Filter(name: "禁止缓存")
-        let restricted = try await RadioCatalog.search(restrictedFilter, using: session)
+        precondition(!cacheJSON.contains("https:") && !cacheJSON.contains("sign="))
+        let restricted = try await RadioCatalog.directory(.news, using: session)
         precondition(!restricted.canCache)
-        await reopened.store(first, for: restrictedFilter, offset: 0, at: now.addingTimeInterval(2))
-        let evicted = await reopened.snapshot(for: filter, offset: 0, at: now.addingTimeInterval(3))
-        precondition(evicted == nil)
-        await reopened.store(restricted, for: restrictedFilter, offset: 0, at: now.addingTimeInterval(3))
+        await reopened.store(musicDirectory, for: .news, at: now)
+        await reopened.store(restricted, for: .news, at: now.addingTimeInterval(1))
         let finalCache = RadioDirectoryCache(storageURL: cacheURL)
-        let rejected = await finalCache.snapshot(for: restrictedFilter, offset: 0, at: now.addingTimeInterval(4))
-        precondition(rejected == nil)
-        try Data("broken cache".utf8).write(to: cacheURL)
-        let broken = await RadioDirectoryCache(storageURL: cacheURL).snapshot(for: filter, offset: 80, at: now.addingTimeInterval(4))
-        precondition(broken == nil)
+        let rejected = await finalCache.snapshot(for: .news, at: now.addingTimeInterval(2))
+        let retained = await finalCache.snapshot(for: .music, at: now.addingTimeInterval(2))
+        precondition(rejected == nil && retained?.stations == musicDirectory.stations)
 
         let file = temp.appendingPathComponent("电台.json")
         let favorites = RadioFavorites(storageURL: file)
-        favorites.toggle(station); favorites.toggle(last.stations[0])
+        let legacy = RadioStation(id: UUID(), name: "旧收藏", country: "中国", language: "中文", codec: "MP3", bitrate: 128)
+        favorites.toggle(legacy); favorites.toggle(station)
         let restarted = RadioFavorites(storageURL: file)
-        precondition(restarted.stations == [station, last.stations[0]])
-        await restarted.refreshMetadata { try await RadioCatalog.favoriteMetadata($0, using: session) }
-        precondition(restarted.stations == metadata + last.stations && restarted.refreshProblem != nil)
-        let persisted = try String(contentsOf: file, encoding: .utf8)
-        precondition(!persisted.contains("https:") && !persisted.contains("signed") && !persisted.contains("never-save"))
-        await restarted.refreshMetadata { _ in
-            restarted.toggle(station)
-            return metadata
-        }
-        precondition(restarted.stations == last.stations)
-        await restarted.refreshMetadata { _ in throw URLError(.notConnectedToInternet) }
-        precondition(restarted.refreshProblem != nil && !restarted.isRefreshing)
-        precondition(RadioFavorites(storageURL: file).stations == last.stations)
+        let legacyOnly = try restarted.backupStations()
+        precondition(restarted.stations == [station, legacy] && legacyOnly == [legacy] && !legacy.canPlay)
+        if let change = try restarted.prepareBackupWrite([]) { try WebDAVLocalWrite.apply([change]) }
+        precondition(RadioFavorites(storageURL: file).stations == [station])
+        let domesticFile = file.appendingPathExtension("domestic")
+        let persisted = try String(contentsOf: domesticFile, encoding: .utf8)
+        precondition(!persisted.contains("https:") && !persisted.contains("sign="))
         let corrupt = Data("corrupt".utf8)
-        try corrupt.write(to: file)
+        try corrupt.write(to: domesticFile)
         let damaged = RadioFavorites(storageURL: file)
         damaged.toggle(station)
-        let afterFailure = try Data(contentsOf: file)
+        let afterFailure = try Data(contentsOf: domesticFile)
         precondition(damaged.problem != nil && afterFailure == corrupt)
+        let recent = RadioRecentHistory.record(station, in: RadioRecentHistory.record(station, in: [], at: now), at: staleDate)
+        let restoredRecent = RadioRecentHistory.restore(try JSONEncoder().encode(recent))
+        precondition(restoredRecent.count == 1 && restoredRecent.first?.playedAt == staleDate)
 
         let library = ListeningLibrary(storageURL: temp.appendingPathComponent("音乐.json"))
-        let music = ListeningLibrary.QueueSnapshot(tracks: Track.samples, index: 1, seconds: 3.5)
-        precondition(library.storeQueue(music))
+        let musicQueue = ListeningLibrary.QueueSnapshot(tracks: Track.samples, index: 1, seconds: 3.5)
+        precondition(library.storeQueue(musicQueue))
         precondition(!library.storeQueue(.init(tracks: [station.track], index: 0, seconds: 0)))
         library.toggleFavorite(station.track); library.recordPlayback(station.track)
-        precondition(library.queue == music && library.favorites.isEmpty && library.recent.isEmpty)
-        print("在线电台：镜像回退、目录分页、缓存重启与过期、禁止缓存响应、UUID 取流、HTTPS 边界与收藏隔离通过")
+        precondition(library.queue == musicQueue && library.favorites.isEmpty && library.recent.isEmpty)
+        print("国内电台：目录游标、筛选、按需 HTTPS 取流、缓存限制、旧收藏兼容与本机历史通过")
     }
 
     private static func checkPopularPlaylists() async throws {

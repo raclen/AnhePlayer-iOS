@@ -16,7 +16,7 @@ final class Player: ObservableObject {
     }
 
     enum RadioOrigin: Equatable {
-        case directory(RadioCatalog.Filter), favorites
+        case directory, favorites
     }
 
     nonisolated static let radioReconnectKey = "radio-auto-reconnect"
@@ -35,6 +35,7 @@ final class Player: ObservableObject {
     @Published private(set) var sleepTimer: SleepTimer?
     @Published private(set) var offlineOnly = false
     @Published private(set) var radioRecoveryMessage: String?
+    @Published private(set) var recentRadio = RadioRecentHistory.restore(UserDefaults.standard.data(forKey: "domestic-radio-recent"))
     @Published private var order = PlaybackOrder()
     var mode: PlaybackMode { order.mode }
     var currentEntry: QueueEntry? { queue.indices.contains(index) ? queue[index] : nil }
@@ -42,7 +43,6 @@ final class Player: ObservableObject {
     var isRadio: Bool { suspendedMusic != nil }
     var hasMusicToRestore: Bool { !(suspendedMusic?.entries.isEmpty ?? true) }
     var currentRadioStation: RadioStation? { current.flatMap { radioStations[$0.id] } }
-    var lastRadioID: UUID? { UserDefaults.standard.string(forKey: "radio-last-station").flatMap { UUID(uuidString: $0) } }
     var canGoBack: Bool { skipTarget(-1) != nil }
     var canGoForward: Bool { skipTarget(1) != nil }
     private var entryIDs: [UUID] { queue.map(\.id) }
@@ -90,9 +90,9 @@ final class Player: ObservableObject {
     private var resumePoint: (entry: UUID, seconds: Double, inFlight: Bool)?
     private var sleepTask: Task<Void, Never>?
     private var suspendedMusic: SuspendedMusic?
-    private var radioOrigin: RadioOrigin?
     private var radioFavoriteIDs: Set<String>?
     private var radioStations: [String: RadioStation] = [:]
+    private var recordedRadioEntryID: UUID?
     private var radioRecovery = RadioPlaybackRecovery()
     private var radioRetry: Task<Void, Never>?
     private var radioWatchdog: Task<Void, Never>?
@@ -184,16 +184,15 @@ final class Player: ObservableObject {
 
     func playRadio(_ stations: [RadioStation], at id: UUID, origin: RadioOrigin, step: Int? = nil) {
         var seen = Set<UUID>()
-        let unique = stations.filter { seen.insert($0.id).inserted }
+        let unique = stations.filter { $0.canPlay && seen.insert($0.id).inserted }
         let entries = unique.map { QueueEntry(track: $0.track) }
-        guard let position = entries.firstIndex(where: { $0.track.sourceId == id.uuidString.lowercased() }) else { return }
+        guard let position = unique.firstIndex(where: { $0.id == id }) else { return }
         if !isRadio {
             syncCurrentIndex()
             savePlaybackPosition()
             suspendedMusic = SuspendedMusic(entries: queue, index: index, seconds: savedSeconds, order: order, offlineOnly: offlineOnly)
         }
         offlineOnly = false
-        radioOrigin = origin
         radioStations = Dictionary(uniqueKeysWithValues: zip(entries.map(\.track.id), unique))
         radioFavoriteIDs = origin == .favorites ? Set(entries.map(\.track.id)) : nil
         radioRecovery = RadioPlaybackRecovery()
@@ -203,18 +202,10 @@ final class Player: ObservableObject {
         loadQueue(entries, at: position, autoplay: true)
     }
 
-    func appendRadioStations(_ stations: [RadioStation], for filter: RadioCatalog.Filter) {
-        guard radioOrigin == .directory(filter), let currentEntry else { return }
-        var entries = queue
-        for station in stations where radioStations[station.track.id] == nil {
-            radioStations[station.track.id] = station
-            entries.append(QueueEntry(track: station.track))
-        }
-        updateRadioQueue(entries, keeping: currentEntry.id)
-    }
-
     func updateRadioFavorites(_ favorites: [RadioStation]) {
         guard radioFavoriteIDs != nil, let currentEntry else { return }
+        var seen = Set<String>()
+        let favorites = favorites.filter { $0.canPlay && seen.insert($0.track.id).inserted }
         radioFavoriteIDs = Set(favorites.map { $0.track.id })
         let playing = currentRadioStation
         radioStations = Dictionary(uniqueKeysWithValues: favorites.map { ($0.track.id, $0) })
@@ -243,7 +234,7 @@ final class Player: ObservableObject {
     }
 
     private func clearRadioSession() {
-        suspendedMusic = nil; radioOrigin = nil; radioFavoriteIDs = nil; radioStations = [:]
+        suspendedMusic = nil; radioFavoriteIDs = nil; radioStations = [:]; recordedRadioEntryID = nil
         radioRecovery = RadioPlaybackRecovery()
     }
 
@@ -260,9 +251,6 @@ final class Player: ObservableObject {
         resumePoint = currentEntry.flatMap { entry in seconds > 0 ? (entry.id, seconds, false) : nil }
         wantsPlay = autoplay; loading = autoplay
         if autoplay {
-            if let id = currentRadioStation?.id, lastRadioID != id {
-                UserDefaults.standard.set(id.uuidString, forKey: "radio-last-station")
-            }
             do { try activate(); fill() } catch { stopWithError("无法启用系统音频会话。") }
         } else {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -792,6 +780,15 @@ final class Player: ObservableObject {
         else if let point = resumePoint { elapsed = point.seconds }
         else if let seek = pendingSeek { elapsed = seek.seconds }
         else if item != nil, actualTime.isFinite { elapsed = max(0, actualTime) }
+        if track.isRadio, let item, let station = currentRadioStation, let entry = currentEntry,
+           audio.timeControlStatus == .playing, resolved[ObjectIdentifier(item)]?.entryID == entry.id,
+           recordedRadioEntryID != entry.id {
+            recordedRadioEntryID = entry.id
+            let updated = RadioRecentHistory.record(station, in: recentRadio)
+            if let data = try? JSONEncoder().encode(updated) { UserDefaults.standard.set(data, forKey: "domestic-radio-recent") }
+            recentRadio = updated
+            AppDiagnostics.shared.record(.radio, .playing, count: queue.count, index: index)
+        }
         if !track.isRadio, let item, audio.timeControlStatus == .playing, pendingSeek == nil, actualTime.isFinite, actualTime > 0,
            item !== recordedItem, let active = resolved[ObjectIdentifier(item)], active.entryID == currentEntry?.id {
             recordedItem = item

@@ -228,13 +228,13 @@ struct NowPlayingView: View {
 
     private func trackActions(_ track: Track, canFindArtwork: Bool, entry: Player.QueueEntry) -> some View {
         HStack(spacing: 0) {
-            if track.isRadio, let id = UUID(uuidString: track.sourceId) {
-                let favorite = favorites.contains(id)
+            if track.isRadio, let station = player.currentRadioStation {
+                let favorite = favorites.contains(station.id)
                 PlayerControl(symbol: favorite ? "star.fill" : "star", label: favorite ? "取消收藏电台" : "收藏电台",
                               emphasis: .compact, highlighted: favorite) {
-                    if let station = player.currentRadioStation { favorites.toggle(station) }
-                }.disabled(player.currentRadioStation == nil)
-            } else if track.source != "demo" {
+                    favorites.toggle(station)
+                }
+            } else if !track.isRadio && track.source != "demo" {
                 let favorite = listening.isFavorite(track)
                 PlayerControl(symbol: favorite ? "heart.fill" : "heart", label: favorite ? "取消收藏" : "收藏歌曲",
                               emphasis: .compact, highlighted: favorite) { listening.toggleFavorite(track) }
