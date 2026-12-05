@@ -9,6 +9,7 @@ struct RadioBrowseRoute: Hashable {
     var title: String {
         if favorites { return "电台收藏" }
         if let category { return category.title }
+        if region == RadioCatalog.networkRegion { return "全部网络台" }
         return region == RadioCatalog.nationwide ? "全部电台" : "\(region)电台"
     }
 
@@ -116,11 +117,11 @@ struct RadioView: View {
             HStack {
                 sectionTitle("网络电台")
                 Spacer()
-                Button { show(.init()) } label: {
+                Button { show(.init(region: RadioCatalog.networkRegion)) } label: {
                     HStack(spacing: 4) { Text("全部"); Image(systemName: "chevron.forward").font(.caption) }
                         .frame(minHeight: 44)
                 }.buttonStyle(.plain).foregroundStyle(AnheTheme.accent)
-                    .accessibilityLabel("全部电台")
+                    .accessibilityLabel("全部网络台")
             }
             LazyVGrid(columns: columns(dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
                 ForEach(Array(RadioCatalog.featured.enumerated()), id: \.element.id) { index, station in

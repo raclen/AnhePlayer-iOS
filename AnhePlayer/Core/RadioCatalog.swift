@@ -71,16 +71,17 @@ enum RadioCatalog {
     }
 
     static let nationwide = "全国"
+    static let networkRegion = "网络台"
     static let regions = [nationwide, "央广", "北京", "天津", "河北", "山西", "内蒙古", "辽宁", "吉林", "黑龙江", "上海",
                           "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北", "湖南", "广东", "广西", "海南",
-                          "重庆", "四川", "贵州", "云南", "西藏", "陕西", "甘肃", "青海", "宁夏", "新疆", "网络台"]
+                          "重庆", "四川", "贵州", "云南", "西藏", "陕西", "甘肃", "青海", "宁夏", "新疆", networkRegion]
     private static let regionSet = Set(regions.dropFirst())
     private static let presets: [Preset] = [
         .init("cn:cnr-news", "中国之声", "央广", "https://ngcdn001.cnr.cn/live/zgzs/index.m3u8", [.news]),
         .init("cn:cnr-music", "音乐之声", "央广", "https://ngcdn001.cnr.cn/live/yyzs/index.m3u8", [.music]),
         .init("cn:gd-music", "广东音乐之声", "广东", "https://lhttp.qtfm.cn/live/1260/64k.mp3", [.music]),
         .init("cn:gd-pearl", "广东珠江经济台", "广东", "https://lhttp.qtfm.cn/live/1259/64k.mp3", [.economy, .dialect]),
-        .init("cn:xm-asia-music", "AsiaFM亚洲音乐台", "网络台", "https://live.xmcdn.com/live/764/64.m3u8", [.music]),
+        .init("cn:xm-asia-music", "AsiaFM亚洲音乐台", networkRegion, "https://live.xmcdn.com/live/764/64.m3u8", [.music]),
     ]
     private static let shanghai = RadioStation.domestic("wyfm:7", name: "上海动感101", region: "上海")
     static let featured = [presets[0].station, presets[1].station, shanghai, presets[2].station]
