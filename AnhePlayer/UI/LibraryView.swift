@@ -11,11 +11,11 @@ private enum ListeningCollection: Hashable {
 
 struct LibraryView: View {
     private enum Destination: Hashable {
-        case home, search, sources, playbackSettings, presentation, backup, diagnostics, about, charts, popularPlaylists, radio, radioList(RadioBrowseRoute), localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
+        case settings, search, sources, playbackSettings, presentation, backup, diagnostics, about, charts, popularPlaylists, radio, radioList(RadioBrowseRoute), localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
 
         var label: (title: String, icon: String) {
             switch self {
-            case .home: return ("首页", "house")
+            case .settings: return ("设置", "gearshape")
             case .search: return ("搜索音乐", "magnifyingglass")
             case .sources: return ("洛雪音源", "waveform.path.ecg")
             case .playbackSettings: return ("播放设置", "slider.horizontal.3")
@@ -25,22 +25,21 @@ struct LibraryView: View {
             case .about: return ("关于", "info.circle")
             case .charts: return ("排行榜", "chart.bar")
             case .popularPlaylists: return ("热门歌单", "music.note.list")
-            case .radio: return ("在线电台", "radio")
+            case .radio: return ("电台", "radio")
             case .radioList(let route): return (route.title, "radio")
             case .localMusic: return ("本地音乐", "folder")
-            case .downloads: return ("已下载", "arrow.down.circle")
+            case .downloads: return ("下载管理", "arrow.down.circle")
             case .collection(let collection): return (collection.title, collection.symbol)
-            case .playlists, .playlist(_): return ("我的歌单", "music.note.list")
+            case .playlists, .playlist(_): return ("歌单", "music.note.list")
             }
         }
 
         var diagnosticArea: AppDiagnostics.Area {
             switch self {
-            case .home: return .home
             case .search: return .search
             case .sources: return .source
             case .backup: return .backup
-            case .playbackSettings, .presentation, .diagnostics, .about: return .settings
+            case .settings, .playbackSettings, .presentation, .diagnostics, .about: return .settings
             case .charts, .popularPlaylists: return .discovery
             case .radio, .radioList: return .radio
             case .downloads: return .downloads
@@ -54,15 +53,25 @@ struct LibraryView: View {
             default: return false
             }
         }
+
+        var isRootModule: Bool {
+            switch self {
+            case .settings, .about, .charts, .popularPlaylists, .radio, .localMusic, .downloads, .collection(.recent), .playlists: return true
+            default: return false
+            }
+        }
     }
 
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var sources: SourceLibrary
     @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var path: [Destination] = []
+    @State private var rootDestination: Destination
     @State private var drawerOpen = false
+    @SceneStorage("drawer-online-expanded") private var onlineExpanded = true
+    @SceneStorage("drawer-local-expanded") private var localExpanded = true
+    @GestureState private var drawerTranslation: CGFloat = 0
     @AccessibilityFocusState private var drawerHeadingFocused: Bool
     @State private var incomingSource: URL?
     @State private var showNowPlaying = false
@@ -71,31 +80,51 @@ struct LibraryView: View {
     @State private var newPlaylistTrack: Track?
     @Namespace private var playerTransition
 
+    init() {
+        let page = AppStartPage(rawValue: UserDefaults.standard.string(forKey: AppStartPage.preferenceKey) ?? "") ?? .localMusic
+        let destination: Destination
+        switch page {
+        case .localMusic: destination = .localMusic
+        case .playlists: destination = .playlists
+        case .charts: destination = .charts
+        case .popularPlaylists: destination = .popularPlaylists
+        case .radio: destination = .radio
+        }
+        _rootDestination = State(initialValue: destination)
+    }
+
+    private var activeDestination: Destination { path.last ?? rootDestination }
+
     var body: some View {
         ZStack(alignment: .leading) {
             NavigationStack(path: $path) {
-                home
-                    .navigationTitle("AnhePlayer")
-                    .navigationBarTitleDisplayMode(.large)
+                page(for: rootDestination)
                     .toolbar { drawerToolbar(for: nil) }
                     .navigationDestination(for: Destination.self) { destination in
                         page(for: destination)
+                            .navigationBarBackButtonHidden(destination.isRootModule)
                             .onAppear { AppDiagnostics.shared.record(destination.diagnosticArea, .page) }
                             .toolbar { drawerToolbar(for: destination) }
                             .safeAreaInset(edge: .bottom, spacing: 0) { playerInset(showingRadio: destination.isRadioPage) }
                     }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { playerInset(showingRadio: false) }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { playerInset(showingRadio: rootDestination.isRadioPage) }
             }
             .tint(AnheTheme.accent)
             .allowsHitTesting(!drawerOpen)
             .accessibilityHidden(drawerOpen)
 
             drawerOverlay
+            if !drawerOpen, !activeDestination.isRadioPage, activeDestination.isRootModule {
+                Color.clear.frame(width: 24).contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 20).onEnded { value in
+                        guard value.translation.width > 45, value.translation.width > abs(value.translation.height) else { return }
+                        setDrawerOpen(true)
+                    })
+                    .accessibilityHidden(true)
+            }
         }
-        .sheet(isPresented: $showNowPlaying) {
+        .fullScreenCover(isPresented: $showNowPlaying) {
             nowPlaying
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
         }
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
@@ -104,9 +133,14 @@ struct LibraryView: View {
         } message: {
             if let track = newPlaylistTrack { Text("创建后将加入《\(track.title)》。") }
         }
-        .onChange(of: path) { destinations in
+        .onChange(of: activeDestination) { destination in
             // App 内离开电台才停播；进入列表、锁屏或切到后台不走这里的退出分支。
-            if destinations.last?.isRadioPage != true { player.leaveRadio() }
+            if !destination.isRadioPage { player.leaveRadio() }
+            switch activeDrawerDestination {
+            case .charts, .popularPlaylists, .radio: onlineExpanded = true
+            case .localMusic, .downloads, .collection(.recent): localExpanded = true
+            default: break
+            }
         }
         .onOpenURL { url in
             guard url.isFileURL else { return }
@@ -118,96 +152,36 @@ struct LibraryView: View {
                 incomingSource = nil
                 sources.reportFailure("请选择 .js 格式的洛雪音源。")
             }
-            if path.last != .sources { path = [.sources] }
+            if activeDestination != .sources { path = [.sources] }
         }
         .songBrowsing()
     }
 
-    private var home: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                homeSearch
-                discovery
-                HomeRecentShortcut()
-                VStack(alignment: .leading, spacing: 10) {
-                    AnheSectionTitle(title: "我的音乐")
-                    VStack(spacing: 0) {
-                        shortcut(.localMusic)
-                        Divider().padding(.leading, 52)
-                        NavigationLink(value: Destination.downloads) {
-                            homeRow { OfflineDownloadsLinkLabel() }
-                        }
-                        Divider().padding(.leading, 52)
-                        shortcut(.collection(.favorites))
-                        Divider().padding(.leading, 52)
-                        shortcut(.playlists)
-                    }
-                    .padding(.horizontal, 12)
-                    .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 20))
-                    if let problem = playlists.problem {
-                        Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    AnheSectionTitle(title: "设置")
-                    VStack(spacing: 0) {
-                        shortcut(.sources, detail: sources.activity?.rawValue ?? sources.name ?? "未启用 · 在线播放前请先导入")
-                        Divider().padding(.leading, 52)
-                        shortcut(.playbackSettings)
-                        Divider().padding(.leading, 52)
-                        shortcut(.presentation)
-                        Divider().padding(.leading, 52)
-                        shortcut(.backup)
-                        Divider().padding(.leading, 52)
-                        shortcut(.diagnostics)
-                        Divider().padding(.leading, 52)
-                        shortcut(.about)
-                    }
-                    .padding(.horizontal, 12)
-                    .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 20))
-                }
-            }
-            .padding(.horizontal, AnheTheme.contentInset)
-            .padding(.top, 8).padding(.bottom, 20)
-        }
-        .background(AnheTheme.paper.ignoresSafeArea())
-        .buttonStyle(.plain)
-    }
+    @AppStorage(AppStartPage.preferenceKey) private var startupPage: AppStartPage = .localMusic
 
-    private var homeSearch: some View {
-        NavigationLink(value: Destination.search) {
-            HStack(spacing: 11) {
-                Image(systemName: "magnifyingglass").foregroundStyle(AnheTheme.accent).accessibilityHidden(true)
-                Text("搜索歌曲、歌手或歌单").foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+    private var settings: some View {
+        List {
+            Section("音源与播放") {
+                shortcut(.sources, detail: sources.activity?.rawValue ?? sources.name ?? "未启用")
+                shortcut(.playbackSettings)
+                shortcut(.presentation)
             }
-            .padding(.horizontal, 15).padding(.vertical, 10)
-            .frame(minHeight: 48)
-            .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 15))
-        }
-        .accessibilityLabel("搜索音乐")
-    }
-
-    private var discovery: some View {
-        let count = dynamicTypeSize >= .xxLarge ? 1 : 2
-        return VStack(alignment: .leading, spacing: 12) {
-            AnheSectionTitle(title: "发现音乐")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: count), spacing: 12) {
-                featureLink(.charts, "DiscoveryCharts", detail: "各平台热门曲目")
-                featureLink(.popularPlaylists, "DiscoveryPlaylists", detail: "按风格浏览歌单")
-                featureLink(.radio, "DiscoveryRadio", detail: "收听在线直播")
+            Section("通用") {
+                Picker("启动页面", selection: $startupPage) {
+                    ForEach(AppStartPage.allCases) { page in Text(page.title).tag(page) }
+                }
+                shortcut(.backup)
+                shortcut(.diagnostics)
+            }
+            Section("离线试听") {
                 Button { player.play(Track.samples, from: 0) } label: {
-                    HomeFeatureCard(title: "离线试听", detail: "两段随附音乐", symbol: "headphones", artwork: "DiscoveryOffline")
+                    LibraryEntryLabel(title: "播放随附音乐", symbol: "headphones", detail: "无需网络或音源")
                 }
-                .accessibilityHint("连播晨光和暮色，无需网络或音源")
             }
         }
-    }
-
-    private func featureLink(_ destination: Destination, _ artwork: String, detail: String) -> some View {
-        NavigationLink(value: destination) {
-            HomeFeatureCard(title: destination.label.title, detail: detail, symbol: destination.label.icon, artwork: artwork)
-        }
+        .anheLibraryListStyle()
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func shortcut(_ destination: Destination, detail: String? = nil) -> some View {
@@ -225,40 +199,13 @@ struct LibraryView: View {
                 .foregroundStyle(.secondary).accessibilityHidden(true)
         }
         .padding(.horizontal, 4).padding(.vertical, 6)
-        .frame(minHeight: 50)
+        .frame(minHeight: AppLayout.rowHeight)
         .contentShape(Rectangle())
-    }
-
-    private struct HomeRecentShortcut: View {
-        @EnvironmentObject private var listening: ListeningLibrary
-
-        var body: some View {
-            let destination = Destination.collection(.recent)
-            VStack(alignment: .leading, spacing: 10) {
-                NavigationLink(value: destination) {
-                    AnheSectionTitle(title: destination.label.title, linked: true)
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                }
-                if listening.recent.isEmpty {
-                    Text("听过的歌曲会出现在这里。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 16))
-                } else {
-                    ForEach(listening.recent.prefix(3)) { item in
-                        NavigationLink(value: destination) { trackLabel(item.track) }
-                            .accessibilityHint("查看播放记录，不改变当前播放")
-                        Divider()
-                    }
-                }
-            }
-        }
     }
 
     @ViewBuilder private func page(for destination: Destination) -> some View {
         switch destination {
-        case .home: home
+        case .settings: settings
         case .search: MusicSearchView(createPlaylist: { createPlaylist($0) }, openPlaylist: { path.append(.playlist($0)) })
         case .sources: SourcesView(incomingSource: $incomingSource)
         case .playbackSettings: PlaybackSettingsView()
@@ -270,29 +217,39 @@ struct LibraryView: View {
         case .popularPlaylists: PopularPlaylistsView()
         case .radio:
             RadioView(open: { route in
-                if path.last == .radio { path.append(.radioList(route)) }
+                if activeDestination == .radio { path.append(.radioList(route)) }
             }, exit: {
-                guard path.last == .radio else { return }
+                guard activeDestination == .radio else { return }
                 player.leaveRadio()
-                _ = path.popLast()
+                if path.isEmpty { rootDestination = .localMusic }
+                else { _ = path.popLast() }
             })
         case .radioList(let route): RadioListView(route: route)
-        case .localMusic: LocalMusicView(createPlaylist: { createPlaylist($0) })
+        case .localMusic:
+            LocalMusicView(createPlaylist: { createPlaylist($0) },
+                           openFavorites: { path.append(.collection(.favorites)) }, openDownloads: { path.append(.downloads) })
         case .downloads: OfflineDownloadsView(createPlaylist: { createPlaylist($0) })
         case .collection(let collection): ListeningCollectionView(collection: collection, createPlaylist: { createPlaylist($0) })
-        case .playlists: PlaylistsView(open: { path.append(.playlist($0)) }, create: { createPlaylist(nil) })
+        case .playlists:
+            PlaylistsView(open: { path.append(.playlist($0)) }, create: { createPlaylist(nil) },
+                          openFavorites: { path.append(.collection(.favorites)) })
         case .playlist(let id): PlaylistDetailView(id: id, createPlaylist: { createPlaylist($0) }, close: { _ = path.popLast() })
         }
     }
 
     @ToolbarContentBuilder private func drawerToolbar(for destination: Destination?) -> some ToolbarContent {
-        if path.last == destination, destination?.isRadioPage != true {
+        if path.last == destination, !activeDestination.isRadioPage, activeDestination.isRootModule {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button {
                     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                     setDrawerOpen(true)
-                } label: { Label("打开侧边菜单", systemImage: "sidebar.left").labelStyle(.iconOnly) }
+                } label: { Label("打开侧边菜单", systemImage: "line.3.horizontal").labelStyle(.iconOnly) }
                     .tint(AnheTheme.accent)
+            }
+            if activeDestination != .search && activeDestination != .settings && activeDestination != .about {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { path.append(.search) } label: { Label("搜索音乐", systemImage: "magnifyingglass") }
+                }
             }
         }
     }
@@ -306,13 +263,23 @@ struct LibraryView: View {
                         .accessibilityHidden(true)
                         .transition(.opacity)
                     drawerPanel
-                        .frame(width: min(dynamicTypeSize.isAccessibilitySize ? 380 : 340,
-                                          geometry.size.width * (dynamicTypeSize.isAccessibilitySize ? 0.92 : 0.84)))
+                        .frame(width: min(AppLayout.drawerWidth, max(0, geometry.size.width - 24)))
                         .frame(maxHeight: .infinity, alignment: .top)
                         .background {
                             AnheTheme.paper.ignoresSafeArea(edges: [.vertical, .leading])
                         }
                         .shadow(color: .black.opacity(0.18), radius: 16, x: 6)
+                        .offset(x: drawerTranslation)
+                        .simultaneousGesture(DragGesture(minimumDistance: 18)
+                            .updating($drawerTranslation) { value, translation, _ in
+                                if value.translation.width < 0, abs(value.translation.width) > abs(value.translation.height) {
+                                    translation = value.translation.width
+                                }
+                            }.onEnded { value in
+                                if value.translation.width < -60, abs(value.translation.width) > abs(value.translation.height) {
+                                    setDrawerOpen(false)
+                                }
+                            })
                         .transition(reduceMotion ? .opacity : .move(edge: .leading))
                         .zIndex(1)
                 }
@@ -323,81 +290,81 @@ struct LibraryView: View {
     }
 
     private var drawerPanel: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                if !dynamicTypeSize.isAccessibilitySize {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 12) {
                     Image(systemName: "waveform")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(AnheTheme.accent)
-                        .frame(width: 34, height: 34)
-                        .background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .accessibilityHidden(true)
+                        .font(.title2.weight(.semibold)).foregroundStyle(AnheTheme.accent)
+                        .frame(width: 36, height: 36).accessibilityHidden(true)
+                    Text("AnhePlayer").font(.title2.weight(.bold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($drawerHeadingFocused)
+                    Spacer(minLength: 0)
                 }
-                Text("AnhePlayer").font(.title2.weight(.bold)).lineLimit(1).minimumScaleFactor(0.7)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityFocused($drawerHeadingFocused)
-                Spacer(minLength: 4)
-                Button { setDrawerOpen(false) } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("关闭侧边菜单")
-                .keyboardShortcut(.cancelAction)
+                .padding(.horizontal, 24).padding(.vertical, 12).padding(.top, 36).padding(.bottom, 8)
+                drawerGroup("在线", expanded: $onlineExpanded, destinations: [.charts, .popularPlaylists, .radio])
+                Divider().padding(.horizontal, 24).padding(.vertical, 12)
+                drawerGroup("本地", expanded: $localExpanded, destinations: [.localMusic, .downloads, .collection(.recent)])
+                Divider().padding(.horizontal, 24).padding(.vertical, 12)
+                drawerItem(.playlists)
+                drawerItem(.settings)
+                drawerItem(.about)
             }
-            .padding(.leading, 20).padding(.trailing, 8)
-            .padding(.vertical, 6)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    drawerGroup("导航", [.home, .search])
-                    drawerGroup("在线发现", [.charts, .popularPlaylists, .radio])
-                    drawerGroup("我的音乐", [.localMusic, .downloads, .collection(.favorites), .collection(.recent), .playlists])
-                    drawerGroup("设置", [.sources, .playbackSettings, .presentation, .backup, .diagnostics, .about])
-                }.padding(12)
-            }
+            .padding(.bottom, 24)
         }
         .accessibilityAction(.escape) { setDrawerOpen(false) }
         .onAppear { drawerHeadingFocused = true }
     }
 
-    private func drawerGroup(_ title: String, _ destinations: [Destination]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                .padding(.leading, 12).accessibilityAddTraits(.isHeader)
-            ForEach(destinations, id: \.self) { destination in
-                let selected = activeDrawerDestination == destination
-                Button { selectFromDrawer(destination) } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: destination.label.icon)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(selected ? AnheTheme.accent : Color.primary)
-                            .frame(width: 32, height: 32)
-                            .background(selected ? Color.clear : AnheTheme.panel, in: RoundedRectangle(cornerRadius: 9))
-                            .accessibilityHidden(true)
-                        Text(destination.label.title)
-                        Spacer(minLength: 4)
-                        if selected {
-                            Image(systemName: "checkmark").font(.footnote.weight(.semibold)).accessibilityHidden(true)
-                        }
-                    }
-                    .fontWeight(selected ? .semibold : .regular)
-                    .foregroundStyle(selected ? AnheTheme.accent : Color.primary)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .frame(minHeight: 44)
-                    .background(selected ? AnheTheme.accentSurface : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .contentShape(Rectangle())
+    private func drawerGroup(_ title: String, expanded: Binding<Bool>, destinations: [Destination]) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.wrappedValue.toggle() }
+            } label: {
+                HStack {
+                    Text(title).font(.footnote.weight(.bold))
+                    Spacer()
+                    Image(systemName: "chevron.down").rotationEffect(.degrees(expanded.wrappedValue ? 0 : -90))
+                        .font(.system(size: 14, weight: .semibold)).accessibilityHidden(true)
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                .foregroundStyle(AnheTheme.accent)
+                .padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .padding(.horizontal, 16)
+            .accessibilityValue(expanded.wrappedValue ? "已展开" : "已折叠")
+            if expanded.wrappedValue {
+                ForEach(destinations, id: \.self) { drawerItem($0, nested: true) }
             }
         }
     }
 
+    private func drawerItem(_ destination: Destination, nested: Bool = false) -> some View {
+        let selected = activeDrawerDestination == destination
+        return Button { selectFromDrawer(destination) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: destination.label.icon).font(.system(size: 22))
+                    .frame(width: 24).accessibilityHidden(true)
+                Text(destination.label.title).font(.subheadline.weight(selected ? .semibold : .regular))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(selected ? AnheTheme.accent : Color.primary)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(minHeight: AppLayout.drawerRowHeight)
+            .background(selected ? AnheTheme.accentSurface : Color.clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, nested ? 24 : 12).padding(.trailing, 12).padding(.vertical, 1)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var activeDrawerDestination: Destination {
-        if case .playlist(_)? = path.last { return .playlists }
-        return path.last ?? .home
+        switch activeDestination {
+        case .playlist, .collection(.favorites): return .playlists
+        case .sources, .playbackSettings, .presentation, .backup, .diagnostics: return .settings
+        case .radioList: return .radio
+        default: return activeDestination
+        }
     }
 
     private func setDrawerOpen(_ open: Bool) {
@@ -407,8 +374,8 @@ struct LibraryView: View {
 
     private func selectFromDrawer(_ destination: Destination) {
         setDrawerOpen(false)
-        let nextPath: [Destination] = destination == .home ? [] : [destination]
-        // 顶层功能以首页为共同返回点，不累积横向切换产生的历史栈。
+        showNowPlaying = false
+        let nextPath: [Destination] = destination == rootDestination ? [] : [destination]
         if path != nextPath { path = nextPath }
     }
 
@@ -419,10 +386,10 @@ struct LibraryView: View {
     @ViewBuilder private func playerInset(showingRadio: Bool) -> some View {
         if showingRadio {
             if let station = player.currentRadioStation {
-                RadioMiniBar(station: station) { showNowPlaying = true }.padding(.horizontal, 12).padding(.vertical, 6)
+                RadioMiniBar(station: station) { showNowPlaying = true }
             }
         } else if let track = player.current {
-            miniPlayer(track).padding(.horizontal, 12).padding(.vertical, 6)
+            miniPlayer(track)
         }
     }
 
@@ -445,7 +412,7 @@ struct LibraryView: View {
 
 }
 
-private struct PlaybackSettingsView: View {
+struct PlaybackSettingsView: View {
     @EnvironmentObject private var player: Player
     @AppStorage(Player.radioReconnectKey) private var radioReconnect = true
     @State private var showMixingError = false
@@ -480,56 +447,6 @@ private struct PlaybackSettingsView: View {
         } message: {
             Text("系统暂时无法切换音频模式，已保留原设置。请稍后重试。")
         }
-    }
-}
-
-private struct HomeFeatureCard: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.colorSchemeContrast) private var contrast
-    let title, detail, symbol, artwork: String
-
-    var body: some View {
-        Group {
-            if dynamicTypeSize >= .xxLarge {
-                content.frame(minHeight: 150)
-            } else {
-                Color.clear.aspectRatio(1, contentMode: .fit)
-                    .overlay { content }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .background {
-            GeometryReader { geometry in
-                Image(artwork).resizable().scaledToFill()
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-            }
-            .overlay {
-                LinearGradient(stops: [.init(color: .black.opacity(0.24), location: 0),
-                                       .init(color: .black.opacity(contrast == .increased ? 0.60 : 0.20), location: 0.42),
-                                       .init(color: .black.opacity(0.86), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .accessibilityHidden(true)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
-        .accessibilityElement(children: .combine)
-    }
-
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 32, height: 32)
-                .background(.black.opacity(0.47), in: Circle())
-                .accessibilityHidden(true)
-            Spacer(minLength: 4)
-            Text(title).font(.title3.weight(.bold)).lineLimit(dynamicTypeSize >= .xxLarge ? nil : 2)
-            Text(detail).font(.footnote).foregroundStyle(.white.opacity(0.88))
-                .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
-        }
-        .foregroundStyle(.white)
-        .padding(13).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }
 
@@ -571,7 +488,7 @@ func trackLabel(_ track: Track, album: String? = nil, catalogArtwork: Bool = fal
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
     }
-    .frame(minHeight: 54)
+    .frame(minHeight: AppLayout.thumbnail)
     .contentShape(Rectangle())
 }
 

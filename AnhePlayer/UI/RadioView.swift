@@ -345,7 +345,7 @@ struct RadioMiniBar: View {
         HStack(spacing: 5) {
             Button(action: open) {
                 HStack(spacing: 9) {
-                    radioBadge(39)
+                    radioBadge(AppLayout.thumbnail)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(station.name).font(.headline).lineLimit(1)
                         Text(status).font(.caption).foregroundStyle(AnheTheme.accent).lineLimit(2)
@@ -359,8 +359,9 @@ struct RadioMiniBar: View {
             }.buttonStyle(.plain)
                 .accessibilityLabel(player.problem != nil ? "重试播放" : player.wantsPlay ? "暂停电台" : "播放电台")
         }
-        .padding(.horizontal, 9).padding(.vertical, 6)
-        .background(AnheTheme.dock, in: RoundedRectangle(cornerRadius: 18))
+        .padding(.horizontal, 6)
+        .frame(minHeight: AppLayout.miniPlayerHeight)
+        .background(AnheTheme.dock)
     }
 
     private var status: String {

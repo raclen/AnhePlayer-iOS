@@ -61,10 +61,10 @@ private struct SongBrowserSheet: View {
         .tint(AnheTheme.accent)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let track = player.current, !player.isRadio {
-                PlayerBar(track: track) { showPlayer = true }.padding(.horizontal, 12).padding(.vertical, 7)
+                PlayerBar(track: track) { showPlayer = true }
             }
         }
-        .sheet(isPresented: $showPlayer) { NowPlayingView() }
+        .fullScreenCover(isPresented: $showPlayer) { NowPlayingView() }
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
             Button("创建") { playlists.create(playlistName, with: playlistTrack); playlistTrack = nil }
@@ -146,6 +146,8 @@ struct SongListRow: View {
             .accessibilityLabel("\(track.title)的更多操作")
         }
         .contextMenu { actions }
+        .frame(minHeight: AppLayout.rowHeight)
+        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 8))
     }
 
     @ViewBuilder private var actions: some View {

@@ -87,7 +87,7 @@ struct OfflineDownloadsView: View {
                 Text("每次只下载一首。长按已下载的歌曲可补齐歌词和封面，不会重新下载音频。请仅保存获准下载的内容。")
             }
         }
-        .navigationTitle("已下载")
+        .navigationTitle("下载管理")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

@@ -6,9 +6,13 @@ struct PlaylistsView: View {
     @State private var showImport = false
     let open: (UUID) -> Void
     let create: () -> Void
+    var openFavorites: (() -> Void)? = nil
 
     var body: some View {
         List {
+            if let openFavorites {
+                Button(action: openFavorites) { LibraryEntryLabel(title: "我的收藏", symbol: "heart.fill") }
+            }
             if let problem = playlists.problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
             }
@@ -27,7 +31,7 @@ struct PlaylistsView: View {
             }
         }
         .anheLibraryListStyle()
-        .navigationTitle("我的歌单").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("歌单").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { showImport = true } label: { Label("导入歌单", systemImage: "square.and.arrow.down") }

@@ -13,6 +13,9 @@ struct LocalMusicView: View {
     @State private var pickerProblem: String?
     @State private var confirmRemove: LocalSong?
     let createPlaylist: (Track) -> Void
+    var openFavorites: (() -> Void)? = nil
+    var openDownloads: (() -> Void)? = nil
+    @State private var showReport = false
 
     private var tracks: [Track] { library.songs.map(\.track) }
     private var visibleSongs: [LocalSong] {
@@ -25,46 +28,36 @@ struct LocalMusicView: View {
     var body: some View {
         let songs = LocalSong.matching(query, in: library.songs)
         List {
-            Section {
-                Button { choosingFolder = false; showImporter = true } label: { Label("从「文件」导入音频", systemImage: "waveform") }
-                    .disabled(library.busy)
-                Button { choosingFolder = true; showImporter = true } label: { Label("导入文件夹", systemImage: "folder.badge.plus") }
-                    .disabled(library.busy)
-                if library.busy { ProgressView("正在处理本地曲库…") }
-                if let problem = pickerProblem ?? library.problem {
-                    Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
-                }
-                if library.unavailable > 0 {
-                    Text("有 \(library.unavailable) 份应用副本不可读，已略过；未删除原数据。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            } footer: { Text("支持 MP3、M4A、FLAC。导入文件夹时可带入同名 LRC、同名图片或 cover/folder 封面。原文件不变。") }
-
-            if let report = library.report {
-                Section("导入结果") {
-                    Text("导入 \(report.added.count) 首 · 跳过重复 \(report.duplicates) 首 · 失败 \(report.rejected.count) 个")
-                    if report.lyricsAdded > 0 { Text("关联歌词 \(report.lyricsAdded) 份").foregroundStyle(.secondary) }
-                    if report.artworkAdded > 0 { Text("关联封面 \(report.artworkAdded) 份").foregroundStyle(.secondary) }
-                    if report.foldersAssigned > 0 { Text("补记文件夹 \(report.foldersAssigned) 首").foregroundStyle(.secondary) }
-                    ForEach(report.rejected.indices, id: \.self) { index in
-                        let rejection = report.rejected[index]
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(rejection.name).lineLimit(2)
-                            Text(rejection.reason).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
+            if library.busy { ProgressView("正在处理本地曲库…") }
+            if let problem = pickerProblem ?? library.problem {
+                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
             }
-
-            Section("浏览方式") {
-                Picker("浏览方式", selection: $grouping) {
-                    Text("全部").tag(nil as LocalSongGroup.Kind?)
-                    ForEach(LocalSongGroup.Kind.allCases, id: \.self) { kind in
-                        Text(kind.rawValue).tag(Optional(kind))
-                    }
-                }
-                .pickerStyle(.segmented)
+            if library.unavailable > 0 {
+                Text("有 \(library.unavailable) 份应用副本不可读，已略过；未删除原数据。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
+            HStack {
+                Menu {
+                    Picker("浏览方式", selection: $grouping) {
+                        Text("全部歌曲").tag(nil as LocalSongGroup.Kind?)
+                        ForEach(LocalSongGroup.Kind.allCases, id: \.self) { kind in Text(kind.rawValue).tag(Optional(kind)) }
+                    }
+                    if let openFavorites { Button("我的收藏", action: openFavorites) }
+                    if let openDownloads { Button("已下载", action: openDownloads) }
+                    Divider()
+                    Button("按顺序播放") { player.play(visibleSongs.map(\.track), from: 0) }
+                        .disabled(visibleSongs.isEmpty)
+                } label: { Label(grouping?.rawValue ?? "本地歌曲", systemImage: "line.3.horizontal.decrease") }
+                Spacer()
+                Text("\(songs.count) 首").font(.subheadline).foregroundStyle(.secondary)
+                Button { player.playShuffled(visibleSongs.map(\.track)) } label: {
+                    Image(systemName: "shuffle").frame(width: 48, height: 48)
+                }
+                .accessibilityLabel("随机播放当前列表")
+                .disabled(visibleSongs.isEmpty || selection.isSelecting)
+            }
+            .frame(minHeight: AppLayout.rowHeight)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
             if let status = selection.status {
                 Text(status).font(.subheadline).foregroundStyle(.secondary)
             }
@@ -81,6 +74,7 @@ struct LocalMusicView: View {
                 songsSection(songs, title: "本地歌曲")
             }
         }
+        .anheLibraryListStyle()
         .navigationTitle("本地音乐")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "歌名、歌手或专辑")
@@ -90,17 +84,23 @@ struct LocalMusicView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if selection.isSelecting {
                     Button("完成") { selection.end() }
-                } else if !library.songs.isEmpty {
-                    Button("多选") {
-                        confirmRemove = nil
-                        selection.begin()
-                    }
+                } else {
+                    Menu {
+                        Button {
+                            confirmRemove = nil
+                            selection.begin()
+                        } label: { Label("多选", systemImage: "checkmark.circle") }
+                            .disabled(library.songs.isEmpty)
+                        Button { choosingFolder = false; showImporter = true } label: { Label("导入音频", systemImage: "waveform") }
+                        Button { choosingFolder = true; showImporter = true } label: { Label("导入文件夹", systemImage: "folder.badge.plus") }
+                        Button {
+                            pickerProblem = nil
+                            Task { await library.reload(force: true) }
+                        } label: { Label("刷新曲库", systemImage: "arrow.clockwise") }
+                        if library.report != nil { Button("查看导入结果") { showReport = true } }
+                    } label: { Label("本地音乐选项", systemImage: "ellipsis.circle") }
+                    .disabled(library.busy || selection.isEnqueuing)
                 }
-                Button {
-                    pickerProblem = nil
-                    Task { await library.reload(force: true) }
-                } label: { Label("刷新曲库", systemImage: "arrow.clockwise") }
-                .disabled(library.busy || selection.isEnqueuing)
             }
         }
         .task { await library.reload() }
@@ -109,9 +109,36 @@ struct LocalMusicView: View {
             case .success(let urls):
                 pickerProblem = nil
                 let folder = choosingFolder
-                Task { await library.importFiles(urls, folder: folder) }
+                Task { await library.importFiles(urls, folder: folder); showReport = library.report != nil }
             case .failure(let error):
                 if (error as? CocoaError)?.code != .userCancelled { pickerProblem = "无法打开所选文件。" }
+            }
+        }
+        .sheet(isPresented: $showReport) {
+            NavigationStack {
+                List {
+                    if let report = library.report {
+                        Section("导入结果") {
+                            Text("导入 \(report.added.count) 首 · 跳过重复 \(report.duplicates) 首 · 失败 \(report.rejected.count) 个")
+                            if report.lyricsAdded > 0 { Text("关联歌词 \(report.lyricsAdded) 份").foregroundStyle(.secondary) }
+                            if report.artworkAdded > 0 { Text("关联封面 \(report.artworkAdded) 份").foregroundStyle(.secondary) }
+                            if report.foldersAssigned > 0 { Text("补记文件夹 \(report.foldersAssigned) 首").foregroundStyle(.secondary) }
+                            ForEach(report.rejected.indices, id: \.self) { index in
+                                let rejection = report.rejected[index]
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(rejection.name).lineLimit(2)
+                                    Text(rejection.reason).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+
+                    Text("支持 MP3、M4A、FLAC；导入只复制到应用目录，原文件不变。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .anheLibraryListStyle()
+                .navigationTitle("导入结果").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showReport = false } } }
             }
         }
         .confirmationDialog("移除应用副本？", isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
@@ -152,9 +179,6 @@ struct LocalMusicView: View {
             }
             if songs.isEmpty && !library.busy { emptyMessage(inGroup: grouping != nil) }
             if !songs.isEmpty {
-                if !selection.isSelecting {
-                    Button { player.play(songs.map(\.track), from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
-                }
                 ForEach(songs) { song in
                     let track = song.track
                     if selection.isSelecting {
@@ -179,8 +203,14 @@ struct LocalMusicView: View {
 
     private func emptyMessage(inGroup: Bool) -> some View {
         let hasQuery = query.contains { !$0.isWhitespace }
-        return Text(hasQuery ? "没有匹配的本地歌曲。" : (inGroup ? "此分类暂无歌曲。" : "还没有本地歌曲。"))
-            .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(hasQuery ? "没有匹配的本地歌曲。" : (inGroup ? "此分类暂无歌曲。" : "还没有本地歌曲。"))
+                .foregroundStyle(.secondary)
+            if library.songs.isEmpty && !hasQuery {
+                Button { choosingFolder = false; showImporter = true } label: { Label("导入本地音频", systemImage: "folder.badge.plus") }
+                    .disabled(library.busy)
+            }
+        }
     }
 }
 

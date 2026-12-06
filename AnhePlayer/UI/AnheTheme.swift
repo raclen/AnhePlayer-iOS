@@ -1,6 +1,35 @@
 import SwiftUI
 import UIKit
 
+// 对齐 Android Dimensions.kt 的逻辑尺寸，动态字体允许行高向上扩展。
+enum AppLayout {
+    static let rowHeight: CGFloat = 64
+    static let thumbnail: CGFloat = 48
+    static let miniPlayerHeight: CGFloat = 64
+    static let drawerWidth: CGFloat = 360
+    static let drawerRowHeight: CGFloat = 56
+    static let playerInset: CGFloat = 32
+    static let playerHeaderTop: CGFloat = 28
+    static let coverGap: CGFloat = 33
+    static let progressHeight: CGFloat = 54
+    static let toolbarHeight: CGFloat = 48
+}
+
+enum AppStartPage: String, CaseIterable, Identifiable {
+    static let preferenceKey = "startup-page"
+    case localMusic, playlists, charts, popularPlaylists, radio
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .localMusic: return "本地音乐"
+        case .playlists: return "歌单"
+        case .charts: return "排行榜"
+        case .popularPlaylists: return "热门歌单"
+        case .radio: return "电台"
+        }
+    }
+}
+
 enum AnheTheme {
     static let paper = adaptive(light: 0xFAF9F8, dark: 0x131215)
     static let panel = adaptive(light: 0xEEECEB, dark: 0x29272C)
@@ -28,7 +57,8 @@ enum AnheTheme {
 
 extension View {
     func anheLibraryListStyle() -> some View {
-        listStyle(.insetGrouped)
+        listStyle(.plain)
+            .environment(\.defaultMinListRowHeight, AppLayout.rowHeight)
             .scrollContentBackground(.hidden)
             .background(AnheTheme.paper)
     }
