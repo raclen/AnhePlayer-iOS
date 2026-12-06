@@ -129,15 +129,29 @@ struct NeteaseRecommendationsView: View {
 
     private func collectionHeader(_ collection: NeteaseRecommendationsAPI.Collection) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(collection.title).font(.title2.bold())
-            Text(collection.detail).font(.subheadline).foregroundStyle(.secondary)
-            HStack {
-                Text("\(collection.tracks.count) 首").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button { player.play(collection.tracks, from: 0) } label: { Label("播放全部", systemImage: "play.fill") }
-                    .buttonStyle(.borderedProminent).tint(AnheTheme.accent)
-                    .disabled(collection.tracks.isEmpty)
+            HStack(spacing: 12) {
+                if let first = collection.tracks.first {
+                    TrackThumbnail(track: first, edge: 64, radius: 14, catalogArtwork: true).accessibilityHidden(true)
+                } else {
+                    Image(systemName: "waveform").font(.system(size: 30)).foregroundStyle(AnheTheme.accent)
+                        .frame(width: 64, height: 64).background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: 14))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(collection.title).font(.headline)
+                    Text("精选收录 \(collection.tracks.count) 首").font(.caption).foregroundStyle(AnheTheme.accent)
+                }
             }
+            Text(collection.detail).font(.subheadline).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button { player.play(collection.tracks, from: 0) } label: {
+                    Label("全部播放", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 32)
+                }.buttonStyle(.borderedProminent)
+                Button { player.playShuffled(collection.tracks) } label: {
+                    Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity, minHeight: 32)
+                }.buttonStyle(.bordered)
+            }
+            .tint(AnheTheme.accent).disabled(collection.tracks.isEmpty)
         }
         .padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -238,21 +252,23 @@ private struct NeteaseLoginView: View {
             var failures = 0
             while Date() < deadline {
                 try await Task.sleep(nanoseconds: 2_500_000_000)
+                let status: NeteaseRecommendationsAPI.QRStatus
                 do {
-                    let status = try await account.api.checkQR(key)
-                    try Task.checkCancellation(); failures = 0
-                    switch status {
-                    case .waiting: qrStatus = "等待扫码…"
-                    case .scanned: qrStatus = "已扫码，请在网易云音乐中确认授权。"
-                    case .expired: qrStatus = "二维码已过期，请刷新。"; qrImage = nil; qrURL = nil; return
-                    case .authorized(let candidate):
-                        qrStatus = "正在验证账号…"
-                        try await account.login(candidate); try Task.checkCancellation(); dismiss(); return
-                    }
+                    status = try await account.api.checkQR(key)
                 } catch {
                     try Task.checkCancellation(); failures += 1
                     if failures >= 3 { throw error }
                     qrStatus = "网络暂时不稳定，正在重试…"
+                    continue
+                }
+                try Task.checkCancellation(); failures = 0
+                switch status {
+                case .waiting: qrStatus = "等待扫码…"
+                case .scanned: qrStatus = "已扫码，请在网易云音乐中确认授权。"
+                case .expired: qrStatus = "二维码已过期，请刷新。"; qrImage = nil; qrURL = nil; return
+                case .authorized(let candidate):
+                    qrStatus = "正在验证账号…"
+                    try await account.login(candidate); try Task.checkCancellation(); dismiss(); return
                 }
             }
             qrStatus = "扫码已超时，请刷新。"; qrImage = nil; qrURL = nil
