@@ -110,7 +110,13 @@ final class ListeningLibrary: ObservableObject {
         }
     }
 
-    func removeRecent(_ track: Track) { save { $0.recent.removeAll { $0.id == track.id } } }
+    func removeRecent(_ track: Track) { removeRecent([track.id]) }
+
+    @discardableResult func removeRecent(_ ids: Set<String>) -> Bool {
+        guard !ids.isEmpty else { return false }
+        return save { $0.recent.removeAll { ids.contains($0.id) } }
+    }
+
     func clearRecent() { save { $0.recent.removeAll() } }
 
     @discardableResult func storeQueue(_ snapshot: QueueSnapshot) -> Bool {

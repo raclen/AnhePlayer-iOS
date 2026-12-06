@@ -5,10 +5,7 @@ import UIKit
 
 @MainActor
 final class Player: ObservableObject {
-    struct QueueEntry: Identifiable {
-        let id = UUID()
-        let track: Track
-    }
+    typealias QueueEntry = PlaybackQueueEntry
 
     enum SleepTimer: Equatable {
         case countdown(Date)
@@ -330,25 +327,28 @@ final class Player: ObservableObject {
         editQueue(updated, keeping: currentEntry.id, playNext: next ? entries.map(\.id) : [])
     }
 
-    func removeFromQueue(_ id: UUID) {
-        guard !isRadio else { return }
+    func removeFromQueue(_ id: UUID) { removeFromQueue([id]) }
+
+    @discardableResult func removeFromQueue(_ ids: Set<UUID>) -> Int {
+        guard !isRadio else { return 0 }
         syncCurrentIndex()
-        guard let currentEntry, let removed = position(of: id) else { return }
-        var updated = queue
-        updated.remove(at: removed)
-        if id == currentEntry.id {
-            let successor = skipTarget(1).flatMap { next in updated.firstIndex { $0.id == next } }
-            let position = successor ?? max(0, min(removed, updated.count - 1))
-            order.reconcile(with: updated.map(\.id), current: id)
-            loadQueue(updated, at: position, autoplay: wantsPlay && successor != nil)
+        guard let currentEntry,
+              let removal = PlaybackQueueRemoval(entries: queue, currentID: currentEntry.id, removing: ids, order: order) else { return 0 }
+        let count = queue.count - removal.entries.count
+        if removal.currentID == currentEntry.id {
+            editQueue(removal.entries, keeping: currentEntry.id)
         } else {
-            editQueue(updated, keeping: currentEntry.id)
+            let position = removal.entries.firstIndex { $0.id == removal.currentID } ?? 0
+            order.reconcile(with: removal.entries.map(\.id), current: removal.currentID ?? currentEntry.id)
+            loadQueue(removal.entries, at: position, autoplay: wantsPlay && removal.shouldAutoplay)
         }
+        return count
     }
 
-    func moveQueueEntries(from offsets: IndexSet, to destination: Int) {
+    func moveQueueEntries(from offsets: IndexSet, to destination: Int, expectedIDs: [UUID]) {
         guard !isRadio else { return }
         syncCurrentIndex()
+        guard visibleQueue.map(\.id) == expectedIDs else { return }
         guard let currentEntry, let updated = ListOrdering.moving(visibleQueue, from: offsets, to: destination) else { return }
         if mode == .shuffle {
             let positions = Dictionary(uniqueKeysWithValues: queue.enumerated().map { ($0.element.id, $0.offset) })

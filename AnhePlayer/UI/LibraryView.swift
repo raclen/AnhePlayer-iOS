@@ -621,10 +621,23 @@ struct TrackActions: View {
 }
 
 private struct ListeningCollectionView: View {
+    private enum Removal {
+        case all, selected(Set<String>)
+
+        var title: String {
+            switch self {
+            case .all: return "清空最近播放？"
+            case .selected: return "移除所选播放记录？"
+            }
+        }
+    }
+
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var listening: ListeningLibrary
     @EnvironmentObject private var playlists: LocalPlaylists
-    @State private var confirmClear = false
+    @StateObject private var selection = TrackSelectionState()
+    @State private var query = ""
+    @State private var removal: Removal?
     let collection: ListeningCollection
     let createPlaylist: (Track) -> Void
 
@@ -632,6 +645,7 @@ private struct ListeningCollectionView: View {
 
     var body: some View {
         let items = tracks
+        let visible = PlaylistTrackBrowsing(query: query, order: .original).visibleTracks(in: items)
         List {
             if let problem = listening.problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
@@ -639,15 +653,31 @@ private struct ListeningCollectionView: View {
             if let problem = playlists.problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
             }
+            if let status = selection.status { Text(status).font(.subheadline).foregroundStyle(.secondary) }
+            if selection.isSelecting {
+                TrackSelectionControls(selection: selection, tracks: items, visible: visible,
+                                       removalTitle: collection == .recent ? "移除播放记录" : nil,
+                                       remove: collection == .recent ? { removal = .selected($0) } : nil)
+            }
             if items.isEmpty {
                 Label(collection == .favorites ? "还没有收藏的歌曲" : "还没有播放记录", systemImage: collection.symbol)
                     .foregroundStyle(.secondary)
             } else {
-                Button { player.play(items, from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
-                ForEach(items) { track in
+                if !selection.isSelecting && query.allSatisfy(\.isWhitespace) {
+                    Button { player.play(items, from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
+                }
+                if visible.isEmpty {
+                    LibraryEntryLabel(title: "没有匹配的歌曲", symbol: "magnifyingglass")
+                }
+                ForEach(visible) { track in
                     VStack(alignment: .leading, spacing: 4) {
-                        SongListRow(track: track, createPlaylist: createPlaylist) {
-                            if let position = items.firstIndex(where: { $0.id == track.id }) { player.play(items, from: position) }
+                        if selection.isSelecting {
+                            TrackSelectionRow(track: track, selected: selection.ids.contains(track.id)) { selection.toggle(track.id) }
+                                .disabled(selection.isEnqueuing)
+                        } else {
+                            SongListRow(track: track, createPlaylist: createPlaylist) {
+                                if let position = items.firstIndex(where: { $0.id == track.id }) { player.play(items, from: position) }
+                            }
                         }
                         if collection == .recent, let entry = listening.recent.first(where: { $0.id == track.id }) {
                             Text(entry.playedAt, format: .dateTime.month().day().hour().minute())
@@ -655,10 +685,12 @@ private struct ListeningCollectionView: View {
                         }
                     }
                     .swipeActions(allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            if collection == .favorites { listening.toggleFavorite(track) }
-                            else { listening.removeRecent(track) }
-                        } label: { Label(collection == .favorites ? "取消收藏" : "移除记录", systemImage: "trash") }
+                        if !selection.isSelecting {
+                            Button(role: .destructive) {
+                                if collection == .favorites { listening.toggleFavorite(track) }
+                                else { listening.removeRecent(track) }
+                            } label: { Label(collection == .favorites ? "取消收藏" : "移除记录", systemImage: "trash") }
+                        }
                     }
                 }
             }
@@ -666,70 +698,39 @@ private struct ListeningCollectionView: View {
         .anheLibraryListStyle()
         .navigationTitle(collection.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if collection == .recent, !items.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Button { confirmClear = true } label: { Label("清空最近播放", systemImage: "trash") }
-                }
-            }
-        }
-        .confirmationDialog("清空最近播放？", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("清空", role: .destructive) { listening.clearRecent() }
-            Button("取消", role: .cancel) { }
-        } message: { Text("这不会移除收藏或改变当前播放队列。") }
-    }
-}
-
-struct QueueView: View {
-    @EnvironmentObject private var player: Player
-    @State private var loggedDrag = false
-    var body: some View {
-        List {
-            if player.queue.isEmpty { Text("播放队列为空").foregroundStyle(.secondary) }
-            if player.offlineOnly {
-                Label("此队列只使用离线音频，不会转为在线取流。", systemImage: "wifi.slash")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach(player.visibleQueue) { entry in
-                let isCurrent = player.currentEntry?.id == entry.id
-                Button { player.selectQueueEntry(entry.id) } label: {
-                    HStack {
-                        Image(systemName: isCurrent ? "speaker.wave.2.fill" : "music.note").frame(width: 24)
-                        trackLabel(entry.track)
-                    }
-                }
-                .accessibilityAddTraits(isCurrent ? .isSelected : [])
-                .swipeActions(allowsFullSwipe: false) {
-                    if !player.isRadio {
-                        Button(role: .destructive) { player.removeFromQueue(entry.id) } label: {
-                            Label("移除", systemImage: "trash")
-                        }
-                    }
-                }
-            }
-            .onMove(perform: player.moveQueueEntries)
-            if player.mode == .shuffle, !player.queue.isEmpty {
-                Text("当前显示随机播放顺序，编辑不会改变原来的顺序。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .onAppear {
-            AppDiagnostics.shared.record(.player, .queueRows, count: player.queue.count, index: player.index)
-        }
-        .simultaneousGesture(DragGesture(minimumDistance: 16).onChanged { value in
-            guard !loggedDrag, abs(value.translation.height) > abs(value.translation.width) else { return }
-            loggedDrag = true
-            AppDiagnostics.shared.record(.player, .queueDrag, count: player.queue.count, index: player.index)
-        }.onEnded { _ in loggedDrag = false })
-        .navigationTitle(player.isRadio ? "电台队列" : "播放队列").navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, prompt: "搜索歌名或歌手")
+        .trackSelection(selection, tracks: items)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if !player.isRadio {
-                    PlaybackModeMenu()
-                    if player.queue.count > 1 { EditButton() }
+                if selection.isSelecting {
+                    Button("完成") { selection.end() }
+                } else if !items.isEmpty {
+                    Button("多选") { selection.begin() }
+                    if collection == .recent {
+                        Button { removal = .all } label: { Label("清空最近播放", systemImage: "trash") }
+                    }
                 }
             }
         }
+        .confirmationDialog(removal?.title ?? "确认移除", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible, presenting: removal) { target in
+            switch target {
+            case .all:
+                Button("清空", role: .destructive) { listening.clearRecent() }
+            case .selected(let ids):
+                Button("移除记录", role: .destructive) { removeSelection(ids) }
+            }
+            Button("取消", role: .cancel) { }
+        } message: { _ in Text("只移除播放记录，不会删除音频或改变收藏、歌单和当前播放队列。") }
+    }
+
+    private func removeSelection(_ ids: Set<String>) {
+        guard collection == .recent else { return }
+        let count = listening.recent.filter { ids.contains($0.id) }.count
+        guard count > 0, listening.removeRecent(ids) else { return }
+        selection.status = "已移除 \(count) 首歌曲的播放记录。"
+        selection.end()
     }
 }
 

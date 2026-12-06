@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct LocalMusicView: View {
     @EnvironmentObject private var library: LocalMusic
     @EnvironmentObject private var player: Player
+    @StateObject private var selection = TrackSelectionState()
     @State private var query = ""
     @State private var grouping: LocalSongGroup.Kind?
     @State private var selectedGroup: LocalSongGroup.ID?
@@ -12,6 +13,14 @@ struct LocalMusicView: View {
     @State private var pickerProblem: String?
     @State private var confirmRemove: LocalSong?
     let createPlaylist: (Track) -> Void
+
+    private var tracks: [Track] { library.songs.map(\.track) }
+    private var visibleSongs: [LocalSong] {
+        let songs = LocalSong.matching(query, in: library.songs)
+        guard let grouping else { return songs }
+        guard let selectedGroup, selectedGroup.kind == grouping else { return [] }
+        return songs.filter { selectedGroup.contains($0) }
+    }
 
     var body: some View {
         let songs = LocalSong.matching(query, in: library.songs)
@@ -56,6 +65,12 @@ struct LocalMusicView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            if let status = selection.status {
+                Text(status).font(.subheadline).foregroundStyle(.secondary)
+            }
+            if selection.isSelecting {
+                TrackSelectionControls(selection: selection, tracks: tracks, visible: visibleSongs.map(\.track))
+            }
             if let grouping {
                 if let selectedGroup, selectedGroup.kind == grouping {
                     songsSection(songs.filter { selectedGroup.contains($0) }, title: selectedGroup.title)
@@ -69,14 +84,23 @@ struct LocalMusicView: View {
         .navigationTitle("本地音乐")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "歌名、歌手或专辑")
+        .trackSelection(selection, tracks: tracks)
         .onChange(of: grouping) { _ in selectedGroup = nil }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if selection.isSelecting {
+                    Button("完成") { selection.end() }
+                } else if !library.songs.isEmpty {
+                    Button("多选") {
+                        confirmRemove = nil
+                        selection.begin()
+                    }
+                }
                 Button {
                     pickerProblem = nil
                     Task { await library.reload(force: true) }
                 } label: { Label("刷新曲库", systemImage: "arrow.clockwise") }
-                .disabled(library.busy)
+                .disabled(library.busy || selection.isEnqueuing)
             }
         }
         .task { await library.reload() }
@@ -128,16 +152,25 @@ struct LocalMusicView: View {
             }
             if songs.isEmpty && !library.busy { emptyMessage(inGroup: grouping != nil) }
             if !songs.isEmpty {
-                Button { player.play(songs.map(\.track), from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
+                if !selection.isSelecting {
+                    Button { player.play(songs.map(\.track), from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
+                }
                 ForEach(songs) { song in
                     let track = song.track
-                    SongListRow(track: track, album: song.album, createPlaylist: createPlaylist,
-                                removeCopy: { confirmRemove = song }, canRemoveCopy: !library.busy) {
-                        if let index = songs.firstIndex(where: { $0.id == song.id }) { player.play(songs.map(\.track), from: index) }
-                    }
-                    .swipeActions(allowsFullSwipe: false) {
-                        Button(role: .destructive) { confirmRemove = song } label: { Label("移除副本", systemImage: "trash") }
-                            .disabled(library.busy)
+                    if selection.isSelecting {
+                        TrackSelectionRow(track: track, album: song.album, selected: selection.ids.contains(track.id)) {
+                            selection.toggle(track.id)
+                        }
+                        .disabled(selection.isEnqueuing)
+                    } else {
+                        SongListRow(track: track, album: song.album, createPlaylist: createPlaylist,
+                                    removeCopy: { confirmRemove = song }, canRemoveCopy: !library.busy) {
+                            if let index = songs.firstIndex(where: { $0.id == song.id }) { player.play(songs.map(\.track), from: index) }
+                        }
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button(role: .destructive) { confirmRemove = song } label: { Label("移除副本", systemImage: "trash") }
+                                .disabled(library.busy)
+                        }
                     }
                 }
             }

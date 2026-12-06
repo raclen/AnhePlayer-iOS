@@ -354,6 +354,7 @@ private actor QishuiFixture {
 enum ProtocolSmoke {
     static func main() async throws {
         checkPlaybackOrder()
+        checkPlaybackQueueEditing()
         checkListOrdering()
         checkSongDetails()
         checkNowPlayingArtworkState()
@@ -391,6 +392,7 @@ enum ProtocolSmoke {
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaylistBrowsing(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaylistBatchEditing(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkLibraryBatchSelection(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkNeteasePlaylistImport()
         try await checkQQPlaylistImport(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoPlaylistImport()
@@ -1608,6 +1610,71 @@ enum ProtocolSmoke {
         print("播放顺序：列表循环、单曲循环、随机顺序恢复与编辑通过")
     }
 
+    private static func checkPlaybackQueueEditing() {
+        let shared = Track(source: "wy", sourceId: "1", title: "Shared Side", artist: "Alpha", seconds: 120, sourceData: nil)
+        let other = Track(source: "kw", sourceId: "1", title: "Other Side", artist: "Beta", seconds: 130, sourceData: nil)
+        let a = PlaybackQueueEntry(track: shared), b = PlaybackQueueEntry(track: shared)
+        let c = PlaybackQueueEntry(track: other), d = PlaybackQueueEntry(track: other)
+        let entries = [a, b, c, d], ids = entries.map(\.id)
+        precondition(a.track.id == b.track.id && a.id != b.id)
+        precondition(PlaybackQueueBrowsing(query: "  ").visibleEntries(in: entries) == entries)
+        let matching = PlaybackQueueBrowsing(query: "alpha side").visibleEntries(in: entries)
+        precondition(matching == [a, b])
+        precondition(PlaybackQueueBrowsing(query: "ALPHA other").visibleEntries(in: entries).isEmpty)
+        precondition(PlaybackQueueBrowsing(query: "beta").visibleEntries(in: [d, a, c, b]) == [d, c])
+
+        var selection = PlaybackQueueSelection()
+        selection.toggle(c.id)
+        selection.toggle(a.id)
+        precondition(selection.ids == [a.id, c.id] && !selection.ids.contains(b.id))
+        selection.toggleVisible(Set(matching.map(\.id)))
+        precondition(selection.ids == [a.id, b.id, c.id])
+        selection.toggleVisible(Set(matching.map(\.id)))
+        precondition(selection.ids == [c.id])
+        selection.toggleVisible([])
+        selection.retain([d, c, b, a])
+        precondition(selection.ids == [c.id])
+        selection.retain([a, b, d])
+        precondition(selection.ids.isEmpty)
+
+        let sequential = PlaybackOrder()
+        let kept = PlaybackQueueRemoval(entries: entries, currentID: b.id, removing: [a.id, c.id], order: sequential)
+        precondition(kept?.entries == [b, d] && kept?.currentID == b.id)
+        let duplicate = PlaybackQueueRemoval(entries: entries, currentID: a.id, removing: [a.id], order: sequential)
+        precondition(duplicate?.entries == [b, c, d] && duplicate?.currentID == b.id && duplicate?.shouldAutoplay == true)
+        let skipBatch = PlaybackQueueRemoval(entries: entries, currentID: a.id, removing: [a.id, b.id, c.id], order: sequential)
+        precondition(skipBatch?.entries == [d] && skipBatch?.currentID == d.id && skipBatch?.shouldAutoplay == true)
+        let tail = PlaybackQueueRemoval(entries: entries, currentID: c.id, removing: [c.id, d.id], order: sequential)
+        precondition(tail?.entries == [a, b] && tail?.currentID == b.id && tail?.shouldAutoplay == false)
+        let repeatOne = PlaybackQueueRemoval(entries: entries, currentID: a.id, removing: [a.id, b.id], order: PlaybackOrder(.repeatOne))
+        precondition(repeatOne?.currentID == c.id && repeatOne?.shouldAutoplay == true)
+        let repeatAll = PlaybackQueueRemoval(entries: entries, currentID: d.id, removing: [a.id, d.id], order: PlaybackOrder(.repeatAll))
+        precondition(repeatAll?.entries == [b, c] && repeatAll?.currentID == b.id && repeatAll?.shouldAutoplay == true)
+
+        var shuffle = PlaybackOrder(.shuffle, ids: ids, current: a.id, savedOrder: [2, 0, 3, 1])
+        let shuffled = PlaybackQueueRemoval(entries: entries, currentID: a.id, removing: [a.id, d.id], order: shuffle)
+        precondition(shuffled?.entries == [b, c] && shuffled?.currentID == b.id && shuffled?.shouldAutoplay == true)
+        shuffle.reconcile(with: [b.id, c.id], current: b.id)
+        precondition(shuffle.traversal(in: [b.id, c.id]) == [c.id, b.id])
+        let wrapped = PlaybackQueueRemoval(entries: [b, c], currentID: b.id, removing: [b.id], order: shuffle)
+        precondition(wrapped?.currentID == c.id && wrapped?.shouldAutoplay == true)
+
+        for mode in PlaybackMode.allCases {
+            let order = PlaybackOrder(mode, ids: ids, current: b.id, savedOrder: [2, 0, 3, 1])
+            let empty = PlaybackQueueRemoval(entries: entries, currentID: b.id, removing: Set(ids), order: order)
+            precondition(empty?.entries.isEmpty == true && empty?.currentID == nil && empty?.shouldAutoplay == false)
+            let one = PlaybackQueueRemoval(entries: [a], currentID: a.id, removing: [a.id], order: PlaybackOrder(mode, ids: [a.id]))
+            precondition(one?.entries.isEmpty == true && one?.currentID == nil && one?.shouldAutoplay == false)
+        }
+        precondition(PlaybackQueueRemoval(entries: entries, currentID: a.id, removing: [], order: sequential) == nil)
+        precondition(PlaybackQueueRemoval(entries: entries, currentID: a.id, removing: [UUID()], order: sequential) == nil)
+        precondition(PlaybackQueueRemoval(entries: entries, currentID: UUID(), removing: [a.id], order: sequential) == nil)
+        precondition(PlaybackQueueRemoval(entries: [a, a], currentID: a.id, removing: [a.id], order: sequential) == nil)
+        let staleOrder = PlaybackOrder(.shuffle, ids: [a.id, b.id], current: a.id, savedOrder: [0, 1])
+        precondition(PlaybackQueueRemoval(entries: entries, currentID: a.id, removing: [a.id], order: staleOrder) == nil)
+        print("队列搜索、多选独立条目、整组移除、当前项保留和各播放模式接续：通过")
+    }
+
     private static func checkNowPlayingArtworkState() {
         let first = UUID(), duplicate = UUID(), revised = UUID()
         var state = NowPlayingArtworkState<String>()
@@ -1890,7 +1957,7 @@ enum ProtocolSmoke {
         let b = Track(source: "kw", sourceId: "1", title: "A Side", artist: "Beta", seconds: 4, sourceData: nil)
         let c = Track(source: "wy", sourceId: "2", title: "C Side", artist: "Alpha", seconds: 5, sourceData: nil)
         let tracks = [a, b, c]
-        var selection = PlaylistTrackSelection()
+        var selection = TrackSelection()
         selection.toggle(b.id)
         let visible = PlaylistTrackBrowsing(query: "alpha", order: .titleDescending).visibleTracks(in: tracks)
         precondition(visible == [c, a])
@@ -1925,6 +1992,80 @@ enum ProtocolSmoke {
         let afterMissingTarget = try Data(contentsOf: url)
         precondition(saved == afterMissingTarget)
         print("歌单多选、跨筛选保留、追加去重与批量移除：通过")
+    }
+
+    @MainActor
+    private static func checkLibraryBatchSelection(temp: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let songs = [
+            LocalSong(id: String(repeating: "a", count: 64), title: "A Side", artist: "Alpha", album: "First", seconds: 3,
+                      format: .mp3, folderComponents: ["One"]),
+            LocalSong(id: String(repeating: "b", count: 64), title: "B Side", artist: "Beta", album: "Second", seconds: 4,
+                      format: .flac, folderComponents: ["Two"]),
+            LocalSong(id: String(repeating: "c", count: 64), title: "C Side", artist: "Alpha", album: "Second", seconds: 5,
+                      format: .m4a, folderComponents: ["Two"])
+        ]
+        let tracks = songs.map(\.track)
+        var selection = TrackSelection()
+        selection.toggle(tracks[1].id)
+        let matches = LocalSong.matching("alpha", in: songs)
+        selection.toggleVisible(Set(matches.map { $0.track.id }))
+        precondition(selection.tracks(in: tracks) == tracks)
+        let folder = LocalSongGroup.ID(kind: .folder, song: songs[1])
+        let visible = LocalSong.matching("second beta", in: songs).filter { folder.contains($0) }
+        precondition(visible == [songs[1]])
+        selection.retain(tracks)
+        precondition(selection.tracks(in: tracks) == tracks)
+        selection.toggleVisible(Set(visible.map { $0.track.id }))
+        precondition(selection.tracks(in: tracks) == [tracks[0], tracks[2]])
+        selection.toggleVisible([])
+        precondition(selection.tracks(in: tracks) == [tracks[0], tracks[2]])
+        selection.retain([tracks[0], tracks[1]])
+        precondition(selection.tracks(in: tracks) == [tracks[0]])
+
+        let url = temp.appendingPathComponent("listening.json")
+        let library = ListeningLibrary(storageURL: url)
+        precondition(library.setFavorite(tracks, to: true))
+        for track in tracks.reversed() { library.recordPlayback(track, at: Date(timeIntervalSince1970: 10)) }
+        let queue = ListeningLibrary.QueueSnapshot(tracks: [tracks[0], tracks[0], tracks[1]], index: 1, seconds: 1.5)
+        precondition(library.storeQueue(queue))
+        selection.toggle(tracks[2].id)
+        let history = library.recent.map(\.track)
+        let chosen = selection.tracks(in: history)
+        precondition(chosen == [tracks[0], tracks[2]])
+        precondition(PlaylistTrackBrowsing(query: "beta", order: .original).visibleTracks(in: history) == [tracks[1]])
+        precondition(selection.tracks(in: history) == chosen)
+        let saved = try Data(contentsOf: url)
+        precondition(!library.removeRecent(Set<String>()))
+        let afterEmptySelection = try Data(contentsOf: url)
+        precondition(saved == afterEmptySelection)
+        precondition(library.removeRecent(selection.ids.union(["missing"])))
+        let restored = ListeningLibrary(storageURL: url)
+        precondition(restored.recent.map(\.track) == [tracks[1]] && restored.favorites == tracks && restored.queue == queue)
+        selection.retain(restored.recent.map(\.track))
+        precondition(selection.ids.isEmpty)
+        selection.toggle(tracks[0].id)
+        selection.toggle(tracks[2].id)
+        precondition(restored.setFavorite(selection.tracks(in: restored.favorites), to: false))
+        precondition(restored.favorites == [tracks[1]] && restored.recent.map(\.track) == [tracks[1]] && restored.queue == queue)
+
+        let writable = temp.appendingPathComponent("writable")
+        try fm.createDirectory(at: writable, withIntermediateDirectories: false)
+        let blocked = ListeningLibrary(storageURL: writable.appendingPathComponent("listening.json"))
+        precondition(blocked.setFavorite(tracks, to: true))
+        for track in tracks.reversed() { blocked.recordPlayback(track) }
+        precondition(blocked.storeQueue(queue))
+        let original = try Data(contentsOf: writable.appendingPathComponent("listening.json"))
+        let retained = temp.appendingPathComponent("retained", isDirectory: true)
+        try fm.moveItem(at: writable, to: retained)
+        try Data("not a directory".utf8).write(to: writable)
+        precondition(!blocked.removeRecent(Set(tracks.map(\.id))))
+        precondition(blocked.problem != nil && blocked.recent.map(\.track) == tracks && blocked.favorites == tracks && blocked.queue == queue)
+        let afterFailure = try Data(contentsOf: retained.appendingPathComponent("listening.json"))
+        precondition(afterFailure == original)
+        print("本地分类与曲库搜索多选保留、可见全选、批量记录移除和收藏隔离：通过")
     }
 
     private static func checkCatalogPagination() throws {
@@ -2015,6 +2156,7 @@ enum ProtocolSmoke {
         let corrupt = ListeningLibrary(storageURL: url)
         corrupt.toggleFavorite(tracks[0])
         precondition(!corrupt.setFavorite(tracks, to: true) && corrupt.favorites.isEmpty)
+        precondition(!corrupt.removeRecent(Set(tracks.map(\.id))) && corrupt.recent.isEmpty)
         let unchanged = try Data(contentsOf: url)
         precondition(corrupt.problem != nil && unchanged == invalid)
         print("单曲与批量收藏、最近播放及队列快照持久化，保留重复曲目、进度和来源参数，异常数据不覆盖：通过")

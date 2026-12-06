@@ -8,6 +8,9 @@
 /* Begin PBXBuildFile section */
 		5D71BE98B40F4ACD9F5E0101 /* SongDetails.swift */ = {isa = PBXBuildFile; fileRef = 5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */; };
 		5D71BE98B40F4ACD9F5E0102 /* SongDetailsView.swift */ = {isa = PBXBuildFile; fileRef = 5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */; };
+		73A6DD74AE834BF6A4C00101 /* TrackSelectionView.swift */ = {isa = PBXBuildFile; fileRef = 73A6DD74AE834BF6A4C00201 /* TrackSelectionView.swift */; };
+		73A6DD74AE834BF6A4C00102 /* PlaybackQueue.swift */ = {isa = PBXBuildFile; fileRef = 73A6DD74AE834BF6A4C00202 /* PlaybackQueue.swift */; };
+		73A6DD74AE834BF6A4C00103 /* QueueView.swift */ = {isa = PBXBuildFile; fileRef = 73A6DD74AE834BF6A4C00203 /* QueueView.swift */; };
 		A46EFB9CC3884CEB815ECD01 /* AppDiagnostics.swift */ = {isa = PBXBuildFile; fileRef = A46EFB9CC3884CEB815ECD03 /* AppDiagnostics.swift */; };
 		A46EFB9CC3884CEB815ECD02 /* SupportViews.swift */ = {isa = PBXBuildFile; fileRef = A46EFB9CC3884CEB815ECD04 /* SupportViews.swift */; };
 		FA48852C44BBB87C4E439569 /* AnhePlayerApp.swift */ = {
@@ -180,6 +183,9 @@
 /* Begin PBXFileReference section */
 		5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongDetails.swift; sourceTree = "<group>"; };
 		5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongDetailsView.swift; sourceTree = "<group>"; };
+		73A6DD74AE834BF6A4C00201 /* TrackSelectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackSelectionView.swift; sourceTree = "<group>"; };
+		73A6DD74AE834BF6A4C00202 /* PlaybackQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackQueue.swift; sourceTree = "<group>"; };
+		73A6DD74AE834BF6A4C00203 /* QueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueView.swift; sourceTree = "<group>"; };
 		A46EFB9CC3884CEB815ECD03 /* AppDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDiagnostics.swift; sourceTree = "<group>"; };
 		A46EFB9CC3884CEB815ECD04 /* SupportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportViews.swift; sourceTree = "<group>"; };
 		68EF9607C4B487C28DB2F97C /* AnhePlayerApp.swift */ = {
@@ -477,6 +483,7 @@
 				A46EFB9CC3884CEB815ECD03 /* AppDiagnostics.swift */,
 				08D2ECE9DFA04B6A8C4ACB21 /* ListeningLibrary.swift */,
 				8D972B7E48C54A3DBCE9D6AF /* PlaybackOrder.swift */,
+				73A6DD74AE834BF6A4C00202 /* PlaybackQueue.swift */,
 				07ABAB9D997341B792020B9A /* KugouKuwoCatalog.swift */,
 				B04F7A63FCA2447899DFFB7C /* QishuiCatalog.swift */,
 				E84B2E4683084D5187CBFBB1 /* KugouKuwoLyrics.swift */,
@@ -524,6 +531,8 @@
 			isa = PBXGroup;
 			children = (
 				5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */,
+				73A6DD74AE834BF6A4C00201 /* TrackSelectionView.swift */,
+				73A6DD74AE834BF6A4C00203 /* QueueView.swift */,
 				1A93D48E5BC640708E210003 /* SongMatchPicker.swift */,
 				F38182AD00BD435D8DEA0005 /* WebDAVSettingsView.swift */,
 				BB52CB3BCD8C48B9AD751982 /* AnheTheme.swift */,
@@ -626,6 +635,9 @@
 			files = (
 				5D71BE98B40F4ACD9F5E0101 /* SongDetails.swift */,
 				5D71BE98B40F4ACD9F5E0102 /* SongDetailsView.swift */,
+				73A6DD74AE834BF6A4C00101 /* TrackSelectionView.swift */,
+				73A6DD74AE834BF6A4C00102 /* PlaybackQueue.swift */,
+				73A6DD74AE834BF6A4C00103 /* QueueView.swift */,
 				1A93D48E5BC640708E200001 /* EmbeddedSongLyrics.swift */,
 				1A93D48E5BC640708E200002 /* SongMetadataMatcher.swift */,
 				1A93D48E5BC640708E200003 /* SongMatchPicker.swift */,

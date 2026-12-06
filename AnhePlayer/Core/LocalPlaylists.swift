@@ -45,7 +45,8 @@ struct PlaylistTrackBrowsing {
     }
 }
 
-struct PlaylistTrackSelection {
+// 选择跟随歌曲身份；调用方始终传入完整来源列表，不能用搜索结果裁掉隐藏选项。
+struct TrackSelection {
     private(set) var ids: Set<String> = []
 
     func tracks(in tracks: [Track]) -> [Track] { tracks.filter { ids.contains($0.id) } }
