@@ -184,8 +184,10 @@ private struct SongDetailsView: View {
                     Spacer(minLength: 0)
                 }.padding(.vertical, 6)
                 HStack {
-                    Button { player.play([track], from: 0) } label: { Label("播放", systemImage: "play.fill") }
-                        .buttonStyle(.borderedProminent)
+                    Button { player.play([track], from: 0) } label: {
+                        Text("播放").frame(minWidth: 64, alignment: .center)
+                    }
+                    .buttonStyle(.borderedProminent)
                     Spacer()
                     if track.source != "demo" {
                         Button { listening.toggleFavorite(track) } label: {

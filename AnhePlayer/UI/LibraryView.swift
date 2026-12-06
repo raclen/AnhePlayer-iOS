@@ -275,7 +275,8 @@ struct LibraryView: View {
                         .accessibilityHidden(true)
                         .transition(.opacity)
                     drawerPanel
-                        .frame(width: min(AppLayout.drawerWidth, max(0, geometry.size.width - 24)))
+                        // 右侧至少留出 35% 的宽度，方便点遮罩收起。
+                        .frame(width: min(AppLayout.drawerMaxWidth, geometry.size.width * 0.65))
                         .frame(maxHeight: .infinity, alignment: .top)
                         .background {
                             AnheTheme.paper.ignoresSafeArea(edges: [.vertical, .leading])

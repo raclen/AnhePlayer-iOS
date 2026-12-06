@@ -6,7 +6,7 @@ enum AppLayout {
     static let rowHeight: CGFloat = 64
     static let thumbnail: CGFloat = 48
     static let miniPlayerHeight: CGFloat = 64
-    static let drawerWidth: CGFloat = 360
+    static let drawerMaxWidth: CGFloat = 300
     static let drawerRowHeight: CGFloat = 56
     static let playerInset: CGFloat = 32
     static let playerHeaderTop: CGFloat = 28
