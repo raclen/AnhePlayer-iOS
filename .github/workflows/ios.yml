@@ -23,7 +23,7 @@ jobs:
       - name: 验证音效 DSP
         run: |
           mkdir -p build
-          xcrun clang -std=c11 -Wall -Wextra -Werror -I Config/AnheEQDSP Config/AnheEQDSP/AnheEQDSP.c Tests/AudioEffectsDSPTests.c -framework MediaToolbox -framework CoreMedia -framework AudioToolbox -o build/audio-effects-dsp
+          xcrun clang -std=c11 -Wall -Wextra -Werror -I Config/AnheEQDSP Config/AnheEQDSP/AnheEQDSP.c Tests/AudioEffectsDSPTests.c -framework MediaToolbox -framework CoreMedia -framework AudioToolbox -framework CoreFoundation -o build/audio-effects-dsp
           build/audio-effects-dsp
       - name: 验证原生搜索与 JavaScriptCore 解析
         run: |
