@@ -17,7 +17,7 @@ enum AppLayout {
 
 enum AppStartPage: String, CaseIterable, Identifiable {
     static let preferenceKey = "startup-page"
-    case localMusic, playlists, charts, popularPlaylists, radio
+    case localMusic, playlists, charts, popularPlaylists, netease, radio
     var id: Self { self }
     var title: String {
         switch self {
@@ -25,6 +25,7 @@ enum AppStartPage: String, CaseIterable, Identifiable {
         case .playlists: return "歌单"
         case .charts: return "排行榜"
         case .popularPlaylists: return "热门歌单"
+        case .netease: return "网易云推荐"
         case .radio: return "电台"
         }
     }

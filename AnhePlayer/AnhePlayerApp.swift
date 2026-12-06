@@ -10,6 +10,7 @@ private final class AppState: ObservableObject {
     let downloads: OfflineDownloads
     let player: Player
     let webDAV: WebDAVSync
+    let netease = NeteaseAccount()
     init() {
         let sources = SourceLibrary(), listening = ListeningLibrary()
         let playlists = LocalPlaylists(), radioFavorites = RadioFavorites()
@@ -31,7 +32,7 @@ struct AnhePlayerApp: App {
         WindowGroup {
             LibraryView().environmentObject(state.sources).environmentObject(state.player).environmentObject(state.listening)
                 .environmentObject(state.playlists).environmentObject(state.radioFavorites).environmentObject(state.localMusic)
-                .environmentObject(state.downloads).environmentObject(state.webDAV)
+                .environmentObject(state.downloads).environmentObject(state.webDAV).environmentObject(state.netease)
                 .onReceive(state.radioFavorites.$stations) { state.player.updateRadioFavorites($0) }
                 .onReceive(state.downloads.$presentationVersions) { state.player.updateDownloadedArtworkVersions($0) }
                 .onReceive(state.localMusic.$presentationVersions) { state.player.updateLocalArtworkVersions($0) }

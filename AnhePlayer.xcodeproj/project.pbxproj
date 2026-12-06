@@ -6,6 +6,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C912A602C8444C89AA300101 /* NeteaseRecommendations.swift */ = {isa = PBXBuildFile; fileRef = C912A602C8444C89AA300201 /* NeteaseRecommendations.swift */; };
+		C912A602C8444C89AA300102 /* NeteaseAccount.swift */ = {isa = PBXBuildFile; fileRef = C912A602C8444C89AA300202 /* NeteaseAccount.swift */; };
+		C912A602C8444C89AA300103 /* NeteaseRecommendationsView.swift */ = {isa = PBXBuildFile; fileRef = C912A602C8444C89AA300203 /* NeteaseRecommendationsView.swift */; };
+
 		BF77E4A18F5642F5AD110101 /* AudioEffects.swift */ = {isa = PBXBuildFile; fileRef = BF77E4A18F5642F5AD110201 /* AudioEffects.swift */; };
 		BF77E4A18F5642F5AD110102 /* AudioEffectsProcessor.swift */ = {isa = PBXBuildFile; fileRef = BF77E4A18F5642F5AD110202 /* AudioEffectsProcessor.swift */; };
 		BF77E4A18F5642F5AD110103 /* AudioEffectsView.swift */ = {isa = PBXBuildFile; fileRef = BF77E4A18F5642F5AD110203 /* AudioEffectsView.swift */; };
@@ -185,6 +189,10 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		C912A602C8444C89AA300201 /* NeteaseRecommendations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeteaseRecommendations.swift; sourceTree = "<group>"; };
+		C912A602C8444C89AA300202 /* NeteaseAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeteaseAccount.swift; sourceTree = "<group>"; };
+		C912A602C8444C89AA300203 /* NeteaseRecommendationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeteaseRecommendationsView.swift; sourceTree = "<group>"; };
+
 		BF77E4A18F5642F5AD110201 /* AudioEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEffects.swift; sourceTree = "<group>"; };
 		BF77E4A18F5642F5AD110202 /* AudioEffectsProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEffectsProcessor.swift; sourceTree = "<group>"; };
 		BF77E4A18F5642F5AD110203 /* AudioEffectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEffectsView.swift; sourceTree = "<group>"; };
@@ -488,6 +496,8 @@
 		8B3DAF8DD2CA9AA2DA38E9A8 /* Core */ = {
 			isa = PBXGroup;
 			children = (
+				C912A602C8444C89AA300201 /* NeteaseRecommendations.swift */,
+				C912A602C8444C89AA300202 /* NeteaseAccount.swift */,
 				BF77E4A18F5642F5AD110201 /* AudioEffects.swift */,
 				5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */,
 				1A93D48E5BC640708E210001 /* EmbeddedSongLyrics.swift */,
@@ -548,6 +558,7 @@
 		C7FCCD153A2CC505D43DD7C4 /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				C912A602C8444C89AA300203 /* NeteaseRecommendationsView.swift */,
 				BF77E4A18F5642F5AD110203 /* AudioEffectsView.swift */,
 				5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */,
 				73A6DD74AE834BF6A4C00201 /* TrackSelectionView.swift */,
@@ -653,6 +664,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C912A602C8444C89AA300101 /* NeteaseRecommendations.swift */,
+				C912A602C8444C89AA300102 /* NeteaseAccount.swift */,
+				C912A602C8444C89AA300103 /* NeteaseRecommendationsView.swift */,
 				BF77E4A18F5642F5AD110101 /* AudioEffects.swift */,
 				BF77E4A18F5642F5AD110102 /* AudioEffectsProcessor.swift */,
 				BF77E4A18F5642F5AD110103 /* AudioEffectsView.swift */,

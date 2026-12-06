@@ -150,7 +150,7 @@ enum PublicCharts {
         MusicText.display(String((value as? String ?? "").prefix(1024)))
     }
 
-    private static func artworkURL(_ value: String, platform: MusicPlatform) -> URL? {
+    static func artworkURL(_ value: String, platform: MusicPlatform) -> URL? {
         let text = value.replacingOccurrences(of: "{size}", with: "480")
         guard var parts = URLComponents(string: text.hasPrefix("//") ? "https:\(text)" : text),
               let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),

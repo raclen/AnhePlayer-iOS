@@ -355,6 +355,7 @@ enum ProtocolSmoke {
     static func main() async throws {
         checkPlaybackOrder()
         try checkAudioEffectsSettings()
+        try await NeteaseRecommendationsSmoke.run()
         checkPlaybackQueueEditing()
         checkListOrdering()
         checkSongDetails()
