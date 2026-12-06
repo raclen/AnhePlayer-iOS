@@ -1,0 +1,4 @@
+module AnheEQDSP {
+    header "AnheEQDSP.h"
+    export *
+}

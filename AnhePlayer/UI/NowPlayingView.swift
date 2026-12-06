@@ -91,7 +91,7 @@ struct NowPlayingView: View {
     @ScaledMetric(relativeTo: .title3) private var previewHeight: CGFloat = 69
     @State private var draftPosition: Double?
     @State private var showQueue = false
-    @State private var showPlaybackSettings = false
+    @State private var showAudioEffects = false
     @State private var matchRequest: MatchRequest?
     @State private var lyricsChoice: Chosen<SongLyrics>?
     @State private var artworkChoice: Chosen<Data>?
@@ -191,10 +191,10 @@ struct NowPlayingView: View {
             }
             .presentationDetents([.large]).presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showPlaybackSettings) {
+        .sheet(isPresented: $showAudioEffects) {
             NavigationStack {
-                PlaybackSettingsView()
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showPlaybackSettings = false } } }
+                AudioEffectsView(effects: player.effects)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showAudioEffects = false } } }
             }
         }
     }
@@ -322,9 +322,9 @@ struct NowPlayingView: View {
                     .accessibilityLabel("返回音乐队列").frame(maxWidth: .infinity)
             }
             SleepTimerMenu().frame(maxWidth: .infinity)
-            Button { showPlaybackSettings = true } label: {
-                Image(systemName: "slider.horizontal.3").frame(minWidth: 48, minHeight: 48)
-            }.accessibilityLabel("播放设置").frame(maxWidth: .infinity)
+            Button { showAudioEffects = true } label: {
+                Image(systemName: "slider.vertical.3").frame(minWidth: 48, minHeight: 48)
+            }.accessibilityLabel("音效").frame(maxWidth: .infinity)
             Button {
                 AppDiagnostics.shared.record(.player, .queueOpen, count: player.queue.count, index: player.index)
                 showQueue = true

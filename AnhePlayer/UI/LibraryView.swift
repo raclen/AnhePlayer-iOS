@@ -11,7 +11,7 @@ private enum ListeningCollection: Hashable {
 
 struct LibraryView: View {
     private enum Destination: Hashable {
-        case settings, search, sources, playbackSettings, presentation, backup, diagnostics, about, charts, popularPlaylists, radio, radioList(RadioBrowseRoute), localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
+        case settings, search, sources, playbackSettings, audioEffects, presentation, backup, diagnostics, about, charts, popularPlaylists, radio, radioList(RadioBrowseRoute), localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
 
         var label: (title: String, icon: String) {
             switch self {
@@ -19,6 +19,7 @@ struct LibraryView: View {
             case .search: return ("搜索音乐", "magnifyingglass")
             case .sources: return ("洛雪音源", "waveform.path.ecg")
             case .playbackSettings: return ("播放设置", "slider.horizontal.3")
+            case .audioEffects: return ("音效", "slider.vertical.3")
             case .presentation: return ("歌词与封面", "text.quote")
             case .backup: return ("备份与同步", "externaldrive.badge.icloud")
             case .diagnostics: return ("日志与错误排查", "waveform.path.ecg.rectangle")
@@ -39,7 +40,7 @@ struct LibraryView: View {
             case .search: return .search
             case .sources: return .source
             case .backup: return .backup
-            case .settings, .playbackSettings, .presentation, .diagnostics, .about: return .settings
+            case .settings, .playbackSettings, .audioEffects, .presentation, .diagnostics, .about: return .settings
             case .charts, .popularPlaylists: return .discovery
             case .radio, .radioList: return .radio
             case .downloads: return .downloads
@@ -164,6 +165,7 @@ struct LibraryView: View {
             Section("音源与播放") {
                 shortcut(.sources, detail: sources.activity?.rawValue ?? sources.name ?? "未启用")
                 shortcut(.playbackSettings)
+                shortcut(.audioEffects)
                 shortcut(.presentation)
             }
             Section("通用") {
@@ -209,6 +211,7 @@ struct LibraryView: View {
         case .search: MusicSearchView(createPlaylist: { createPlaylist($0) }, openPlaylist: { path.append(.playlist($0)) })
         case .sources: SourcesView(incomingSource: $incomingSource)
         case .playbackSettings: PlaybackSettingsView()
+        case .audioEffects: AudioEffectsView(effects: player.effects)
         case .presentation: SongPresentationSettings()
         case .backup: WebDAVSettingsView()
         case .diagnostics: DiagnosticsView()
@@ -361,7 +364,7 @@ struct LibraryView: View {
     private var activeDrawerDestination: Destination {
         switch activeDestination {
         case .playlist, .collection(.favorites): return .playlists
-        case .sources, .playbackSettings, .presentation, .backup, .diagnostics: return .settings
+        case .sources, .playbackSettings, .audioEffects, .presentation, .backup, .diagnostics: return .settings
         case .radioList: return .radio
         default: return activeDestination
         }

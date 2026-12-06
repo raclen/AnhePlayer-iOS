@@ -354,6 +354,7 @@ private actor QishuiFixture {
 enum ProtocolSmoke {
     static func main() async throws {
         checkPlaybackOrder()
+        try checkAudioEffectsSettings()
         checkPlaybackQueueEditing()
         checkListOrdering()
         checkSongDetails()
@@ -1568,6 +1569,35 @@ enum ProtocolSmoke {
         let absent = try QQPresentation.parseLyrics(Data(#"{"code":0,"lyric":""}"#.utf8))
         precondition(absent == nil)
         print("QQ 音乐歌词请求、转义及 Base64 解析：通过")
+    }
+
+    private static func checkAudioEffectsSettings() throws {
+        precondition(AudioEffectsPreset.all.count == 10 && Set(AudioEffectsPreset.all.map(\.id)).count == 10)
+        var settings = AudioEffectsSettings.defaults
+        precondition(settings.isValid && !settings.enabled)
+        for preset in AudioEffectsPreset.all {
+            settings.select(preset)
+            precondition(settings.isValid && settings.enabled && settings.gains.count == 10)
+            let restored = try JSONDecoder().decode(AudioEffectsSettings.self, from: JSONEncoder().encode(settings))
+            precondition(restored == settings)
+        }
+        settings.setGain(99, at: 0)
+        precondition(settings.isValid && settings.presetID == "custom" && settings.gains[0] == 12)
+        settings.setGain(-99, at: 9)
+        settings.setPreamp(-99)
+        precondition(settings.isValid && settings.gains[9] == -12 && settings.preamp == -24)
+        let saved = settings
+        settings.setGain(.nan, at: 0); settings.setGain(3, at: 10); settings.setPreamp(.infinity)
+        precondition(settings == saved)
+        settings.enabled = false
+        precondition(settings.isValid && settings.gains == saved.gains)
+        settings.gains.removeLast()
+        precondition(!settings.isValid)
+        settings = .defaults; settings.presetID = "unknown"
+        precondition(!settings.isValid)
+        settings = .defaults; settings.gains[0] = 1
+        precondition(!settings.isValid)
+        print("音效预设、参数边界、自定义标记及持久化数据校验：通过")
     }
 
     private static func checkPlaybackOrder() {

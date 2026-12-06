@@ -6,6 +6,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BF77E4A18F5642F5AD110101 /* AudioEffects.swift */ = {isa = PBXBuildFile; fileRef = BF77E4A18F5642F5AD110201 /* AudioEffects.swift */; };
+		BF77E4A18F5642F5AD110102 /* AudioEffectsProcessor.swift */ = {isa = PBXBuildFile; fileRef = BF77E4A18F5642F5AD110202 /* AudioEffectsProcessor.swift */; };
+		BF77E4A18F5642F5AD110103 /* AudioEffectsView.swift */ = {isa = PBXBuildFile; fileRef = BF77E4A18F5642F5AD110203 /* AudioEffectsView.swift */; };
+		BF77E4A18F5642F5AD110104 /* AnheEQDSP.c */ = {isa = PBXBuildFile; fileRef = BF77E4A18F5642F5AD110204 /* AnheEQDSP.c */; };
 		5D71BE98B40F4ACD9F5E0101 /* SongDetails.swift */ = {isa = PBXBuildFile; fileRef = 5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */; };
 		5D71BE98B40F4ACD9F5E0102 /* SongDetailsView.swift */ = {isa = PBXBuildFile; fileRef = 5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */; };
 		73A6DD74AE834BF6A4C00101 /* TrackSelectionView.swift */ = {isa = PBXBuildFile; fileRef = 73A6DD74AE834BF6A4C00201 /* TrackSelectionView.swift */; };
@@ -181,6 +185,12 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		BF77E4A18F5642F5AD110201 /* AudioEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEffects.swift; sourceTree = "<group>"; };
+		BF77E4A18F5642F5AD110202 /* AudioEffectsProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEffectsProcessor.swift; sourceTree = "<group>"; };
+		BF77E4A18F5642F5AD110203 /* AudioEffectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEffectsView.swift; sourceTree = "<group>"; };
+		BF77E4A18F5642F5AD110204 /* AnheEQDSP.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = AnheEQDSP.c; sourceTree = "<group>"; };
+		BF77E4A18F5642F5AD110205 /* AnheEQDSP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AnheEQDSP.h; sourceTree = "<group>"; };
+		BF77E4A18F5642F5AD110206 /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; path = module.modulemap; sourceTree = "<group>"; };
 		5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongDetails.swift; sourceTree = "<group>"; };
 		5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongDetailsView.swift; sourceTree = "<group>"; };
 		73A6DD74AE834BF6A4C00201 /* TrackSelectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackSelectionView.swift; sourceTree = "<group>"; };
@@ -457,6 +467,12 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		BF77E4A18F5642F5AD110301 /* AnheEQDSP */ = {
+			isa = PBXGroup;
+			children = (BF77E4A18F5642F5AD110204 /* AnheEQDSP.c */, BF77E4A18F5642F5AD110205 /* AnheEQDSP.h */, BF77E4A18F5642F5AD110206 /* module.modulemap */);
+			path = AnheEQDSP;
+			sourceTree = "<group>";
+		};
 		CE33B6F93CB6F2C3BEA9C48A /* AnhePlayer */ = {
 			isa = PBXGroup;
 			children = (
@@ -472,6 +488,7 @@
 		8B3DAF8DD2CA9AA2DA38E9A8 /* Core */ = {
 			isa = PBXGroup;
 			children = (
+				BF77E4A18F5642F5AD110201 /* AudioEffects.swift */,
 				5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */,
 				1A93D48E5BC640708E210001 /* EmbeddedSongLyrics.swift */,
 				1A93D48E5BC640708E210002 /* SongMetadataMatcher.swift */,
@@ -511,6 +528,7 @@
 		56EF3ACE2AE21F3399BB2EE6 /* Playback */ = {
 			isa = PBXGroup;
 			children = (
+				BF77E4A18F5642F5AD110202 /* AudioEffectsProcessor.swift */,
 				DF5AA9E984BD6955DB9B650F /* Player.swift */,
 			);
 			path = "Playback";
@@ -530,6 +548,7 @@
 		C7FCCD153A2CC505D43DD7C4 /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				BF77E4A18F5642F5AD110203 /* AudioEffectsView.swift */,
 				5D71BE98B40F4ACD9F5E0202 /* SongDetailsView.swift */,
 				73A6DD74AE834BF6A4C00201 /* TrackSelectionView.swift */,
 				73A6DD74AE834BF6A4C00203 /* QueueView.swift */,
@@ -553,6 +572,7 @@
 		5619E268CFFE28118C19FC6A /* Config */ = {
 			isa = PBXGroup;
 			children = (
+				BF77E4A18F5642F5AD110301 /* AnheEQDSP */,
 				41D3B8310FAFECFBB479A1E5 /* Info.plist */,
 			);
 			path = "Config";
@@ -633,6 +653,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BF77E4A18F5642F5AD110101 /* AudioEffects.swift */,
+				BF77E4A18F5642F5AD110102 /* AudioEffectsProcessor.swift */,
+				BF77E4A18F5642F5AD110103 /* AudioEffectsView.swift */,
+				BF77E4A18F5642F5AD110104 /* AnheEQDSP.c */,
 				5D71BE98B40F4ACD9F5E0101 /* SongDetails.swift */,
 				5D71BE98B40F4ACD9F5E0102 /* SongDetailsView.swift */,
 				73A6DD74AE834BF6A4C00101 /* TrackSelectionView.swift */,
@@ -730,7 +754,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/Config/AnheZlib";
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/Config/AnheZlib $(SRCROOT)/Config/AnheEQDSP";
 				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
@@ -749,7 +773,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/Config/AnheZlib";
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/Config/AnheZlib $(SRCROOT)/Config/AnheEQDSP";
 				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;

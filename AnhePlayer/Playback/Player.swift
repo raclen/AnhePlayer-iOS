@@ -67,6 +67,7 @@ final class Player: ObservableObject {
     }
 
     private let audio = AVQueuePlayer()
+    let effects = AudioEffects()
     private let sources: SourceLibrary
     private let listening: ListeningLibrary
     private let offlineFiles: OfflinePlaybackFiles
@@ -783,6 +784,7 @@ final class Player: ObservableObject {
         let remote = MPRemoteCommandCenter.shared()
         syncCurrentIndex()
         let item = audio.currentItem.flatMap { resolved[ObjectIdentifier($0)] == nil ? nil : $0 }
+        effects.setCurrent(item, entryID: item.flatMap { resolved[ObjectIdentifier($0)]?.entryID })
         if let seek = pendingSeek, seek.item != item.map(ObjectIdentifier.init) { pendingSeek = nil }
         let available = item.map { !seekableRanges(for: $0).isEmpty } ?? false
         if canSeek != available { canSeek = available }
