@@ -1514,7 +1514,7 @@ enum ProtocolSmoke {
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
         precondition(request.url?.host == "c.y.qq.com" && request.url?.absoluteString.contains("A%2BB") == true)
         precondition(query?.queryItems?.contains(URLQueryItem(name: "p", value: "2")) == true)
-        let payload = Data(#"{"code":0,"data":{"song":{"totalnum":"30","list":[{"songmid":"001AbC","songname":"测试 &amp; 回归","singer":[{"name":"甲"},{"name":"乙"}],"interval":120,"albummid":"00Album","albumname":"测试集","albumid":7},{"mid":"001AbC","title":"重复"},{"mid":"../bogus","title":"无效"}]}}}"#.utf8)
+        let payload = Data(#"{"code":0,"data":{"song":{"totalnum":"30","list":[{"songmid":"001AbC","songid":"9007199254740993","strMediaMid":"FileMID","songname":"测试 &amp; 回归","singer":[{"name":"甲"},{"name":"乙"}],"interval":120,"albummid":"00Album","albumname":"测试集","albumid":7,"size128":200,"size320":"400","sizeflac":0},{"mid":"001AbC","title":"重复"},{"mid":"../bogus","title":"无效"}]}}}"#.utf8)
         let first = try QQCatalog.parse(payload, offset: 0)
         let last = try QQCatalog.parse(payload, offset: 15)
         precondition(first.nextOffset == 15 && last.nextOffset == nil && first.tracks.count == 1)
@@ -1523,6 +1523,11 @@ enum ProtocolSmoke {
         let info = track.sourceData!
         precondition(info.songmid == "001AbC" && info.mid == "001AbC" && info.musicId == nil && info.meta.songId == "001AbC")
         precondition(info.meta.picUrl == "https://y.gtimg.cn/music/photo_new/T002R500x500M00000Album.jpg")
+        precondition(info.meta.qualitys.map(\.type) == ["128k", "320k"] && info.meta._qualitys["320k"]?.size == "400")
+        let nested = QQCatalog.track(from: ["mid": "NestedMID", "title": "歌单曲目", "strMediaMid": "bad/url",
+                                            "file": ["media_mid": "NestedFile", "size_flac": 1024]])?.sourceData
+        precondition(nested?.lxFile?.strMediaMid == "NestedFile" && nested?.meta.qualitys.map(\.type) == ["flac"])
+        precondition(QQCatalog.track(from: ["mid": "LegacyMID", "title": "旧曲目"])?.sourceData?.meta.qualitys.map(\.type) == ["128k"])
         try checkQQLyrics(track: track)
 
         let fm = FileManager.default
@@ -1532,15 +1537,21 @@ enum ProtocolSmoke {
         try Data("""
             lx.on('request', ({ source, action, info }) => {
                 const song = info.musicInfo
-                if (source !== 'tx' || action !== 'musicUrl' || info.type !== '128k' ||
-                    song.songmid !== '001AbC' || song.mid !== '001AbC' || song.meta.songId !== '001AbC') throw Error('unexpected metadata')
+                if (source !== 'tx' || action !== 'musicUrl' || info.type !== '320k' ||
+                    song.songmid !== '001AbC' || song.mid !== '001AbC' || song.meta.songId !== '001AbC' ||
+                    song.strMediaMid !== 'FileMID' || song.meta.strMediaMid !== 'FileMID' ||
+                    song.songId !== '9007199254740993' || song.albumMid !== '00Album' || song._types['320k'].size !== '400') throw Error('unexpected metadata')
                 return 'http://media.invalid/qq.mp3'
             })
-            lx.send('inited', { sources: { tx: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+            lx.send('inited', { sources: { tx: { type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k'] } } })
             """.utf8).write(to: source)
-        let sources = SourceLibrary(storageURL: temp.appendingPathComponent("active-source.json"), bridgeURL: bridge)
+        let domain = "AnhePlayer.qq-catalog-test.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: domain)!
+        defer { preferences.removePersistentDomain(forName: domain) }
+        let sources = SourceLibrary(storageURL: temp.appendingPathComponent("active-source.json"), bridgeURL: bridge, preferences: preferences)
         await sources.importFile(source)
         precondition(sources.activeID != nil)
+        sources.setPreferredQuality(.high)
         let libraryURL = temp.appendingPathComponent("listening-library.json")
         let library = ListeningLibrary(storageURL: libraryURL)
         library.toggleFavorite(track)

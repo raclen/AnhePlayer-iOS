@@ -364,21 +364,9 @@ enum QQPlaylistImport {
         let name = MusicText.display(title as? String ?? "")
         let count = NeteaseCatalog.identifier(total).flatMap { Int($0) }.flatMap { $0 >= 0 ? $0 : nil }
         var seen = Set<String>()
-        let tracks = rows.prefix(size).compactMap { ($0 as? [String: Any]).flatMap(playlistTrack(from:)) }
+        let tracks = rows.prefix(size).compactMap { ($0 as? [String: Any]).flatMap(QQCatalog.track(from:)) }
             .filter { seen.insert($0.id).inserted }
         return (name.isEmpty ? "QQ 音乐歌单 \(id)" : name, tracks, count, rows.count)
-    }
-
-    private static func playlistTrack(from row: [String: Any]) -> Track? {
-        guard let track = QQCatalog.track(from: row), var info = track.sourceData else { return nil }
-        let numericID = NeteaseCatalog.identifier(row["songid"] ?? row["id"]).flatMap { PublicPlaylistImport.isID($0) ? $0 : nil }
-        let file = row["file"] as? [String: Any], album = row["album"] as? [String: Any]
-        let mediaMID = ((row["strMediaMid"] ?? file?["media_mid"]) as? String).flatMap { QQCatalog.validMID($0) ? $0 : nil }
-        let albumMID = ((row["albummid"] ?? album?["mid"]) as? String).flatMap { QQCatalog.validMID($0) ? $0 : nil }
-        guard numericID != nil || mediaMID != nil || albumMID != nil else { return track }
-        // 保留音源所需标识，不持久化上游整条响应或播放地址。
-        info.lxFile = .init(numericSongID: numericID, strMediaMid: mediaMID, albumMid: albumMID)
-        return Track(source: track.source, sourceId: track.sourceId, title: track.title, artist: track.artist, seconds: track.seconds, sourceData: info)
     }
 }
 

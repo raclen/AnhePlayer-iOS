@@ -226,16 +226,33 @@ enum QQCatalog {
         let title = MusicText.display(rawTitle)
         guard !title.isEmpty else { return nil }
         let album = row["album"] as? Object
-        let albumMID = (row["albummid"] ?? album?["mid"]) as? String
-        let cover = albumMID.flatMap { validMID($0) ? "https://y.gtimg.cn/music/photo_new/T002R500x500M000\($0).jpg" : nil }
+        let file = row["file"] as? Object
+        let albumMID = [row["albummid"], album?["mid"]].compactMap { $0 as? String }.first(where: validMID)
+        let mediaMID = [row["strMediaMid"], file?["media_mid"]].compactMap { $0 as? String }.first(where: validMID)
+        let numericID = [row["songid"], row["id"]].compactMap(NeteaseCatalog.identifier).first(where: PublicPlaylistImport.isID)
+        let cover = albumMID.map { "https://y.gtimg.cn/music/photo_new/T002R500x500M000\($0).jpg" }
         let singer = (row["singer"] as? [Object] ?? []).compactMap { $0["name"] as? String }.map(MusicText.display).joined(separator: " / ")
         let seconds = max(0, integer(row["interval"]) ?? 0)
         let source = MusicPlatform.qq.rawValue
+        // 搜索的旧字段与歌单的 file 字段都只保留已声明的文件大小。
+        let sizes: [(String, [Any?])] = [
+            ("128k", [row["size128"], file?["size_128mp3"], file?["size_128"]]),
+            ("320k", [row["size320"], file?["size_320mp3"], file?["size_320"]]),
+            ("flac", [row["sizeflac"], file?["size_flac"]])
+        ]
+        let known: [MusicInfo.Quality] = sizes.compactMap { type, values in
+            values.compactMap(integer).first(where: { $0 > 0 }).map { .init(type: type, size: String($0)) }
+        }
+        let qualities = known.isEmpty ? [.init(type: "128k")] : known
         let info = MusicInfo(id: "\(source)_\(mid)", songmid: mid, name: title, singer: singer, source: source,
                              interval: String(format: "%02d:%02d", seconds / 60, seconds % 60),
                              meta: .init(songId: mid, albumName: MusicText.display((row["albumname"] ?? album?["name"]) as? String ?? ""),
                                          albumId: NeteaseCatalog.identifier(row["albumid"] ?? album?["id"]),
-                                         qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()], picUrl: cover), mid: mid)
+                                         qualitys: qualities, _qualitys: Dictionary(uniqueKeysWithValues: qualities.map {
+                                             ($0.type, MusicInfo.QualityInfo(size: $0.size))
+                                         }), picUrl: cover), mid: mid,
+                             lxFile: numericID == nil && mediaMID == nil && albumMID == nil ? nil :
+                                .init(numericSongID: numericID, strMediaMid: mediaMID, albumMid: albumMID))
         return Track(source: source, sourceId: mid, title: title, artist: singer, seconds: seconds, sourceData: info)
     }
 }
