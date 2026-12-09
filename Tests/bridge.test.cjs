@@ -43,6 +43,68 @@ function callbackFixture(handler) {
   return r
 }
 
+test('owner 取消只清理所属 HTTP 和定时器，预取或下载请求仍能返回', async () => {
+  const r = callbackFixture(`() => new Promise(resolve => {
+    setTimeout(() => { globalThis.oldTickRan = true }, 60000)
+    lx.request('https://fixture.invalid/source', {}, (_, response) => resolve(response.body.url))
+  })`)
+  void r.bridge.resolve('paused-song', JSON.stringify(info))
+  const other = r.bridge.resolve('download-or-prefetch', JSON.stringify(info))
+  const [old, healthy] = r.http
+  r.bridge.cancelOwner('paused-song')
+  assert.deepEqual(new Set(r.cancelled), new Set([old[0], r.ticks[0]]))
+  assert.equal(r.bridge.reply(old[0], '', '{"body":{"url":"https://media.invalid/late"}}'), true)
+  assert.equal(r.bridge.tick(r.ticks[0]), true)
+  assert.equal(r.ctx.oldTickRan, undefined)
+  r.bridge.reply(healthy[0], '', '{"body":{"url":"https://media.invalid/healthy"}}')
+  await other
+  assert.deepEqual(r.finished, [['init', true, ''], ['download-or-prefetch', true, 'https://media.invalid/healthy']])
+})
+
+test('连续切歌或解析超时释放回调槽，超过 24 次取消后仍可解析', async () => {
+  const r = callbackFixture(`() => new Promise(resolve => {
+    setTimeout(() => {}, 60000)
+    lx.request('https://fixture.invalid/source', {}, (_, response) => resolve(response.body.url))
+  })`)
+  for (let i = 0; i < 80; i++) {
+    const owner = 'cancelled-' + i
+    void r.bridge.resolve(owner, JSON.stringify(info))
+    r.bridge.cancelOwner(owner)
+  }
+  const healthy = r.bridge.resolve('healthy', JSON.stringify(info))
+  const request = r.http.at(-1)
+  assert.equal(request[3], 'healthy')
+  assert.equal(r.cancelled.length, 160)
+  r.bridge.reply(request[0], '', '{"body":{"url":"https://media.invalid/healthy"}}')
+  await healthy
+  assert.deepEqual(r.finished, [['init', true, ''], ['healthy', true, 'https://media.invalid/healthy']])
+})
+
+test('owner 取消后已经排队的 Promise 成功与失败均不再上报', async () => {
+  const r = callbackFixture(`() => new Promise((resolve, reject) => {
+    globalThis.complete = resolve; globalThis.fail = reject
+  })`)
+  const success = r.bridge.resolve('late-success', JSON.stringify(info))
+  r.bridge.cancelOwner('late-success'); r.ctx.complete('https://media.invalid/late')
+  await success
+  const failure = r.bridge.resolve('late-failure', JSON.stringify(info))
+  r.bridge.cancelOwner('late-failure'); r.ctx.fail(Error('不要回显'))
+  await failure
+  assert.deepEqual(r.finished, [['init', true, '']])
+})
+
+test('HTTP 回调派生的定时器沿用 owner，取消时不残留迟到异常', () => {
+  const r = callbackFixture(`() => new Promise(() => {
+    lx.request('https://fixture.invalid/source', {}, () => setTimeout(() => { throw Error('late') }, 60000))
+  })`)
+  void r.bridge.resolve('song', JSON.stringify(info))
+  r.bridge.reply(r.http[0][0], '', '{"body":{}}')
+  r.bridge.cancelOwner('song')
+  assert.deepEqual(r.cancelled, [r.ticks[0]])
+  assert.equal(r.bridge.tick(r.ticks[0]), true)
+  assert.deepEqual(r.finished, [['init', true, '']])
+})
+
 test('HTTP 错误页触发回调异常，同步告知宿主，不影响并行成功或纯文本响应', async () => {
   const r = callbackFixture(`() => new Promise(resolve => {
     lx.request('https://fixture.invalid/source', {}, (_, response, body) => {

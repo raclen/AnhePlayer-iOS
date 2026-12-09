@@ -1,6 +1,26 @@
 import AVFoundation
 import Foundation
 
+// 真实 URLSession 的挂起请求，用于验证 Swift Task 取消会到达所属底层请求。
+private final class CancellationFixtureProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var started: Set<String> = []
+    private static var stopped: Set<String> = []
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "cancellation.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.lock.lock(); Self.started.insert(request.url!.path); Self.lock.unlock()
+        // 不回响应，等待应用主动取消，不能依赖请求自己的网络超时。
+    }
+    override func stopLoading() {
+        Self.lock.lock(); Self.stopped.insert(request.url!.path); Self.lock.unlock()
+    }
+    static func contains(_ path: String, cancelled: Bool) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (cancelled ? stopped : started).contains(path)
+    }
+}
+
 private final class WebDAVFixtureProtocol: URLProtocol {
     static let backup = Data(#"{"version":1,"createdAt":1760000000000,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"wy","id":9007199254740993,"title":"远端收藏","typeUrl":{"128k":"https://ignore.invalid/signed"}}]},{"id":"android-original","title":"共同歌单","musicList":[{"platform":"tx","id":"Ab1","title":"QQ 示例","songId":23}]},{"id":"__radio_favorite__","title":"电台收藏","musicList":[{"platform":"radio-browser","id":"11111111-0000-4000-8000-111111111111","title":"远端电台","url":"https://ignore.invalid/live?signed=secret","radioBrowser":{"bitrate":128}}]},{"id":"other-only","title":"其他平台","musicList":[{"platform":"mg","id":"0001","title":"其他平台曲目","extra":"keep"}]}]}"#.utf8)
 
@@ -354,6 +374,7 @@ private actor QishuiFixture {
 enum ProtocolSmoke {
     static func main() async throws {
         checkPlaybackOrder()
+        checkOnlineMusicProgress()
         try checkAudioEffectsSettings()
         try await NeteaseRecommendationsSmoke.run()
         checkPlaybackQueueEditing()
@@ -383,6 +404,7 @@ enum ProtocolSmoke {
         precondition(resolved.url.absoluteString == "https://media.invalid/fixture.m4a" && !resolved.upgradedToHTTPS)
         print("原生搜索映射 → JavaScriptCore 初始化 → HTTPS 模拟传输 → 播放地址：通过")
         try await checkSourceCallbackIsolation(bridge: bridge, info: info)
+        try await checkSourceCancellation(bridge: bridge, info: info)
         try await checkQQCatalogAndPlayback(bridge: bridgeURL, netease: info,
                                             temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkKugouKuwoCatalog(bridge: bridgeURL)
@@ -2256,6 +2278,114 @@ enum ProtocolSmoke {
         let afterFailure = try await runtime.resolve(healthy)
         precondition(afterFailure.url == address.url)
         print("JavaScriptCore HTTP 错误页、异步拒绝与定时器异常按请求隔离：通过")
+    }
+
+    private static func checkOnlineMusicProgress() {
+        let attempt = UUID()
+        var starting = OnlineMusicPlaybackProgress(attemptID: attempt, now: 0, position: 0)
+        precondition(starting.sample(now: 17.9, position: 0, seeking: false) == nil)
+        precondition(!starting.hasConfirmedProgress && starting.lastProgressPosition == nil)
+        precondition(starting.sample(now: 18, position: 0, seeking: false) == .startup)
+        var waiting = OnlineMusicPlaybackProgress(attemptID: attempt, now: 0, position: 0)
+        precondition(waiting.sample(now: 1, position: 100, seeking: false, playing: false) == nil)
+        precondition(waiting.sample(now: 2, position: 100, seeking: false, playing: true) == nil)
+        precondition(!waiting.hasConfirmedProgress && waiting.lastProgressPosition == nil)
+        precondition(waiting.sample(now: 18, position: 200, seeking: false, playing: false) == .startup)
+        var oscillating = OnlineMusicPlaybackProgress(attemptID: attempt, now: 0, position: 10)
+        precondition(oscillating.sample(now: 1, position: 9, seeking: false) == nil)
+        precondition(oscillating.sample(now: 2, position: 10, seeking: false) == nil && !oscillating.hasConfirmedProgress)
+        precondition(oscillating.sample(now: 18, position: 10, seeking: false) == .startup)
+
+        // 已恢复到正数位置也不能算起播；只有相对实际基线的推进才确认。
+        var playing = OnlineMusicPlaybackProgress(attemptID: attempt, now: 0, position: 120)
+        precondition(playing.sample(now: 1, position: 120, seeking: false) == nil && !playing.hasConfirmedProgress)
+        precondition(playing.sample(now: 2, position: 120.1, seeking: false) == nil && !playing.hasConfirmedProgress)
+        precondition(playing.sample(now: 3, position: 120.25, seeking: false) == nil && playing.hasConfirmedProgress)
+        precondition(playing.lastProgressPosition == 120.25)
+        precondition(playing.sample(now: 27.9, position: 120.25, seeking: false) == nil)
+        precondition(playing.sample(now: 28, position: 120.25, seeking: false) == .stalled)
+
+        var seeking = OnlineMusicPlaybackProgress(attemptID: attempt, now: 0, position: 0)
+        precondition(seeking.sample(now: 1, position: 90, seeking: true) == nil)
+        precondition(seeking.sample(now: 2, position: 90, seeking: false) == nil)
+        precondition(!seeking.hasConfirmedProgress && seeking.lastProgressPosition == nil)
+        precondition(seeking.sample(now: 19.9, position: 90, seeking: false) == nil)
+        precondition(seeking.sample(now: 20, position: 90, seeking: false) == .startup)
+        var stuckSeek = OnlineMusicPlaybackProgress(attemptID: attempt, now: 0, position: 0)
+        precondition(stuckSeek.sample(now: 1, position: 90, seeking: true) == nil)
+        precondition(stuckSeek.sample(now: 19, position: 91, seeking: true) == .seeking)
+
+        // seek 后只记录已推进的实际位置，反向抖动/无效采样不续期。
+        var afterSeek = OnlineMusicPlaybackProgress(attemptID: attempt, now: 0, position: 0)
+        precondition(afterSeek.sample(now: 1, position: 1, seeking: false) == nil)
+        precondition(afterSeek.sample(now: 2, position: 60, seeking: true) == nil)
+        precondition(afterSeek.sample(now: 3, position: 60, seeking: false) == nil)
+        precondition(afterSeek.lastProgressPosition == 1)
+        precondition(afterSeek.sample(now: 4, position: 60.5, seeking: false) == nil)
+        precondition(afterSeek.lastProgressPosition == 60.5)
+        precondition(afterSeek.sample(now: 5, position: Double.nan, seeking: false) == nil)
+        precondition(afterSeek.sample(now: 6, position: 60.4, seeking: false) == nil)
+        precondition(afterSeek.sample(now: 29, position: nil, seeking: false) == .stalled)
+
+        // 暂停后重新建立检测器，不继承旧截止；另一原生项（包括重复条目）必须重新确认。
+        var resumed = OnlineMusicPlaybackProgress(attemptID: attempt, now: 100, position: 60.5)
+        precondition(resumed.sample(now: 117.9, position: 60.5, seeking: false) == nil && !resumed.hasConfirmedProgress)
+        let nextAttempt = UUID()
+        var next = OnlineMusicPlaybackProgress(attemptID: nextAttempt, now: 200, position: 0)
+        precondition(next.sample(now: 201, position: 0, seeking: false) == nil && !next.hasConfirmedProgress)
+        precondition(!PlaybackItemFailureOwnership.accepts(attempt, current: nextAttempt, lastActive: attempt))
+        precondition(!PlaybackItemFailureOwnership.accepts(attempt, current: nil, lastActive: nextAttempt))
+        precondition(PlaybackItemFailureOwnership.accepts(nextAttempt, current: nextAttempt, lastActive: attempt))
+        precondition(PlaybackItemFailureOwnership.accepts(nextAttempt, current: nil, lastActive: nextAttempt))
+        print("在线音乐起播/无进展/seek 有界检测、真实时间推进、暂停恢复和迟到失败归属：通过")
+    }
+
+    private static func checkSourceCancellation(bridge: String, info: MusicInfo) async throws {
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [CancellationFixtureProtocol.self]
+        let runtime = LXRuntime(session: URLSession(configuration: config)); defer { runtime.close() }
+        let script = """
+        lx.on('request', ({ info }) => new Promise(resolve => {
+            const mode = info.musicInfo.id
+            if (mode === 'healthy') { setTimeout(() => resolve('https://media.invalid/healthy'), 40); return }
+            lx.request('https://cancellation.invalid/' + mode, {}, () => resolve('https://media.invalid/late'))
+            setTimeout(() => resolve('https://media.invalid/late-timer'), 60000)
+        }))
+        lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+        """
+        try await runtime.start(script: script, name: "取消隔离", bootstrap: bridge)
+        func song(_ id: String) -> MusicInfo {
+            MusicInfo(id: id, songmid: info.songmid, name: info.name, singer: info.singer,
+                      source: info.source, interval: info.interval, meta: info.meta)
+        }
+        func wait(_ path: String, cancelled: Bool) async throws {
+            for _ in 0..<400 {
+                if CancellationFixtureProtocol.contains(path, cancelled: cancelled) { return }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            preconditionFailure("原生挂起请求未按预期启动或取消")
+        }
+        let pending = Task { try await runtime.resolve(song("cancelled")) }
+        try await wait("/cancelled", cancelled: false)
+        async let parallel = runtime.resolve(song("healthy"))
+        pending.cancel()
+        do { _ = try await pending.value; preconditionFailure("已取消解析不应返回 URL") }
+        catch is CancellationError { }
+        try await wait("/cancelled", cancelled: true)
+        let address = try await parallel
+        precondition(address.url.absoluteString == "https://media.invalid/healthy")
+        // 注入短预算仅用于测试；下载和默认运行时仍是 35 秒。
+        let timingOut = Task { try await runtime.resolve(song("timed-out"), timeout: 1) }
+        try await wait("/timed-out", cancelled: false)
+        do { _ = try await timingOut.value; preconditionFailure("解析未按预算结束") }
+        catch let issue as PlayerIssue { precondition(issue.message.contains("解析超时")) }
+        try await wait("/timed-out", cancelled: true)
+        let afterTimeout = try await runtime.resolve(song("healthy"))
+        precondition(afterTimeout.url == address.url)
+        let alreadyCancelled = Task { try await runtime.resolve(song("never-started")) }
+        alreadyCancelled.cancel()
+        do { _ = try await alreadyCancelled.value; preconditionFailure("预先取消的解析不应成功") }
+        catch is CancellationError { }
+        print("原生 Task 取消与解析超时清理所属 HTTP/定时器，并行取流和后续请求不受影响：通过")
     }
 
     @MainActor

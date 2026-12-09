@@ -11,7 +11,9 @@ final class LXRuntime {
     private var context: JSContext?
     private var bridge: JSValue?
     private var requests: [String: Task<Void, Never>] = [:]
+    private var requestOwners: [String: String] = [:]
     private var timers: [String: DispatchWorkItem] = [:]
+    private var timerOwners: [String: String] = [:]
     private typealias Reply = (Result<String, Error>) -> Void
     private var pending: [String: Reply] = [:]
 
@@ -20,28 +22,59 @@ final class LXRuntime {
     private final class Once {
         private let lock = NSLock()
         private var action: Reply?
-        init(_ action: @escaping Reply) { self.action = action }
+        private var result: Result<String, Error>?
+        var finished: Bool { lock.lock(); defer { lock.unlock() }; return result != nil }
+        func connect(_ action: @escaping Reply) {
+            lock.lock()
+            if let result { lock.unlock(); action(result) }
+            else { self.action = action; lock.unlock() }
+        }
         func send(_ result: Result<String, Error>) {
-            lock.lock(); let action = self.action; self.action = nil; lock.unlock()
+            lock.lock()
+            guard self.result == nil else { lock.unlock(); return }
+            self.result = result; let action = self.action; self.action = nil; lock.unlock()
             action?(result)
         }
     }
 
-    private func perform(id: String, seconds: Int, work: @escaping (LXRuntime) throws -> Void) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            let once = Once { continuation.resume(with: $0) }
-            // 即使用户导入的脚本同步卡住，也不要让界面无限等待。
-            let timeout = DispatchWorkItem { [weak self] in
-                let message = id == "init" ? "脚本未在 15 秒内完成初始化。请检查网络，或换用兼容洛雪移动端的音源。" : "音源解析超时，请重试或更换脚本。"
-                once.send(.failure(PlayerIssue(message)))
-                self?.queue.async { [weak self] in self?.pending[id] = nil }
+    private func perform(id: String, seconds: TimeInterval, work: @escaping (LXRuntime) throws -> Void) async throws -> String {
+        let once = Once()
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                once.connect { continuation.resume(with: $0) }
+                // 即使用户导入的脚本同步卡住，也不要让界面无限等待。
+                let timeout = DispatchWorkItem { [weak self] in
+                    let message = id == "init" ? "脚本未在 15 秒内完成初始化。请检查网络，或换用兼容洛雪移动端的音源。" : "音源解析超时，请重试或更换脚本。"
+                    let error = PlayerIssue(message)
+                    once.send(.failure(error))
+                    self?.queue.async { [weak self] in self?.finishOwner(id, .failure(error)) }
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timeout)
+                queue.async {
+                    guard !once.finished else { timeout.cancel(); return }
+                    self.pending[id] = { timeout.cancel(); once.send($0) }
+                    guard !once.finished else { self.finishOwner(id, .failure(CancellationError())); return }
+                    do { try work(self) } catch { self.finishOwner(id, .failure(error)) }
+                }
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(seconds), execute: timeout)
-            queue.async {
-                self.pending[id] = { timeout.cancel(); once.send($0) }
-                do { try work(self) } catch { self.pending.removeValue(forKey: id)?(.failure(error)) }
-            }
+        }, onCancel: { [weak self] in
+            // 即使脚本同步阻塞串行队列，调用者也立即结束；资源在该队列可执行时按归属清理。
+            once.send(.failure(CancellationError()))
+            self?.queue.async { [weak self] in self?.finishOwner(id, .failure(CancellationError())) }
+        })
+    }
+
+    private func finishOwner(_ owner: String, _ result: Result<String, Error>) {
+        pending.removeValue(forKey: owner)?(result)
+        // 不能关闭共享 session：下一首预取和下载可同时使用同一个脚本运行时。
+        for id in requestOwners.compactMap({ $0.value == owner ? $0.key : nil }) {
+            requestOwners[id] = nil; requests.removeValue(forKey: id)?.cancel()
         }
+        for id in timerOwners.compactMap({ $0.value == owner ? $0.key : nil }) {
+            timerOwners[id] = nil; timers.removeValue(forKey: id)?.cancel()
+        }
+        _ = bridge?.invokeMethod("cancelOwner", withArguments: [owner])
+        context?.exception = nil
     }
 
     func start(script: String, name: String, bootstrap: String) async throws {
@@ -51,10 +84,15 @@ final class LXRuntime {
             // 顶层脚本执行完再确认 init，防止先发 inited 后抛错的脚本被持久化。
             let finish: @convention(block) (String, Bool, String) -> Void = { [weak runtime] id, ok, value in
                 runtime?.queue.async { [weak runtime] in
-                    guard let runtime, let reply = runtime.pending.removeValue(forKey: id) else { return }
-                    if id == "init", ok, runtime.bridge?.invokeMethod("ready", withArguments: [])?.toBool() != true {
-                        reply(.failure(PlayerIssue("此音源没有注册歌曲解析回调。")))
-                    } else { reply(ok ? .success(value) : .failure(PlayerIssue(value))) }
+                    guard let runtime, runtime.pending[id] != nil else { return }
+                    if id == "init", ok {
+                        if runtime.bridge?.invokeMethod("ready", withArguments: [])?.toBool() == true {
+                            // 不能因初始化成功取消脚本已经安排的后台预热。
+                            runtime.pending.removeValue(forKey: id)?(.success(value))
+                        } else {
+                            runtime.finishOwner(id, .failure(PlayerIssue("此音源没有注册歌曲解析回调。")))
+                        }
+                    } else { runtime.finishOwner(id, ok ? .success(value) : .failure(PlayerIssue(value))) }
                 }
             }
             let http: @convention(block) (String, String, String, String) -> Void = { [weak runtime] id, url, options, owner in
@@ -62,13 +100,16 @@ final class LXRuntime {
             }
             let cancel: @convention(block) (String) -> Void = { [weak runtime] id in
                 runtime?.requests.removeValue(forKey: id)?.cancel(); runtime?.timers.removeValue(forKey: id)?.cancel()
+                runtime?.requestOwners[id] = nil; runtime?.timerOwners[id] = nil
             }
             let timer: @convention(block) (String, Double, String) -> Void = { [weak runtime] id, delay, owner in
                 guard let runtime else { return }
                 let item = DispatchWorkItem { [weak runtime] in
-                    runtime?.timers[id] = nil; runtime?.invoke("tick", [id, owner], owner: owner)
+                    runtime?.timers[id] = nil; runtime?.timerOwners[id] = nil
+                    runtime?.invoke("tick", [id, owner], owner: owner)
                 }
                 runtime.timers[id] = item
+                runtime.timerOwners[id] = owner
                 runtime.queue.asyncAfter(deadline: .now() + delay / 1000, execute: item)
             }
             let md5: @convention(block) (String) -> String = { Insecure.MD5.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
@@ -89,10 +130,11 @@ final class LXRuntime {
         }
     }
 
-    func resolve(_ info: MusicInfo, preferredQuality: PlaybackQuality = .high) async throws -> PlaybackAddress {
+    func resolve(_ info: MusicInfo, preferredQuality: PlaybackQuality = .high, timeout: TimeInterval = 35) async throws -> PlaybackAddress {
         let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
         let id = UUID().uuidString
-        let text = try await perform(id: id, seconds: 35) { runtime in runtime.invoke("resolve", [id, json, preferredQuality.rawValue], owner: id) }
+        let text = try await perform(id: id, seconds: timeout) { runtime in runtime.invoke("resolve", [id, json, preferredQuality.rawValue], owner: id) }
+        try Task.checkCancellation()
         return try Web.playbackAddress(text)
     }
 
@@ -101,6 +143,7 @@ final class LXRuntime {
         queue.async {
             self.requests.values.forEach { $0.cancel() }; self.requests.removeAll()
             self.timers.values.forEach { $0.cancel() }; self.timers.removeAll()
+            self.requestOwners.removeAll(); self.timerOwners.removeAll()
             self.pending.values.forEach { $0(.failure(CancellationError())) }; self.pending.removeAll()
             self.bridge = nil; self.context = nil
         }
@@ -113,11 +156,12 @@ final class LXRuntime {
         context?.exception = nil
         guard failed, !owner.isEmpty else { return }
         let message = owner == "init" ? "脚本在初始化回调中出错，请检查音源版本或兼容性。" : "音源回调出错，请重试或更换脚本。"
-        pending.removeValue(forKey: owner)?(.failure(PlayerIssue(message)))
+        finishOwner(owner, .failure(PlayerIssue(message)))
     }
 
     private func http(_ id: String, _ url: String, _ json: String, owner: String) {
         let session = self.session
+        requestOwners[id] = owner
         requests[id] = Task { [weak self] in
             var response = "", message = ""
             do {
@@ -131,6 +175,7 @@ final class LXRuntime {
             let args = [id, message, response, owner]
             self?.queue.async { [weak self] in
                 guard let self, self.requests.removeValue(forKey: id) != nil else { return }
+                self.requestOwners[id] = nil
                 self.invoke("reply", args, owner: owner)
             }
         }

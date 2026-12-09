@@ -2,7 +2,7 @@
 (function (host, meta) {
   'use strict'
   const events = Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' })
-  const callbacks = new Map(), timers = new Map(), platforms = new Map([
+  const callbacks = new Map(), timers = new Map(), resolutions = new Map(), platforms = new Map([
     ['wy', '网易云'], ['tx', 'QQ 音乐'], ['kw', '酷我'], ['kg', '酷狗'], ['qs', '汽水音乐'], ['qishui', '汽水音乐']
   ])
   const isQishui = source => source === 'qs' || source === 'qishui'
@@ -131,7 +131,8 @@
       if (typeof callback !== 'function' || callbacks.size >= 24) fail('音源请求无效或过多')
       const id = next(), json = JSON.stringify(options || {})
       if (json.length > 2 * 1024 * 1024) fail('音源请求过大')
-      callbacks.set(id, callback); host.http(id, String(url), json, ownerForCallback())
+      const owner = ownerForCallback()
+      callbacks.set(id, { run: callback, owner }); host.http(id, String(url), json, owner)
       return () => { if (callbacks.delete(id)) host.cancel(id) }
     }
   }
@@ -139,24 +140,36 @@
   globalThis.console = Object.freeze({ log() {}, info() {}, warn() {}, error() {}, debug() {} })
   globalThis.setTimeout = (fn, ms, ...args) => {
     if (typeof fn !== 'function' || timers.size >= 64) fail('音源定时器无效或过多')
-    const id = next(); timers.set(id, () => fn(...args)); host.timer(id, Math.max(0, Math.min(Number(ms) || 0, 60000)), ownerForCallback()); return id
+    const id = next(), owner = ownerForCallback()
+    timers.set(id, { run: () => fn(...args), owner }); host.timer(id, Math.max(0, Math.min(Number(ms) || 0, 60000)), owner); return id
   }
   globalThis.clearTimeout = id => { if (timers.delete(String(id))) host.cancel(String(id)) }
   return {
     ready() { return !!capabilities && typeof handler === 'function' },
+    cancelOwner(owner) {
+      const operation = resolutions.get(owner)
+      if (operation) { operation.cancelled = true; resolutions.delete(owner) }
+      for (const collection of [callbacks, timers]) {
+        for (const [id, value] of collection) {
+          if (value.owner === owner) { collection.delete(id); host.cancel(id) }
+        }
+      }
+    },
     tick(id, owner) {
       const fn = timers.get(id); timers.delete(id)
-      return !fn || dispatchCallback(owner, fn)
+      return !fn || dispatchCallback(owner, fn.run)
     },
     reply(id, error, json, owner) {
       const cb = callbacks.get(id); callbacks.delete(id); if (!cb) return true
       return dispatchCallback(owner, () => {
-        if (error) return cb(new Error(error), null, null)
+        if (error) return cb.run(new Error(error), null, null)
         const resp = JSON.parse(json)
-        return cb(null, resp, resp.body)
+        return cb.run(null, resp, resp.body)
       })
     },
     async resolve(id, json, qualityPreference) {
+      const operation = { cancelled: false }
+      resolutions.set(id, operation)
       try {
         if (!capabilities || !handler) fail('音源尚未就绪')
         let musicInfo = JSON.parse(json)
@@ -203,12 +216,14 @@
         }
         if (!type) { host.finish(id, false, '当前歌曲与音源没有共同音质。'); return }
         const url = await withOwner(id, () => handler.call(lx, { source: scriptSource, action: 'musicUrl', info: { type, musicInfo } }))
+        if (operation.cancelled) return
         // HTTP 播放地址只交给原生端做 HTTPS 升级，不在脚本桥里请求。
         if (typeof url !== 'string' || url.length > 8192 || !/^https?:\/\//i.test(url)) {
           host.finish(id, false, '音源未返回有效的网络播放地址。'); return
         }
         host.finish(id, true, url)
-      } catch (_) { host.finish(id, false, '音源解析失败，请核对脚本、音质或网络后重试。') }
+      } catch (_) { if (!operation.cancelled) host.finish(id, false, '音源解析失败，请核对脚本、音质或网络后重试。') }
+      finally { if (resolutions.get(id) === operation) resolutions.delete(id) }
     }
   }
 })
