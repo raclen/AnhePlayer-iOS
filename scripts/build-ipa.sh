@@ -12,6 +12,7 @@ if (( ${sdk_version%%.*} < 26 )); then
   exit 1
 fi
 mkdir -p build
+bash native/wma/build.sh ios-arm64
 xcodebuild -project AnhePlayer.xcodeproj -scheme AnhePlayer -configuration Release \
   -destination 'generic/platform=iOS' -sdk iphoneos -derivedDataPath "$PWD/build/DerivedData" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
@@ -25,6 +26,7 @@ exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
 test -x "$app/$exe"
 xcrun lipo "$app/$exe" -verify_arch arm64
 for file in Assets.car lx-bridge.js dawn.m4a dusk.m4a; do test -s "$app/$file"; done
+for file in NOTICE.md LICENSE.LGPL-3.0 LICENSE.GPL-3.0; do test -s "$app/WMA-Licenses/$file"; done
 if [[ "$package" == false ]]; then
   echo 'iPhone 真机编译与资源校验通过，未生成 IPA。'
   exit 0

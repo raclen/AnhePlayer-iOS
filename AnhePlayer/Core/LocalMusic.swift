@@ -97,6 +97,7 @@ struct LocalMusicFiles: Sendable {
     }
 
     private let directory: URL?
+    private let wmaConverter: any WmaConverting
     private static let maximumFileSize = 512 * 1024 * 1024
     private static let maximumLyricsSize = 512 * 1024
     private static let maximumCoverSize = 4 * 1024 * 1024
@@ -105,7 +106,14 @@ struct LocalMusicFiles: Sendable {
     static let batchLimit = 100
     private static let missing = PlayerIssue("本地音频不可读或已移除。可重新导入相同文件后重试。")
 
-    init(directory: URL? = nil) { self.directory = directory }
+    init(directory: URL? = nil, wmaConverter: any WmaConverting = NativeWmaConverter()) {
+        self.directory = directory
+        self.wmaConverter = wmaConverter
+    }
+
+    static func supportsInputExtension(_ ext: String) -> Bool {
+        ext.lowercased() == "wma" || LocalSong.Format(rawValue: ext.lowercased()) != nil
+    }
 
     func scan() throws -> Scan {
         let root = try musicDirectory()
@@ -129,7 +137,7 @@ struct LocalMusicFiles: Sendable {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let (root, inputs) = try coordinated(url) { try discoverFolder($0, displayName: url.lastPathComponent) }
-        guard !inputs.isEmpty else { throw PlayerIssue("文件夹内没有 MP3、M4A 或 FLAC 音频。") }
+        guard !inputs.isEmpty else { throw PlayerIssue("文件夹内没有 MP3、M4A、FLAC 或 WMA 音频。") }
         return try await importInputs(inputs, within: root)
     }
 
@@ -185,7 +193,7 @@ struct LocalMusicFiles: Sendable {
     private func rejection(_ url: URL, _ error: Error) -> Rejection {
         let name = Self.clean(url.lastPathComponent)
         return .init(name: name.isEmpty ? "未命名文件" : name,
-                     reason: (error as? PlayerIssue)?.message ?? "无法读取或保存文件，请检查本机容量和文件访问权限。")
+                     reason: (error as? WmaConversionError)?.message ?? (error as? PlayerIssue)?.message ?? "无法读取或保存文件，请检查本机容量和文件访问权限。")
     }
 
     func playbackAddress(for track: Track) throws -> PlaybackAddress {
@@ -311,7 +319,7 @@ struct LocalMusicFiles: Sendable {
                 if info.isDirectory == true, info.isPackage != true { pending.append(url); continue }
                 guard info.isRegularFile == true else { continue }
                 let ext = url.pathExtension.lowercased()
-                if LocalSong.Format(rawValue: ext) != nil {
+                if Self.supportsInputExtension(ext) {
                     audio.append(url)
                     guard audio.count <= Self.batchLimit else { throw PlayerIssue("文件夹超过 \(Self.batchLimit) 首，请分批导入。") }
                 } else if ext == "lrc" {
@@ -374,8 +382,11 @@ struct LocalMusicFiles: Sendable {
 
     private func importFile(_ input: Input, to root: URL, within folder: URL?) async throws -> (song: LocalSong, added: Bool) {
         let url = input.audio
-        guard url.isFileURL, let format = LocalSong.Format(rawValue: url.pathExtension.lowercased()) else {
-            throw PlayerIssue("暂只支持 MP3、M4A 和 FLAC 文件。")
+        let ext = url.pathExtension.lowercased()
+        let isWma = ext == "wma"
+        let inputFormat: LocalSong.Format? = isWma ? .flac : LocalSong.Format(rawValue: ext)
+        guard url.isFileURL, let format = inputFormat else {
+            throw PlayerIssue("暂只支持 MP3、M4A、FLAC 和 WMA 文件。")
         }
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -383,25 +394,50 @@ struct LocalMusicFiles: Sendable {
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: stage) }
         let media = mediaURL(in: stage, format: format)
+        let copied = isWma ? stage.appendingPathComponent("source.wma") : media
         let id = try coordinated(url) { readableURL in
             try Self.checkContained(readableURL, within: folder)
-            return try copyAndHash(readableURL, to: media)
+            return try copyAndHash(readableURL, to: copied)
         }
         let entry = root.appendingPathComponent(id, isDirectory: true)
+        var existing: LocalSong?
         if fm.fileExists(atPath: entry.path) {
             if let stored = try? storedSong(at: entry, id: id) { return (stored, false) }
             let blocked = PlayerIssue("曲库已有一份不可读的同内容副本，未覆盖原数据。")
             guard let indexed = try? songRecord(at: entry, id: id) else { throw blocked }
+            guard indexed.format == format else { throw blocked }
             let destination = mediaURL(in: entry, format: indexed.format)
             do { _ = try fm.attributesOfItem(atPath: destination.path); throw blocked }
             catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-                // 索引仍有效而音频缺失时，用完全相同内容补回副本，既有引用无需改写。
-                try Task.checkCancellation()
-                try fm.moveItem(at: media, to: destination)
-                return (indexed, true)
+                existing = indexed
             }
         }
+        if let indexed = existing, !isWma {
+            try Task.checkCancellation()
+            try fm.moveItem(at: media, to: mediaURL(in: entry, format: indexed.format))
+            return (indexed, true)
+        }
+        if isWma {
+            try Task.checkCancellation()
+            do {
+                try wmaConverter.convertToFLAC(copied, to: media, maxOutputBytes: Int64(Self.maximumFileSize)) {
+                    withUnsafeCurrentTask { $0?.isCancelled ?? false }
+                }
+            } catch WmaConversionError.cancelled { throw CancellationError() }
+            try Task.checkCancellation()
+            #if os(iOS)
+            try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: media.path)
+            #endif
+            try fm.removeItem(at: copied)
+        }
         var song = try await inspect(media, id: id, format: format, nameHint: url.deletingPathExtension().lastPathComponent)
+        if isWma { song.originalName = Self.clean(url.lastPathComponent) }
+        if let indexed = existing {
+            // 缺失副本的修复也须先转换并通过系统播放器校验。
+            try Task.checkCancellation()
+            try fm.moveItem(at: media, to: mediaURL(in: entry, format: indexed.format))
+            return (indexed, true)
+        }
         song.folderComponents = input.folderComponents
         try Task.checkCancellation()
         try writeSong(song, in: stage)
@@ -527,12 +563,14 @@ struct LocalMusicFiles: Sendable {
 final class LocalMusic: ObservableObject {
     @Published private(set) var songs: [LocalSong] = []
     @Published private(set) var busy = false
+    @Published private(set) var importing = false
     @Published private(set) var unavailable = 0
     @Published private(set) var problem: String?
     @Published private(set) var report: LocalMusicFiles.ImportReport?
     @Published private(set) var presentationVersions: [String: UUID] = [:]
     @Published private(set) var loaded = false
     let files: LocalMusicFiles
+    private var importTask: Task<LocalMusicFiles.ImportReport, Error>?
 
     init(files: LocalMusicFiles = LocalMusicFiles()) { self.files = files }
 
@@ -545,13 +583,21 @@ final class LocalMusic: ObservableObject {
     func importFiles(_ urls: [URL], folder: Bool = false) async {
         guard !busy, !urls.isEmpty else { return }
         busy = true; defer { busy = false }
+        importing = true; defer { importing = false }
         problem = nil; report = nil
         let files = files
+        let task = Task.detached(priority: .userInitiated) {
+            if folder { return try await files.importFolder(urls[0]) }
+            return try await files.importFiles(urls)
+        }
+        importTask = task
+        defer { importTask = nil }
         do {
-            let imported = try await Task.detached(priority: .userInitiated) {
-                if folder { return try await files.importFolder(urls[0]) }
-                return try await files.importFiles(urls)
-            }.value
+            let imported = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
             report = imported
             if !imported.presentationChanged.isEmpty {
                 var updated = presentationVersions
@@ -559,8 +605,13 @@ final class LocalMusic: ObservableObject {
                 presentationVersions = updated
             }
             await refresh()
+        } catch is CancellationError {
+            await refresh()
+            problem = "导入已取消，已完成的曲目保留。"
         } catch { problem = (error as? PlayerIssue)?.message ?? "无法导入音频，已有曲目未更改。" }
     }
+
+    func cancelImport() { importTask?.cancel() }
 
     func remove(_ song: LocalSong) {
         guard !busy else { return }

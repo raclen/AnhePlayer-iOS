@@ -72,7 +72,7 @@ enum M3UPlaylistFile {
             guard total <= maxEntries else { throw PlayerIssue("M3U 歌单最多支持 \(maxEntries) 条记录，请拆分后导入。") }
             // 清单里的路径只作为匹配线索，永远不打开路径指向的文件或网络地址。
             guard let filename = localFilename(line), let ext = filename.split(separator: ".").last,
-                  LocalSong.Format(rawValue: ext.lowercased()) != nil else { continue }
+                  LocalMusicFiles.supportsInputExtension(String(ext)) else { continue }
             let matches = byFilename[key(filename)] ?? []
             let match: LocalSong?
             if matches.count == 1 { match = matches.first }
@@ -84,7 +84,8 @@ enum M3UPlaylistFile {
                 } else { artist = nil; entryTitle = key(metadata) }
                 let candidates = matches.isEmpty ? (byTitle[entryTitle] ?? []) : matches.filter { key($0.title) == entryTitle }
                 let narrowed = candidates.filter { song in
-                    song.format.rawValue == ext.lowercased() && (artist.map { $0 == key(song.artist) } ?? true)
+                    (song.originalName.map { URL(fileURLWithPath: $0).pathExtension.lowercased() } ?? song.format.rawValue) == ext.lowercased()
+                        && (artist.map { $0 == key(song.artist) } ?? true)
                 }
                 match = narrowed.count == 1 ? narrowed.first : nil
             }

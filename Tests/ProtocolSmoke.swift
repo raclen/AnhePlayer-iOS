@@ -1,5 +1,31 @@
 import AVFoundation
+import CryptoKit
 import Foundation
+
+private struct WmaFixtureConverter: WmaConverting {
+    let flac: URL
+    var failure: WmaConversionError? = nil
+
+    func convertToFLAC(_ source: URL, to destination: URL, maxOutputBytes: Int64, shouldCancel: @escaping () -> Bool) throws {
+        precondition(!FileManager.default.fileExists(atPath: destination.path))
+        if shouldCancel() { throw WmaConversionError.cancelled }
+        if let failure { throw failure }
+        try FileManager.default.copyItem(at: flac, to: destination)
+    }
+}
+
+private final class WmaCancellationFixture: WmaConverting, @unchecked Sendable {
+    let started = DispatchSemaphore(value: 0)
+
+    func convertToFLAC(_ source: URL, to destination: URL, maxOutputBytes: Int64, shouldCancel: @escaping () -> Bool) throws {
+        started.signal()
+        for _ in 0..<500 {
+            if shouldCancel() { throw WmaConversionError.cancelled }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        throw WmaConversionError.io
+    }
+}
 
 // 真实 URLSession 的挂起请求，用于验证 Swift Task 取消会到达所属底层请求。
 private final class CancellationFixtureProtocol: URLProtocol {
@@ -427,6 +453,9 @@ enum ProtocolSmoke {
         try await checkLocalMusic(mp3: file("Tests/fixtures/local/tagged.mp3"), flac: file("Tests/fixtures/local/sample.flac"),
                                   m4a: file("AnhePlayer/Resources/dawn.m4a"), withArtwork: file("Tests/fixtures/local/embedded-cover.mp3"),
                                   temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkWmaImport(flac: file("Tests/fixtures/local/sample.flac"),
+                                 fixtures: file("native/wma/tests/fixtures"),
+                                 temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         let m4aLyrics = try EmbeddedSongLyrics.readTags(at: file("Tests/fixtures/local/embedded-lyrics.m4a"))
         precondition(m4aLyrics == .timed([.init(seconds: 0.15, text: "M4A fixture lyric")]))
         try await checkSongMetadataMatching(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
@@ -646,6 +675,88 @@ enum ProtocolSmoke {
         precondition(LocalPlaylists(storageURL: playlistURL).lists[0].tracks == restoredPlaylist)
         print("离线下载：单曲互斥、取消和重试；离线歌单：保序筛选、仅使用本地副本与队列恢复验证通过")
         print("离线歌词与封面：下载时保存、补齐不重下音频、尊重 no-store、无网读取及随副本清理通过")
+    }
+
+    private static func checkWmaImport(flac: URL, fixtures: URL, temp: URL) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let input = temp.appendingPathComponent("原始歌曲.WMA")
+        try Data("fixture wma source".utf8).write(to: input)
+        let original = try Data(contentsOf: input)
+        let root = temp.appendingPathComponent("library")
+        let converter = WmaFixtureConverter(flac: flac)
+        let files = LocalMusicFiles(directory: root, wmaConverter: converter)
+        let first = try await files.importFiles([input])
+        guard let song = first.added.first else { preconditionFailure("WMA 应导入：\(first.rejected)") }
+        precondition(song.format == .flac && song.originalName == "原始歌曲.WMA")
+        let expectedID = SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined()
+        precondition(song.id == expectedID)
+        let renamed = temp.appendingPathComponent("重命名.wma")
+        try fm.copyItem(at: input, to: renamed)
+        let duplicate = try await files.importFiles([renamed])
+        precondition(duplicate.duplicates == 1)
+        let playlist = try M3UPlaylistFile.parse(Data("#EXTM3U\n原始歌曲.WMA\n".utf8), name: "测试", songs: [song])
+        precondition(playlist.tracks == [song.track])
+        let address = try files.playbackAddress(for: song.track).url
+        precondition(address.pathExtension == "flac")
+        let entryNames = try fm.contentsOfDirectory(atPath: address.deletingLastPathComponent().path)
+        precondition(!entryNames.contains("source.wma") && !entryNames.contains(where: { $0.hasSuffix(".wma") }))
+        try fm.removeItem(at: address)
+        let repaired = try await files.importFiles([renamed])
+        precondition(repaired.added == [song] && fm.fileExists(atPath: address.path))
+        try fm.removeItem(at: address)
+        let invalidFlac = temp.appendingPathComponent("invalid.flac")
+        try Data("not audio".utf8).write(to: invalidFlac)
+        let invalidRepair = LocalMusicFiles(directory: root, wmaConverter: WmaFixtureConverter(flac: invalidFlac))
+        let rejectedRepair = try await invalidRepair.importFiles([input])
+        precondition(rejectedRepair.added.isEmpty && rejectedRepair.rejected.count == 1 && !fm.fileExists(atPath: address.path))
+        let validRepair = try await files.importFiles([input])
+        precondition(validRepair.added == [song])
+        let afterImport = try Data(contentsOf: input)
+        precondition(afterImport == original)
+
+        let folder = temp.appendingPathComponent("folder")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fm.copyItem(at: input, to: folder.appendingPathComponent("folder.WMA"))
+        let folderFiles = LocalMusicFiles(directory: temp.appendingPathComponent("folder-library"), wmaConverter: converter)
+        let folderReport = try await folderFiles.importFolder(folder)
+        precondition(folderReport.added.first?.id == expectedID && folderReport.added.first?.originalName == "folder.WMA")
+
+        let failureRoot = temp.appendingPathComponent("failure")
+        let failing = LocalMusicFiles(directory: failureRoot, wmaConverter: WmaFixtureConverter(flac: flac, failure: .protected))
+        let failed = try await failing.importFiles([input])
+        precondition(failed.added.isEmpty && failed.rejected.first?.reason.contains("DRM") == true)
+        let failedScan = try failing.scan()
+        precondition(failedScan.songs.isEmpty)
+        let cancelling = LocalMusicFiles(directory: failureRoot, wmaConverter: WmaFixtureConverter(flac: flac, failure: .cancelled))
+        do { _ = try await cancelling.importFiles([input]); preconditionFailure("取消应中止导入") }
+        catch is CancellationError { }
+        let remaining = try fm.contentsOfDirectory(atPath: failureRoot.path)
+        precondition(remaining.isEmpty)
+        let cancellationFixture = WmaCancellationFixture()
+        let cancellationRoot = temp.appendingPathComponent("cancel-running")
+        let cancellableFiles = LocalMusicFiles(directory: cancellationRoot, wmaConverter: cancellationFixture)
+        let task = Task.detached { try await cancellableFiles.importFiles([input]) }
+        precondition(cancellationFixture.started.wait(timeout: .now() + 5) == .success)
+        task.cancel()
+        do { _ = try await task.value; preconditionFailure("运行中的转换应响应取消") }
+        catch is CancellationError { }
+        let afterCancellation = try fm.contentsOfDirectory(atPath: cancellationRoot.path)
+        precondition(afterCancellation.isEmpty)
+
+        #if canImport(AnheWMA)
+        let real = LocalMusicFiles(directory: temp.appendingPathComponent("real"))
+        let samples = ["standard-v1.wma", "standard-v2.wma", "pro-5.1.wma", "lossless-24.wma"]
+            .map { fixtures.appendingPathComponent($0) }
+        let imported = try await real.importFiles(samples)
+        precondition(imported.added.count == samples.count && imported.rejected.isEmpty, "真实 WMA 导入失败：\(imported.rejected)")
+        for track in imported.added.map(\.track) {
+            let url = try real.playbackAddress(for: track).url
+            precondition(url.pathExtension == "flac")
+        }
+        #endif
+        print("WMA 导入：原文件身份、去重、缺失副本修复、失败和取消通过")
     }
 
     @MainActor private static func checkLocalMusic(mp3: URL, flac: URL, m4a: URL, withArtwork: URL, temp: URL) async throws {

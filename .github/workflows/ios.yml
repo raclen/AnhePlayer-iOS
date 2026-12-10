@@ -11,7 +11,7 @@ permissions:
 jobs:
   ios:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
@@ -25,11 +25,29 @@ jobs:
           mkdir -p build
           xcrun clang -std=c11 -Wall -Wextra -Werror -I Config/AnheEQDSP Config/AnheEQDSP/AnheEQDSP.c Tests/AudioEffectsDSPTests.c -framework MediaToolbox -framework CoreMedia -framework AudioToolbox -framework CoreFoundation -o build/audio-effects-dsp
           build/audio-effects-dsp
-      - name: 验证原生搜索与 JavaScriptCore 解析
+      - name: 构建并验证 macOS WMA 组件
         run: |
-          mkdir -p build
-          xcrun --sdk macosx swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" -I Config/AnheZlib AnhePlayer/Core/*.swift Tests/ProtocolSmoke.swift Tests/NeteaseRecommendationsSmoke.swift -o build/protocol-smoke
-          build/protocol-smoke
+          case "$(uname -m)" in
+            arm64) target=macos-arm64 ;;
+            x86_64) target=macos-x64 ;;
+            *) exit 1 ;;
+          esac
+          bash native/wma/build.sh "$target"
+          bash native/wma/smoke.sh "$target"
+      - name: 验证原生搜索、JavaScriptCore 解析和真实 WMA 导入
+        run: |
+          set -o pipefail
+          case "$(uname -m)" in arm64) target=macos-arm64 ;; x86_64) target=macos-x64 ;; *) exit 1 ;; esac
+          xcrun --sdk macosx swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" -I Config/AnheZlib -I Config/AnheWMA AnhePlayer/Core/*.swift Tests/ProtocolSmoke.swift Tests/NeteaseRecommendationsSmoke.swift "native/wma/.build/$target/lib/libanhe_wma.a" -lz -lbz2 -liconv -o build/wma-protocol-smoke
+          build/wma-protocol-smoke 2>&1 | tee build/wma-protocol-smoke.log
+      - name: 上传 WMA 非发布验证记录
+        if: always() && github.event_name != 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wma-import-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/wma-protocol-smoke.log
+          if-no-files-found: warn
+          retention-days: 14
       - name: 验证 iPhone 真机编译（不打包）
         if: github.event_name != 'workflow_dispatch'
         run: bash scripts/build-ipa.sh --check
@@ -41,5 +59,15 @@ jobs:
         with:
           name: AnhePlayer-iPhone-unsigned
           path: build/AnhePlayer-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+      - name: 生成对应 WMA 源码归档
+        if: github.event_name == 'workflow_dispatch'
+        run: bash native/wma/build.sh source "$PWD/build/anhe-wma-source-ffmpeg-8.1.4.tar.xz"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: anhe-wma-source-ffmpeg-8.1.4
+          path: build/anhe-wma-source-ffmpeg-8.1.4.tar.xz
           if-no-files-found: error
           retention-days: 14

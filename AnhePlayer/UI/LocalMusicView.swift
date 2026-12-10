@@ -17,6 +17,14 @@ struct LocalMusicView: View {
     var openDownloads: (() -> Void)? = nil
     @State private var showReport = false
 
+    private var audioInputTypes: [UTType] {
+        let wma = UTType(importedAs: "cc.loc.anheplayer.wma", conformingTo: .audio)
+        if let systemType = UTType(filenameExtension: "wma"), systemType != wma {
+            return [.audio, wma, systemType]
+        }
+        return [.audio, wma]
+    }
+
     private var tracks: [Track] { library.songs.map(\.track) }
     private var visibleSongs: [LocalSong] {
         let songs = LocalSong.matching(query, in: library.songs)
@@ -28,7 +36,13 @@ struct LocalMusicView: View {
     var body: some View {
         let songs = LocalSong.matching(query, in: library.songs)
         List {
-            if library.busy { ProgressView("正在处理本地曲库…") }
+            if library.busy {
+                HStack {
+                    ProgressView("正在处理本地曲库…")
+                    Spacer()
+                    if library.importing { Button("取消导入") { library.cancelImport() } }
+                }
+            }
             if let problem = pickerProblem ?? library.problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
             }
@@ -104,7 +118,7 @@ struct LocalMusicView: View {
             }
         }
         .task { await library.reload() }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: choosingFolder ? [.folder] : [.audio], allowsMultipleSelection: !choosingFolder) { result in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: choosingFolder ? [.folder] : audioInputTypes, allowsMultipleSelection: !choosingFolder) { result in
             switch result {
             case .success(let urls):
                 pickerProblem = nil
@@ -133,7 +147,7 @@ struct LocalMusicView: View {
                         }
                     }
 
-                    Text("支持 MP3、M4A、FLAC；导入只复制到应用目录，原文件不变。")
+                    Text("支持 MP3、M4A、FLAC、WMA；WMA 转换后保存为 FLAC。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .anheLibraryListStyle()

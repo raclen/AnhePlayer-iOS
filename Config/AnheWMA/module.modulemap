@@ -1,0 +1,4 @@
+module AnheWMA {
+    header "shim.h"
+    export *
+}
