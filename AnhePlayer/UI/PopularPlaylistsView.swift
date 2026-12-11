@@ -156,7 +156,7 @@ struct PopularPlaylistsView: View {
             offset = 0; completed = request
         } catch {
             guard !Task.isCancelled, original == request else { return }
-            error = (error as? PlayerIssue)?.message ?? "刷新失败，已保留原列表，请稍后重试。"
+            self.error = (error as? PlayerIssue)?.message ?? "刷新失败，已保留原列表，请稍后重试。"
             failedOffset = 0; completed = original
         }
     }

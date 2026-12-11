@@ -282,7 +282,7 @@ struct RadioListView: View {
         let candidates = route.favorites ? favorites.domesticStations : route.isNetworkDirectory ? RadioCatalog.networkStations(category: route.category) :
             RadioCatalog.list(category: route.category, online: directory)
         let stations = RadioCatalog.filter(candidates, region: route.region, query: query)
-        List {
+        return List {
             if !route.favorites { Text("地区：\(route.region)").font(.footnote).foregroundStyle(.secondary) }
             if loading { ProgressView("正在加载国内电台…") }
             if failed {
