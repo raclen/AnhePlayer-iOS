@@ -52,11 +52,13 @@ actor SongMetadataMatcher {
 
     private let search: Search
     private let fetch: Fetch
+    private let offlineFetch: Fetch
     private var cache: [String: CacheEntry] = [:]
 
     init(search: @escaping Search = { try await SongMetadataMatcher.publicSearch($0, query: $1) },
-         fetch: @escaping Fetch = { try await SongMetadataMatcher.publicMaterial($0, kind: $1) }) {
-        self.search = search; self.fetch = fetch
+         fetch: @escaping Fetch = { try await SongMetadataMatcher.publicMaterial($0, kind: $1) },
+         offlineFetch: @escaping Fetch = { try await SongMetadataMatcher.publicMaterial($0, kind: $1, using: .offline) }) {
+        self.search = search; self.fetch = fetch; self.offlineFetch = offlineFetch
     }
 
     nonisolated static func supports(_ track: Track) -> Bool {
@@ -111,6 +113,18 @@ actor SongMetadataMatcher {
         let result = try await fetch(candidate.track, kind)
         try Task.checkCancellation()
         return result
+    }
+
+    func materialForOfflineStorage(for candidate: Candidate, kind: Kind) async throws -> Material? {
+        try Task.checkCancellation()
+        guard Self.platforms.contains(where: { $0.rawValue == candidate.track.source }) else { return nil }
+        // 不复用预览 fetch、在线请求缓存、请求地址或响应原文。
+        guard let material = try await offlineFetch(candidate.track, kind) else { return nil }
+        try Task.checkCancellation()
+        switch (kind, material) {
+        case (.lyrics, .lyrics), (.artwork, .artwork): return material
+        default: return nil
+        }
     }
 
     private func lookup(_ keyword: String, refresh: Bool) async throws -> [Track] {
@@ -232,7 +246,7 @@ actor SongMetadataMatcher {
         }
     }
 
-    private static func publicMaterial(_ track: Track, kind: Kind) async throws -> Material? {
+    private static func publicMaterial(_ track: Track, kind: Kind, using transport: SongPresentationTransport = SongMetadataMatcher.transport) async throws -> Material? {
         switch kind {
         case .lyrics: return try await SongLyrics.load(for: track, using: transport).map { .lyrics($0) }
         case .artwork:

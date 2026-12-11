@@ -5,9 +5,11 @@ struct RadioBrowseRoute: Hashable {
     var region = RadioCatalog.nationwide
     var query = ""
     var favorites = false
+    var mode: RadioDirectoryMode = .domestic
 
     var title: String {
-        if favorites { return "电台收藏" }
+        if mode == .global { return favorites ? "全球电台收藏" : "全球电台" }
+        if favorites { return "国内电台收藏" }
         if let category { return category.title }
         if region == RadioCatalog.networkRegion { return "全部网络台" }
         return region == RadioCatalog.nationwide ? "全部电台" : "\(region)电台"
@@ -15,7 +17,7 @@ struct RadioBrowseRoute: Hashable {
 
     var isNetworkDirectory: Bool { region == RadioCatalog.networkRegion }
     var usesOnlineDirectory: Bool {
-        !favorites && !isNetworkDirectory && region != "央广" && RadioCatalog.usesOnlineDirectory(category)
+        mode == .domestic && !favorites && !isNetworkDirectory && region != "央广" && RadioCatalog.usesOnlineDirectory(category)
     }
 }
 
@@ -27,18 +29,28 @@ struct RadioView: View {
     @State private var query = ""
     @State private var region = RadioCatalog.nationwide
     @State private var showRegions = false
+    @AppStorage(RadioDirectoryMode.preferenceKey) private var modeKey = RadioDirectoryMode.domestic.rawValue
     let open: (RadioBrowseRoute) -> Void
     let exit: () -> Void
 
     private let colors: [UInt32] = [0x70384F, 0x356261, 0x56436D, 0x80563D]
+    private var mode: RadioDirectoryMode { RadioDirectoryMode(rawValue: modeKey) ?? .domestic }
+    private var recent: [RadioRecentEntry] { mode == .global ? player.recentGlobalRadio : player.recentRadio }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                Picker("电台目录", selection: $modeKey) {
+                    ForEach(RadioDirectoryMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                }.pickerStyle(.segmented)
                 searchRow
-                if !player.recentRadio.isEmpty { recentSection }
-                featuredSection
-                categorySection
+                if !recent.isEmpty { recentSection }
+                if mode == .domestic {
+                    featuredSection
+                    categorySection
+                } else {
+                    globalSection
+                }
                 if let problem = favorites.problem { Text(problem).font(.footnote).foregroundStyle(.red) }
             }
             .frame(maxWidth: 640)
@@ -56,7 +68,7 @@ struct RadioView: View {
                     .accessibilityLabel("退出电台")
             }
             ToolbarItem(placement: .primaryAction) {
-                Button { show(.init(favorites: true)) } label: { Label("收藏", systemImage: "star") }
+                Button { show(.init(favorites: true, mode: mode)) } label: { Label("收藏", systemImage: "star") }
                     .accessibilityLabel("电台收藏")
             }
         }
@@ -76,7 +88,7 @@ struct RadioView: View {
             .padding(.trailing, 10)
             .frame(minHeight: 48)
             .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 15))
-            Button { searching = false; showRegions = true } label: {
+            if mode == .domestic { Button { searching = false; showRegions = true } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "location").foregroundStyle(.secondary).accessibilityHidden(true)
                     Text(region).font(.subheadline.weight(.semibold))
@@ -87,11 +99,23 @@ struct RadioView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("切换地区，当前\(region)")
+            }
+        }
+    }
+
+    private var globalSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RadioGlobalFilters()
+            Button { show(.init(mode: .global)) } label: {
+                Label("浏览全球电台", systemImage: "globe").frame(maxWidth: .infinity, minHeight: 48)
+            }.buttonStyle(.borderedProminent).tint(AnheTheme.accent)
+            Text("全球目录包含中国电台。收藏与最近播放按目录独立；不支持 HTTPS 的直播流会标为不可播放。")
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 
     private var recentSection: some View {
-        let history = Array(player.recentRadio.prefix(2))
+        let history = Array(recent.prefix(2))
         return VStack(alignment: .leading, spacing: 9) {
             sectionTitle("最近播放")
             LazyVGrid(columns: columns(dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
@@ -218,7 +242,7 @@ struct RadioView: View {
     private func columns(_ count: Int) -> [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 8), count: count) }
     private func sectionTitle(_ title: String) -> some View { Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader) }
     private func show(_ route: RadioBrowseRoute) { searching = false; open(route) }
-    private func search() { show(.init(region: region, query: query.trimmingCharacters(in: .whitespacesAndNewlines))) }
+    private func search() { show(.init(region: region, query: query.trimmingCharacters(in: .whitespacesAndNewlines), mode: mode)) }
 
     private func recentTime(_ date: Date) -> String {
         let minutes = max(0, Int(Date.now.timeIntervalSince(date) / 60))
@@ -248,7 +272,14 @@ struct RadioListView: View {
     }
 
     var body: some View {
-        let candidates = route.favorites ? favorites.stations : route.isNetworkDirectory ? RadioCatalog.networkStations(category: route.category) :
+        Group {
+            if route.mode == .global { GlobalRadioListView(route: route) }
+            else { domesticBody }
+        }
+    }
+
+    private var domesticBody: some View {
+        let candidates = route.favorites ? favorites.domesticStations : route.isNetworkDirectory ? RadioCatalog.networkStations(category: route.category) :
             RadioCatalog.list(category: route.category, online: directory)
         let stations = RadioCatalog.filter(candidates, region: route.region, query: query)
         List {
@@ -336,6 +367,227 @@ struct RadioListView: View {
     }
 }
 
+struct RadioDirectorySettingsView: View {
+    @AppStorage(RadioDirectoryMode.preferenceKey) private var modeKey = RadioDirectoryMode.domestic.rawValue
+    private var mode: RadioDirectoryMode { RadioDirectoryMode(rawValue: modeKey) ?? .domestic }
+
+    var body: some View {
+        Form {
+            Section("电台目录") {
+                Picker("目录模式", selection: $modeKey) {
+                    ForEach(RadioDirectoryMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                }
+                Text("仅改变浏览目录；切换模式不会停止当前电台，也不会替换切台队列。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if mode == .global {
+                Section("全球目录筛选") { RadioGlobalFilters() }
+                Section {
+                    Text("全球目录包含中国电台。仅播放有效 HTTPS 流，不提供明文回退；收藏和最近播放与国内目录独立。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("电台设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .tint(AnheTheme.accent)
+    }
+}
+
+private struct RadioGlobalFilters: View {
+    @AppStorage(RadioBrowser.countryKey) private var country = "CN"
+    @AppStorage(RadioBrowser.languageKey) private var language = "chinese"
+    @AppStorage(RadioBrowser.bitrateKey) private var bitrate = RadioBrowser.Bitrate.all.rawValue
+    @AppStorage(RadioBrowser.genreKey) private var genre = ""
+
+    var body: some View {
+        Picker("国家和地区", selection: $country) {
+            ForEach(RadioBrowser.countries, id: \.code) { Text($0.title).tag($0.code) }
+            if !RadioBrowser.countries.contains(where: { $0.code == country }) { Text(country).tag(country) }
+        }
+        Picker("语言", selection: $language) {
+            ForEach(RadioBrowser.languages, id: \.code) { Text($0.title).tag($0.code) }
+            if !RadioBrowser.languages.contains(where: { $0.code == language }) { Text(language).tag(language) }
+        }
+        Picker("码率", selection: $bitrate) {
+            ForEach(RadioBrowser.Bitrate.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+        }
+        Picker("流派", selection: $genre) {
+            ForEach(RadioBrowser.genres, id: \.code) { Text($0.title).tag($0.code) }
+        }
+    }
+}
+
+private struct GlobalRadioListView: View {
+    @EnvironmentObject private var player: Player
+    @EnvironmentObject private var favorites: RadioFavorites
+    @AppStorage(RadioBrowser.countryKey) private var country = "CN"
+    @AppStorage(RadioBrowser.languageKey) private var language = "chinese"
+    @AppStorage(RadioBrowser.bitrateKey) private var bitrate = RadioBrowser.Bitrate.all.rawValue
+    @AppStorage(RadioBrowser.genreKey) private var genre = ""
+    let route: RadioBrowseRoute
+    @State private var query: String
+    @State private var directory: [RadioStation] = []
+    @State private var loadedFilter: RadioBrowser.Filter?
+    @State private var loading = false
+    @State private var loadingMore = false
+    @State private var failed = false
+    @State private var failedMore = false
+    @State private var cached = false
+    @State private var nextOffset: Int?
+    @State private var reload = 0
+    @State private var moreID: UUID?
+    @State private var tailVisible = false
+    @State private var showFilters = false
+
+    private struct Request: Equatable { let filter: RadioBrowser.Filter; let reload: Int }
+    private var filter: RadioBrowser.Filter {
+        RadioBrowser.Filter(country: country, language: language, bitrate: RadioBrowser.Bitrate(rawValue: bitrate) ?? .all,
+                            name: query, tag: genre).normalized
+    }
+    private var stations: [RadioStation] {
+        if !route.favorites { return directory }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return favorites.globalStations.filter { term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) }
+    }
+
+    init(route: RadioBrowseRoute) {
+        self.route = route
+        _query = State(initialValue: route.query)
+    }
+
+    var body: some View {
+        List {
+            if !route.favorites {
+                Text("全球目录 · 仅支持 HTTPS 直播").font(.footnote).foregroundStyle(.secondary)
+                if loading { ProgressView("正在加载全球电台…") }
+                if failed {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(directory.isEmpty ? "全球目录加载失败" : "更新失败，仍可查看已有电台").foregroundStyle(.secondary)
+                        Button("重试") { reload += 1 }
+                    }
+                } else if cached { Text("已显示内存缓存 · 直播需要联网").font(.footnote).foregroundStyle(.secondary) }
+            }
+            if let problem = favorites.problem { Text(problem).font(.footnote).foregroundStyle(.red) }
+            ForEach(stations) { station in stationRow(station) }
+            if stations.isEmpty && !loading && !failed {
+                Text(route.favorites ? "还没有符合条件的全球收藏" : "没有找到符合条件的全球电台").foregroundStyle(.secondary)
+            }
+            if !route.favorites, nextOffset != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    if loadingMore { ProgressView("正在加载下一页…") }
+                    else {
+                        if failedMore { Text("下一页加载失败，已有电台未更改").font(.footnote).foregroundStyle(.secondary) }
+                        Button(failedMore ? "重试下一页" : "加载更多") { requestMore() }.disabled(loading)
+                    }
+                }
+                .onAppear { tailVisible = true }
+                .onDisappear { tailVisible = false }
+            }
+        }
+        .anheLibraryListStyle()
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索全球电台名称")
+        .onChange(of: query) { value in if value.count > 120 { query = String(value.prefix(120)) } }
+        .navigationTitle(route.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !route.favorites {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { showFilters = true } label: { Label("全球筛选", systemImage: "line.3.horizontal.decrease.circle") }
+                    Button { reload += 1 } label: { Label("刷新全球电台", systemImage: "arrow.clockwise") }.disabled(loading || loadingMore)
+                }
+            }
+        }
+        .sheet(isPresented: $showFilters) {
+            NavigationStack {
+                Form { RadioGlobalFilters() }
+                    .navigationTitle("全球电台筛选").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showFilters = false } } }
+            }.tint(AnheTheme.accent)
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
+            // 只有用户向列表末尾拖动才消费一次自动翻页；出现尾部和请求完成不触发请求。
+            if tailVisible && value.translation.height < -40 && !failedMore { requestMore() }
+        })
+        .task(id: Request(filter: filter, reload: reload)) { await load(force: reload != 0) }
+        .task(id: moreID) { if let token = moreID { await loadMore(token: token) } }
+    }
+
+    private func stationRow(_ station: RadioStation) -> some View {
+        HStack(spacing: 6) {
+            Button { player.playRadio(stations, at: station.id, origin: route.favorites ? .favorites : .directory) } label: {
+                HStack(spacing: 9) {
+                    radioBadge(35, symbol: player.currentRadioStation?.id == station.id ? "play.fill" : "globe")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(station.name).font(.body.weight(.semibold)).lineLimit(3)
+                        Text(station.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        if !station.canPlay { Text("不可播放 · 无可用 HTTPS 直播流").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer(minLength: 0)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(!station.canPlay)
+            RadioFavoriteButton(station: station, tint: AnheTheme.accent)
+        }
+    }
+
+    @MainActor private func load(force: Bool) async {
+        guard !route.favorites else { return }
+        let requested = filter
+        let changed = loadedFilter != requested
+        moreID = nil; loadingMore = false; failedMore = false
+        if changed { directory = []; nextOffset = nil; cached = false }
+        loadedFilter = requested; loading = true; failed = false
+        do {
+            if changed { try await Task.sleep(for: .milliseconds(300)) }
+            try Task.checkCancellation()
+            let cache = GlobalRadioDirectoryCache.shared
+            if let snapshot = await cache.snapshot(for: requested) {
+                try Task.checkCancellation()
+                guard loadedFilter == requested, filter == requested else { return }
+                directory = snapshot.page.stations; nextOffset = snapshot.page.nextOffset; cached = true
+                if !force && snapshot.isFresh() { loading = false; return }
+            }
+            let page = try await RadioBrowser.search(requested)
+            try Task.checkCancellation()
+            await cache.store(page, for: requested)
+            try Task.checkCancellation()
+            guard loadedFilter == requested, filter == requested else { return }
+            directory = page.stations; nextOffset = page.nextOffset; cached = false; loading = false
+        } catch {
+            guard !Task.isCancelled, loadedFilter == requested, filter == requested else { return }
+            loading = false; failed = true
+        }
+    }
+
+    private func requestMore() {
+        guard !route.favorites, !loading, !loadingMore, !failed, nextOffset != nil, loadedFilter == filter else { return }
+        loadingMore = true; moreID = UUID()
+    }
+
+    @MainActor private func loadMore(token: UUID) async {
+        guard !route.favorites, let offset = nextOffset, let requested = loadedFilter, requested == filter else { return }
+        failedMore = false
+        do {
+            let cache = GlobalRadioDirectoryCache.shared
+            let page: RadioBrowser.Page
+            if let snapshot = await cache.snapshot(for: requested, offset: offset), snapshot.isFresh() { page = snapshot.page }
+            else {
+                page = try await RadioBrowser.search(requested, offset: offset)
+                try Task.checkCancellation()
+                await cache.store(page, for: requested, offset: offset)
+            }
+            try Task.checkCancellation()
+            guard moreID == token, loadedFilter == requested, filter == requested, nextOffset == offset else { return }
+            var seen = Set(directory.map(\.id))
+            directory += page.stations.filter { seen.insert($0.id).inserted }
+            nextOffset = page.nextOffset; loadingMore = false
+        } catch {
+            guard !Task.isCancelled, moreID == token, loadedFilter == requested, filter == requested else { return }
+            loadingMore = false; failedMore = true
+        }
+    }
+}
+
 struct RadioMiniBar: View {
     @EnvironmentObject private var player: Player
     let station: RadioStation
@@ -377,7 +629,7 @@ private struct RadioFavoriteButton: View {
     let tint: Color
 
     var body: some View {
-        let saved = favorites.contains(station.id)
+        let saved = favorites.contains(station.id, global: station.isGlobal)
         Button { favorites.toggle(station) } label: {
             Image(systemName: saved ? "star.fill" : "star")
                 .font(.body.weight(.medium)).foregroundStyle(tint)

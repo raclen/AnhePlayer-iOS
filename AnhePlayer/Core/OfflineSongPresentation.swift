@@ -7,17 +7,25 @@ struct OfflineSongPresentation: Sendable {
     }
 
     let directory: URL
+    private let lyricsName: String
+    private let artworkName: String
     private static let lyricsLimit = 512 * 1024
     private static let artworkLimit = 2 * 1024 * 1024
 
+    init(directory: URL, matched: Bool = false) {
+        self.directory = directory
+        lyricsName = matched ? "matched-lyrics.json" : "lyrics.json"
+        artworkName = matched ? "matched-cover.jpg" : "cover.jpg"
+    }
+
     func lyrics() -> SongLyrics? {
-        guard let data = read("lyrics.json", limit: Self.lyricsLimit),
+        guard let data = read(lyricsName, limit: Self.lyricsLimit),
               let lyrics = try? JSONDecoder().decode(SongLyrics.self, from: data), Self.validLyrics(lyrics) else { return nil }
         return lyrics
     }
 
     func artwork() -> Data? {
-        guard let data = read("cover.jpg", limit: Self.artworkLimit), SongArtworkImage.source(data, maxDimension: 640) != nil else { return nil }
+        guard let data = read(artworkName, limit: Self.artworkLimit), SongArtworkImage.source(data, maxDimension: 640) != nil else { return nil }
         return data
     }
 
@@ -33,30 +41,52 @@ struct OfflineSongPresentation: Sendable {
         // 资料彼此独立；坏数据和写入错误都不能使已保存的音频失效。
         var lyricsSaved = false, artworkSaved = false
         if let fetchedLyrics, Self.validLyrics(fetchedLyrics), let data = try? JSONEncoder().encode(fetchedLyrics) {
-            lyricsSaved = write(data, as: "lyrics.json", limit: Self.lyricsLimit)
+            lyricsSaved = write(data, as: lyricsName, limit: Self.lyricsLimit)
         }
-        if let cover { artworkSaved = write(cover, as: "cover.jpg", limit: Self.artworkLimit) }
+        if let cover { artworkSaved = write(cover, as: artworkName, limit: Self.artworkLimit) }
         return Update(hasLyrics: oldLyrics || lyricsSaved, hasArtwork: oldArtwork || artworkSaved, changed: lyricsSaved || artworkSaved)
+    }
+
+    // 调用方必须先经 offline 传输复取，禁止把在线预览字节直接交给持久化入口。
+    func saveMissing(_ material: SongMetadataMatcher.Material) -> Bool {
+        switch material {
+        case .lyrics(let lyrics):
+            guard Self.validLyrics(lyrics), let data = try? JSONEncoder().encode(lyrics) else { return false }
+            return write(data, as: lyricsName, limit: Self.lyricsLimit, preservingExisting: true)
+        case .artwork(let data):
+            guard let thumbnail = SongArtworkImage.jpegThumbnail(data) else { return false }
+            return write(thumbnail, as: artworkName, limit: Self.artworkLimit, preservingExisting: true)
+        }
     }
 
     private func read(_ name: String, limit: Int) -> Data? {
         let url = directory.appendingPathComponent(name)
-        guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+        guard let folder = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              folder.isDirectory == true, folder.isSymbolicLink != true,
+              let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
               info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, (1...limit).contains(size),
               let reader = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? reader.close() }
-        guard let data = try? reader.read(upToCount: limit + 1), (1...limit).contains(data.count) else { return nil }
+        guard let data = try? reader.read(upToCount: limit + 1), data.count == size else { return nil }
         return data
     }
 
-    private func write(_ data: Data, as name: String, limit: Int) -> Bool {
+    private func write(_ data: Data, as name: String, limit: Int, preservingExisting: Bool = false) -> Bool {
         let url = directory.appendingPathComponent(name)
         guard (1...limit).contains(data.count),
               let info = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
               info.isDirectory == true, info.isSymbolicLink != true,
               (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else { return false }
         do {
-            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            if preservingExisting {
+                let stage = directory.appendingPathComponent(".presentation-\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: stage) }
+                try data.write(to: stage, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                // moveItem 拒绝已有目标，避免保存期间新导入/并发保存的资料被覆盖。
+                try FileManager.default.moveItem(at: stage, to: url)
+            } else {
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
             return true
         } catch { return false }
     }
@@ -65,6 +95,7 @@ struct OfflineSongPresentation: Sendable {
         switch lyrics {
         case .plain(let text): return !text.isEmpty && !text.contains("\0")
         case .timed(let lines):
+            guard lines.count <= 4096 else { return false }
             var previous = 0.0
             for line in lines {
                 guard line.seconds.isFinite, (previous...Double(Int32.max)).contains(line.seconds),

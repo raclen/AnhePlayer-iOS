@@ -210,6 +210,12 @@ private struct SongDetailsView: View {
                 browseRow("专辑", details.album.isEmpty ? "未知专辑" : details.album, target: details.albumTarget)
                 detailRow("来源", details.sourceTitle)
                 detailRow("时长", details.seconds > 0 ? clockText(Double(details.seconds)) : "未知")
+                if let song = details.localSong {
+                    if let genre = song.genre, !genre.isEmpty { detailRow("流派", genre) }
+                    if let year = song.year { detailRow("年份", String(year)) }
+                    if let number = song.trackNumber { detailRow("轨号", String(number)) }
+                    if let number = song.discNumber { detailRow("碟号", String(number)) }
+                }
                 detailRow("媒体 ID", track.id)
             }
             Section("音频副本") {

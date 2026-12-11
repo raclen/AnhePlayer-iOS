@@ -13,11 +13,22 @@ enum PopularPlaylists {
         let categories: [Category]
     }
 
-    static let platforms: [MusicPlatform] = [.kugou, .netease, .qq]
-    private static let transport = Web.session(allowsRedirects: false)
+    struct Page {
+        let items: [PlaylistSearch.Item]
+        let nextOffset: Int?
+        var metadata: [String: PublicCollectionMetadata] = [:]
+
+        init(_ page: PlaylistSearch.Page, metadata: [String: PublicCollectionMetadata] = [:]) {
+            items = page.items; nextOffset = page.nextOffset; self.metadata = metadata
+        }
+    }
+
+    static let platforms: [MusicPlatform] = [.kugou, .netease, .qq, .kuwo]
+    private static let transport = Web.session(allowsRedirects: false, resourceTimeout: 12)
     private typealias Object = [String: Any]
 
     static func categories(_ platform: MusicPlatform, using session: URLSession = transport) async throws -> [Group] {
+        if platform == .kuwo { return try await KuwoPublicDiscovery.categories(using: session) }
         let root: Object
         let groupRows: [Any]?, itemKey: String, groupNameKey: String
         switch platform {
@@ -60,7 +71,7 @@ enum PopularPlaylists {
     }
 
     static func list(_ platform: MusicPlatform, category: Category?, offset: Int,
-                     using session: URLSession = transport) async throws -> PlaylistSearch.Page {
+                     using session: URLSession = transport) async throws -> Page {
         guard platforms.contains(platform) else { throw unsupported(platform) }
         try PlaylistSearch.validate(platform, offset: offset)
         if let category, category.platform != platform { throw PlayerIssue("歌单分类与所选平台不一致。") }
@@ -71,8 +82,9 @@ enum PopularPlaylists {
                 "cat": category?.title ?? "全部", "order": "hot", "offset": String(offset),
                 "limit": String(size), "total": offset == 0 ? "true" : "false"
             ], using: session)
-            return try PlaylistSearch.page(root["playlists"], total: PlaylistSearch.count(root["total"]), platform: platform,
-                                           offset: offset, issue: failure, ended: (root["more"] as? Bool) == false)
+            let page = try PlaylistSearch.page(root["playlists"], total: PlaylistSearch.count(root["total"]), platform: platform,
+                                              offset: offset, issue: failure, ended: (root["more"] as? Bool) == false)
+            return Page(page, metadata: metadata(root["playlists"], platform: platform, idKey: "id"))
         case .qq:
             let id = category?.sourceID ?? "10000000"
             guard PublicPlaylistImport.isID(id) else { throw PlayerIssue("QQ 音乐歌单分类编号无效。") }
@@ -81,12 +93,27 @@ enum PopularPlaylists {
                 "sin": String(offset), "ein": String(offset + size - 1)
             ], using: session)
             guard let data = root["data"] as? Object else { throw failure }
-            return try PlaylistSearch.page(data["list"], total: PlaylistSearch.count(data["sum"]), platform: platform, offset: offset, issue: failure)
+            let page = try PlaylistSearch.page(data["list"], total: PlaylistSearch.count(data["sum"]), platform: platform, offset: offset, issue: failure)
+            return Page(page, metadata: metadata(data["list"], platform: platform, idKey: "dissid"))
         case .kugou:
             // 和安卓版一样用公开歌单搜索呈现酷狗热门内容，不把标签 ID 当歌单 ID。
-            return try await PlaylistSearch.search(category?.title ?? "热门", platform: .kugou, offset: offset, using: session)
-        case .kuwo, .qishui: throw unsupported(platform)
+            return Page(try await PlaylistSearch.search(category?.title ?? "热门", platform: .kugou, offset: offset, using: session))
+        case .kuwo: return try await KuwoPublicDiscovery.playlists(category: category, offset: offset, using: session)
+        case .qishui: throw unsupported(platform)
         }
+    }
+
+    private static func metadata(_ value: Any?, platform: MusicPlatform, idKey: String) -> [String: PublicCollectionMetadata] {
+        var result: [String: PublicCollectionMetadata] = [:]
+        for row in (value as? [Object] ?? []).prefix(PlaylistSearch.pageSize) {
+            if let id = KuwoPublicDiscovery.identifier(row[idKey]), result["\(platform.rawValue)_\(id)"] == nil {
+                var item = row
+                // QQ 分类列表用 imgurl，网易云用 coverImgUrl。
+                if item["pic"] == nil { item["pic"] = row["imgurl"] }
+                result["\(platform.rawValue)_\(id)"] = .parse(item, platform: platform)
+            }
+        }
+        return result
     }
 
     private static func get(_ platform: MusicPlatform, _ path: String, _ query: [String: String] = [:], using session: URLSession) async throws -> Object {

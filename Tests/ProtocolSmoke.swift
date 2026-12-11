@@ -285,6 +285,8 @@ private final class OfflineAudioFixture: URLProtocol {
         var headers = ["Content-Type": "application/octet-stream", "Content-Length": "\(audio.count)"]
         switch url.path {
         case "/first", "/second": break
+        case "/expired":
+            status = 403; body = Data("expired".utf8); headers["Content-Length"] = "\(body.count)"
         case "/no-store": headers["Cache-Control"] = "private, no-store"
         case "/partial": status = 206; headers["Content-Range"] = "bytes 0-\(audio.count - 1)/\(audio.count + 1)"
         case "/short-body": headers["Content-Length"] = "\(audio.count + 10)"
@@ -300,6 +302,47 @@ private final class OfflineAudioFixture: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+private final class GlobalRadioFixture: URLProtocol {
+    static let secureID = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
+    static let insecureID = UUID(uuidString: "11111111-2222-4333-8444-555555555556")!
+    static let stream = "https://fixture.radio.net/listen.m3u8?sig=not-stored"
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url, url.scheme == "https", url.host?.hasSuffix(".api.radio-browser.info") == true,
+              request.value(forHTTPHeaderField: "Cookie") == nil, request.value(forHTTPHeaderField: "Authorization") == nil else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        let first: [String: Any] = ["stationuuid": Self.secureID.uuidString, "name": "全球测试台",
+            "country": "日本", "language": "日语", "lastcheckok": 1, "url_resolved": Self.stream, "bitrate": 320]
+        let second: [String: Any] = ["stationuuid": Self.insecureID.uuidString, "name": "明文台",
+            "lastcheckok": 1, "url": Self.stream, "url_resolved": "http://fixture.radio.net/direct"]
+        let rows: [[String: Any]]
+        switch url.path {
+        case "/json/stations/search":
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard query.contains(.init(name: "countrycode", value: "JP")), query.contains(.init(name: "language", value: "japanese")),
+                  query.contains(.init(name: "bitrateMin", value: "320")), query.contains(.init(name: "name", value: "测试")) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+            }
+            if query.contains(.init(name: "offset", value: "0")) {
+                rows = [first, second] + Array(repeating: first, count: RadioBrowser.pageSize - 2)
+            } else { rows = [] }
+        case "/json/stations/byuuid/\(Self.secureID.uuidString.lowercased())": rows = [first]
+        case "/json/stations/byuuid/\(Self.insecureID.uuidString.lowercased())": rows = [second]
+        default: client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: rows) else { return }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
 }
 
 private final class OfflinePresentationFixture: URLProtocol {
@@ -401,8 +444,12 @@ enum ProtocolSmoke {
     static func main() async throws {
         checkPlaybackOrder()
         checkOnlineMusicProgress()
+        checkExpiredAudioLink()
+        try checkQQMusicCredentialScope()
         try checkAudioEffectsSettings()
         try await NeteaseRecommendationsSmoke.run()
+        try await NeteaseMyPlaylistsSmoke.run()
+        try await LocalMusicShardSmoke.run()
         checkPlaybackQueueEditing()
         checkListOrdering()
         checkSongDetails()
@@ -449,6 +496,7 @@ enum ProtocolSmoke {
         try await checkPlaylistSearch()
         try await checkPublicCharts(bridge: bridgeURL)
         try await checkPopularPlaylists()
+        try checkKuwoPublicDiscovery()
         try await checkRadioCatalog(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalMusic(mp3: file("Tests/fixtures/local/tagged.mp3"), flac: file("Tests/fixtures/local/sample.flac"),
                                   m4a: file("AnhePlayer/Resources/dawn.m4a"), withArtwork: file("Tests/fixtures/local/embedded-cover.mp3"),
@@ -527,10 +575,13 @@ enum ProtocolSmoke {
         // 走真实音源回调、下载状态和发布流程，而不使用真实的外部服务。
         let script = temp.appendingPathComponent("offline-fixture.js")
         try Data("""
-            let attempts = 0;
+            const attempts = Object.create(null);
             lx.on(lx.EVENT_NAMES.request, ({ info }) => {
                 const id = info.musicInfo.meta.songId;
-                const path = id === 'retry' && attempts++ === 0 ? 'no-store' : 'second';
+                const count = attempts[id] = (attempts[id] || 0) + 1;
+                const path = id === 'retry' && count === 1 ? 'no-store'
+                    : (id === 'expired' && count === 1) || (id === 'expired-twice' && count <= 2) ? 'expired'
+                    : 'second';
                 return `https://offline.fixture.invalid/${path}?sig=do-not-persist`;
             });
             lx.send(lx.EVENT_NAMES.inited, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } });
@@ -673,6 +724,17 @@ enum ProtocolSmoke {
         let removedSystemCover = await localPresentation.systemArtwork(for: second)
         precondition(removedSystemCover == nil)
         precondition(LocalPlaylists(storageURL: playlistURL).lists[0].tracks == restoredPlaylist)
+
+        let expired = fixtureTrack("expired"), expiredTwice = fixtureTrack("expired-twice")
+        precondition(downloader.start(expired))
+        try await waitForDownload()
+        precondition(downloader.failure == nil && files.address(for: expired) != nil)
+        precondition(downloader.start(expiredTwice))
+        try await waitForDownload()
+        precondition(downloader.failure?.track == expiredTwice && downloader.failure?.message.contains("已失效") == true)
+        precondition(files.address(for: expiredTwice) == nil)
+        let leftover = try fm.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(".pending-") }
+        precondition(leftover.isEmpty)
         print("离线下载：单曲互斥、取消和重试；离线歌单：保序筛选、仅使用本地副本与队列恢复验证通过")
         print("离线歌词与封面：下载时保存、补齐不重下音频、尊重 no-store、无网读取及随副本清理通过")
     }
@@ -1191,10 +1253,14 @@ enum ProtocolSmoke {
         let file = temp.appendingPathComponent("电台.json")
         let favorites = RadioFavorites(storageURL: file)
         let legacy = RadioStation(id: UUID(), name: "旧收藏", country: "中国", language: "中文", codec: "MP3", bitrate: 128)
-        favorites.toggle(legacy); favorites.toggle(station)
+        if let change = try favorites.prepareBackupWrite([legacy]) { try WebDAVLocalWrite.apply([change]) }
+        favorites.toggle(station)
         let restarted = RadioFavorites(storageURL: file)
         let legacyOnly = try restarted.backupStations()
-        precondition(restarted.stations == [station, legacy] && legacyOnly == [legacy] && !legacy.canPlay)
+        precondition(restarted.stations(for: .domestic) == [station] && restarted.stations(for: .global) == [legacy] && legacyOnly == [legacy])
+        restarted.toggle(legacy)
+        let afterHidingLegacy = try restarted.backupStations()
+        precondition(restarted.stations(for: .global).isEmpty && afterHidingLegacy == [legacy])
         if let change = try restarted.prepareBackupWrite([]) { try WebDAVLocalWrite.apply([change]) }
         precondition(RadioFavorites(storageURL: file).stations == [station])
         let domesticFile = file.appendingPathExtension("domestic")
@@ -1217,6 +1283,35 @@ enum ProtocolSmoke {
             precondition(RadioRecentHistory.restore(networkHistory).first?.station == channel)
         }
 
+        let globalConfig = URLSessionConfiguration.ephemeral; globalConfig.protocolClasses = [GlobalRadioFixture.self]
+        let globalSession = URLSession(configuration: globalConfig); defer { globalSession.invalidateAndCancel() }
+        let filter = RadioBrowser.Filter(country: "jp", language: " JAPANESE ", bitrate: .max, name: " 测试 ")
+        let globalPage = try await RadioBrowser.search(filter, using: globalSession)
+        precondition(globalPage.stations.map(\.id) == [GlobalRadioFixture.secureID, GlobalRadioFixture.insecureID])
+        precondition(globalPage.stations[0].isGlobal && globalPage.stations[0].canPlay && !globalPage.stations[1].canPlay)
+        precondition(globalPage.nextOffset == RadioBrowser.pageSize && globalPage.canCache)
+        let more = try await RadioBrowser.search(filter, offset: globalPage.nextOffset!, using: globalSession)
+        precondition(more.stations.isEmpty && more.nextOffset == nil)
+        let globalAddress = try await RadioCatalog.resolve(globalPage.stations[0].track, using: globalSession)
+        precondition(globalAddress.url.absoluteString == GlobalRadioFixture.stream)
+        do {
+            _ = try await RadioCatalog.resolve(globalPage.stations[1].track, using: globalSession)
+            preconditionFailure("全球直播不回退到明文地址")
+        } catch is PlayerIssue {}
+        let globalHistory = RadioRecentHistory.record(globalPage.stations[0], in: [], at: now)
+        let globalHistoryData = try JSONEncoder().encode(globalHistory)
+        precondition(RadioRecentHistory.restore(globalHistoryData).isEmpty)
+        precondition(RadioRecentHistory.restore(globalHistoryData, global: true) == globalHistory)
+        let globalFavoritesFile = temp.appendingPathComponent("global.json")
+        let globalFavorites = RadioFavorites(storageURL: globalFavoritesFile)
+        globalFavorites.toggle(globalPage.stations[0])
+        let loadedGlobalFavorites = RadioFavorites(storageURL: globalFavoritesFile)
+        let globalBackup = try loadedGlobalFavorites.backupStations()
+        precondition(loadedGlobalFavorites.stations(for: .domestic).isEmpty && globalBackup.isEmpty)
+        precondition(loadedGlobalFavorites.stations(for: .global) == [globalPage.stations[0]])
+        let storedGlobal = try String(contentsOf: globalFavoritesFile.appendingPathExtension("global"), encoding: .utf8)
+        precondition(!storedGlobal.contains("fixture.radio.net") && !storedGlobal.contains("sig="))
+
         let library = ListeningLibrary(storageURL: temp.appendingPathComponent("音乐.json"))
         let musicQueue = ListeningLibrary.QueueSnapshot(tracks: Track.samples, index: 1, seconds: 3.5)
         precondition(library.storeQueue(musicQueue))
@@ -1227,6 +1322,7 @@ enum ProtocolSmoke {
     }
 
     private static func checkPopularPlaylists() async throws {
+        precondition(PopularPlaylists.platforms == [.kugou, .netease, .qq, .kuwo])
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
         let wyGroups = try await PopularPlaylists.categories(.netease, using: session)
@@ -1253,10 +1349,33 @@ enum ProtocolSmoke {
         print("热门歌单：三平台分类、全部分类、分页与公开歌单预览通过")
     }
 
+    private static func checkKuwoPublicDiscovery() throws {
+        let request = try KuwoPublicDiscovery.chartRequest(id: "00501", offset: 50, now: 1_760_000_000_000)
+        let parts = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+        precondition(parts.scheme == "https" && parts.host == "wbd.kuwo.cn" && parts.path == "/api/bd/bang/bang_info")
+        let names = Set((parts.queryItems ?? []).map(\.name))
+        precondition(names == ["data", "time", "appId", "sign"] && request.value(forHTTPHeaderField: "Cookie") == nil)
+        let item = PublicCharts.Item(platform: .kuwo, sourceID: "501", title: "酷我测试榜", subtitle: "", artwork: nil)
+        let rows: [Any] = [NSNull(), ["id": "9007199254740993", "name": "曲目甲", "artist": "作者", "duration": "215"],
+                           ["id": "9007199254740993", "name": "重复曲目"]]
+        let page = try KuwoPublicDiscovery.chartPage(rows, total: 120, item: item, offset: 50)
+        precondition(page.tracks.map(\.sourceId) == ["9007199254740993"] && page.tracks.first?.source == "kw")
+        precondition(page.tracks.first?.seconds == 215 && page.metadata.ranks["kw_9007199254740993"] == 52 && page.nextOffset == 100)
+        let categories = try KuwoPublicDiscovery.categoryGroups(["data": [["name": "语种", "data": [
+            ["id": "00501", "name": "华语", "digest": "10000"], ["id": "502", "name": "不支持的类型", "digest": "1"]
+        ]]]])
+        precondition(categories.count == 1 && categories[0].categories.map(\.sourceID) == ["501"])
+        do {
+            _ = try KuwoPublicDiscovery.decodeChart(Data("不是榜单".utf8))
+            preconditionFailure("损坏的酷我响应不得被当成空榜单")
+        } catch is PlayerIssue {}
+        print("酷我公开发现：独立榜单请求、字符串曲目身份、原始名次与分类验证通过")
+    }
+
     private static func checkPublicCharts(bridge: URL) async throws {
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FixtureProtocol.self]
         let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
-        precondition(PublicCharts.platforms == [.kugou, .netease, .qq])
+        precondition(PublicCharts.platforms == [.kugou, .netease, .qq, .kuwo])
         let wy = try await PublicCharts.list(.netease, using: session)
         let tx = try await PublicCharts.list(.qq, using: session)
         let kg = try await PublicCharts.list(.kugou, using: session)
@@ -2394,6 +2513,7 @@ enum ProtocolSmoke {
     private static func checkOnlineMusicProgress() {
         let attempt = UUID()
         var starting = OnlineMusicPlaybackProgress(attemptID: attempt, now: 0, position: 0)
+        precondition(starting.linkRetryDeadline == 18)
         precondition(starting.sample(now: 17.9, position: 0, seeking: false) == nil)
         precondition(!starting.hasConfirmedProgress && starting.lastProgressPosition == nil)
         precondition(starting.sample(now: 18, position: 0, seeking: false) == .startup)
@@ -2413,11 +2533,13 @@ enum ProtocolSmoke {
         precondition(playing.sample(now: 2, position: 120.1, seeking: false) == nil && !playing.hasConfirmedProgress)
         precondition(playing.sample(now: 3, position: 120.25, seeking: false) == nil && playing.hasConfirmedProgress)
         precondition(playing.lastProgressPosition == 120.25)
+        precondition(playing.linkRetryDeadline == 28)
         precondition(playing.sample(now: 27.9, position: 120.25, seeking: false) == nil)
         precondition(playing.sample(now: 28, position: 120.25, seeking: false) == .stalled)
 
         var seeking = OnlineMusicPlaybackProgress(attemptID: attempt, now: 0, position: 0)
         precondition(seeking.sample(now: 1, position: 90, seeking: true) == nil)
+        precondition(seeking.linkRetryDeadline == nil)
         precondition(seeking.sample(now: 2, position: 90, seeking: false) == nil)
         precondition(!seeking.hasConfirmedProgress && seeking.lastProgressPosition == nil)
         precondition(seeking.sample(now: 19.9, position: 90, seeking: false) == nil)
@@ -2449,6 +2571,42 @@ enum ProtocolSmoke {
         precondition(PlaybackItemFailureOwnership.accepts(nextAttempt, current: nextAttempt, lastActive: attempt))
         precondition(PlaybackItemFailureOwnership.accepts(nextAttempt, current: nil, lastActive: nextAttempt))
         print("在线音乐起播/无进展/seek 有界检测、真实时间推进、暂停恢复和迟到失败归属：通过")
+    }
+
+    private static func checkExpiredAudioLink() {
+        for status in [401, 403, 410] { precondition(ExpiredAudioLink.canRefresh(httpStatus: status)) }
+        for status in [200, 404, 407, 408, 429, 500, -1011] { precondition(!ExpiredAudioLink.canRefresh(httpStatus: status)) }
+        precondition(ExpiredAudioLink.confirmsNativeFailure(status: -12660, domain: "CoreMediaErrorDomain", comment: "HTTP 403: Forbidden"))
+        precondition(ExpiredAudioLink.confirmsNativeFailure(status: -12666, domain: "CoreMediaErrorDomain", comment: "unrecognized http response 410"))
+        precondition(!ExpiredAudioLink.confirmsNativeFailure(status: -12937, domain: "CoreMediaErrorDomain", comment: "Authentication Error"))
+        precondition(!ExpiredAudioLink.confirmsNativeFailure(status: -1001, domain: NSURLErrorDomain, comment: "HTTP 403: Forbidden"))
+        let original = URL(string: "https://offline.fixture.invalid/audio?sig=first#item")!
+        precondition(ExpiredAudioLink.matchesRequest(original, URL(string: "https://offline.fixture.invalid/audio?sig=first")))
+        precondition(!ExpiredAudioLink.matchesRequest(original, URL(string: "https://offline.fixture.invalid/audio?sig=late")))
+        precondition(!ExpiredAudioLink.matchesRequest(original, URL(string: "https://offline.fixture.invalid/chunk?sig=first")))
+        print("直链过期条件：显式 HTTP 状态、请求身份和其他失败不重取验证通过")
+    }
+
+    private static func checkQQMusicCredentialScope() throws {
+        func stub(_ name: String, _ value: String, domain: String, path: String = "/") -> HTTPCookie {
+            HTTPCookie(properties: [.domain: domain, .path: path, .name: name, .value: value, .secure: "TRUE"])!
+        }
+        let endpoint = QQMusicOfficial.profileURLs[0]
+        let q = [stub("qm_keyst", "fixture-key", domain: ".qq.com"),
+                 stub("qqmusic_uin", "123456", domain: ".qq.com"),
+                 stub("login_type", "1", domain: ".qq.com"),
+                 stub("unrelated", "must-be-dropped", domain: ".qq.com"),
+                 stub("qqmusic_key", "must-be-dropped", domain: "qq.com.fixture.invalid")]
+        let candidates = QQMusicCredential.candidates(cookies: q)
+        precondition(candidates.count == 1 && candidates[0].uid == "123456" && candidates[0].loginType == 2)
+        let header = try candidates[0].header(for: endpoint)
+        precondition(header.contains("qm_keyst=fixture-key") && !header.contains("must-be-dropped"))
+        precondition(!String(reflecting: candidates[0]).contains("fixture-key"))
+        let outside = URL(string: "https://qq.com.fixture.invalid/")!
+        precondition((try? candidates[0].header(for: outside)) == nil)
+        let conflicting = q + [stub("qm_keyst", "another-fixture", domain: "c.y.qq.com", path: "/rsc/fcgi-bin")]
+        precondition(QQMusicCredential.candidates(cookies: conflicting).isEmpty)
+        print("QQ 音乐会话：官方地址、白名单、地址间冲突拒绝与凭据脱敏验证通过")
     }
 
     private static func checkSourceCancellation(bridge: String, info: MusicInfo) async throws {

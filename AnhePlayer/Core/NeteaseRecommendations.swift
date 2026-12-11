@@ -125,6 +125,22 @@ struct NeteaseRecommendationsAPI {
         let title, detail: String
         let tracks: [Track]
     }
+    struct MyPlaylist: Identifiable, Equatable {
+        let id, title, creator: String
+        let createdByMe: Bool
+        let songCount: Int?
+    }
+    struct MyPlaylistPage {
+        let items: [MyPlaylist]
+        let nextOffset: Int?
+    }
+    struct MyPlaylistDetail {
+        let id, title: String
+        // 原始位置用于翻页；展示与播放曲目另外按稳定 ID 去重。
+        let songIDs: [String]
+    }
+    static let myPlaylistPageSize = 50
+    static let maximumMyPlaylistOffset = 100_000
     private static let transport = Web.session(allowsRedirects: false)
     private let session: URLSession
     init(session: URLSession? = nil) { self.session = session ?? Self.transport }
@@ -134,6 +150,7 @@ struct NeteaseRecommendationsAPI {
         let encrypted = try NeteaseWeAPI.encrypt(JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]))
         var request = URLRequest(url: URL(string: "https://music.163.com\(endpoint.rawValue)")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "POST"; request.httpBody = NeteaseWeAPI.form(encrypted)
+        request.httpShouldHandleCookies = false
         request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
@@ -145,7 +162,8 @@ struct NeteaseRecommendationsAPI {
     private func post(_ endpoint: Endpoint, _ fields: Object = [:], _ credential: NeteaseCredential? = nil) async throws -> (Object, HTTPURLResponse) {
         let (data, response) = try await Web.read(Self.request(endpoint, fields: fields, credential: credential), using: session) { http in
             if [301, 401].contains(http.statusCode) { throw NeteaseAccountError.expired }
-            guard http.statusCode == 200 else { throw PlayerIssue("网易云请求失败（HTTP \(http.statusCode)），请稍后重试。") }
+            guard http.statusCode == 200, http.url?.scheme == "https", http.url?.host == "music.163.com",
+                  http.url?.path == endpoint.rawValue else { throw PlayerIssue("网易云请求失败（HTTP \(http.statusCode)），请稍后重试。") }
         }
         try Task.checkCancellation()
         guard let root = try JSONSerialization.jsonObject(with: data) as? Object else { throw PlayerIssue("网易云返回了无法识别的数据。") }
@@ -182,6 +200,109 @@ struct NeteaseRecommendationsAPI {
               let id = validID(row["userId"]), let nickname = row["nickname"] as? String,
               !nickname.isEmpty else { throw NeteaseAccountError.expired }
         return .init(id: id, nickname: String(nickname.prefix(100)))
+    }
+
+    func myPlaylists(credential: NeteaseCredential, profile: NeteaseProfile, offset: Int) async throws -> MyPlaylistPage {
+        guard validID(profile.id) != nil else { throw Self.myPlaylistFailure }
+        try Self.checkMyPlaylistOffset(offset)
+        let (root, _) = try await post(.playlists, ["uid": profile.id, "offset": offset,
+                                                  "limit": Self.myPlaylistPageSize, "includeVideo": false], credential)
+        return try Self.myPlaylistPage(root, userID: profile.id, offset: offset)
+    }
+
+    func myPlaylistDetail(_ id: String, credential: NeteaseCredential) async throws -> MyPlaylistDetail {
+        guard validID(id) != nil else { throw Self.myPlaylistFailure }
+        let (root, _) = try await post(.detail, ["id": id, "n": 1, "s": 0], credential)
+        return try Self.myPlaylistDetail(root, id: id)
+    }
+
+    static func myPlaylistSongsRequest(_ ids: [String], credential: NeteaseCredential) throws -> URLRequest {
+        guard !ids.isEmpty, ids.count <= myPlaylistPageSize, ids.allSatisfy({ validID($0) != nil }) else { throw myPlaylistFailure }
+        var seen = Set<String>()
+        let unique = ids.filter { seen.insert($0).inserted }
+        var parts = URLComponents(string: "https://music.163.com/api/song/detail/")!
+        parts.queryItems = [.init(name: "ids", value: "[\(unique.joined(separator: ","))]")]
+        guard let url = parts.url else { throw myPlaylistFailure }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpShouldHandleCookies = false
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+        request.setValue("https://music.163.com", forHTTPHeaderField: "Origin")
+        request.setValue(credential.cookie, forHTTPHeaderField: "Cookie")
+        return request
+    }
+
+    func myPlaylistSongs(_ ids: [String], credential: NeteaseCredential) async throws -> [Track] {
+        if ids.isEmpty { return [] }
+        let request = try Self.myPlaylistSongsRequest(ids, credential: credential)
+        let (data, _) = try await Web.read(request, using: session) { http in
+            if [301, 401].contains(http.statusCode) { throw NeteaseAccountError.expired }
+            guard http.statusCode == 200, http.url?.scheme == "https", http.url?.host == "music.163.com",
+                  http.url?.path == "/api/song/detail/" else { throw Self.myPlaylistFailure }
+        }
+        try Task.checkCancellation()
+        guard let root = try JSONSerialization.jsonObject(with: data) as? Object else { throw Self.myPlaylistFailure }
+        return try Self.myPlaylistSongs(root, ids: ids)
+    }
+
+    static func myPlaylistPage(_ root: Object, userID: String, offset: Int) throws -> MyPlaylistPage {
+        try checkMyPlaylistOffset(offset)
+        try checkMyPlaylistResponse(root)
+        guard validID(userID) != nil, let rows = root["playlist"] as? [Object],
+              let more = root["more"] as? NSNumber, CFGetTypeID(more) == CFBooleanGetTypeID(),
+              !more.boolValue || !rows.isEmpty else { throw myPlaylistFailure }
+        var seen = Set<String>(), items: [MyPlaylist] = []
+        for row in rows {
+            let creator = row["creator"] as? Object
+            guard let id = validID(row["id"]), let owner = validID(creator?["userId"] ?? row["userId"]) else { throw myPlaylistFailure }
+            let title = String((row["name"] as? String ?? "未命名歌单").prefix(200))
+            let count = nonnegativeCount(row["trackCount"])
+            guard row["trackCount"] == nil || count != nil else { throw myPlaylistFailure }
+            if seen.insert(id).inserted {
+                items.append(.init(id: id, title: title.isEmpty ? "未命名歌单" : title,
+                                   creator: String((creator?["nickname"] as? String ?? "").prefix(100)),
+                                   createdByMe: owner == userID, songCount: count))
+            }
+        }
+        // 首屏可能额外附送「我喜欢的音乐」，不能用返回数或去重后数量推进游标。
+        return .init(items: items, nextOffset: more.boolValue ? offset + myPlaylistPageSize : nil)
+    }
+
+    static func myPlaylistDetail(_ root: Object, id: String) throws -> MyPlaylistDetail {
+        try checkMyPlaylistResponse(root)
+        guard validID(id) != nil, let playlist = root["playlist"] as? Object, validID(playlist["id"]) == id,
+              let rows = playlist["trackIds"] as? [Object], rows.count <= 100_000 else { throw myPlaylistFailure }
+        let count = nonnegativeCount(playlist["trackCount"])
+        guard playlist["trackCount"] == nil || count != nil, (count ?? rows.count) <= rows.count else { throw myPlaylistFailure }
+        let ids = try rows.map { row -> String in
+            guard let id = validID(row["id"]) else { throw myPlaylistFailure }; return id
+        }
+        return .init(id: id, title: String((playlist["name"] as? String ?? "我的歌单").prefix(200)), songIDs: ids)
+    }
+
+    static func myPlaylistSongs(_ root: Object, ids: [String]) throws -> [Track] {
+        try checkMyPlaylistResponse(root)
+        guard ids.count <= myPlaylistPageSize, ids.allSatisfy({ validID($0) != nil }),
+              let rows = root["songs"] as? [Object] else { throw myPlaylistFailure }
+        let expected = Set(ids), songs = tracks(rows.filter { validID($0["id"]).map { expected.contains($0) } ?? false })
+        let byID = Dictionary(uniqueKeysWithValues: songs.map { ($0.sourceId, $0) })
+        guard expected.allSatisfy({ byID[$0] != nil }) else { throw myPlaylistFailure }
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }.compactMap { byID[$0] }
+    }
+
+    private static var myPlaylistFailure: PlayerIssue { PlayerIssue("网易云账号歌单数据不完整或暂不可用，请稍后重试。") }
+    private static func checkMyPlaylistResponse(_ root: Object) throws {
+        if [301, 401].contains(root["code"] as? Int ?? 0) { throw NeteaseAccountError.expired }
+        guard root["code"] as? Int == 200 else { throw myPlaylistFailure }
+    }
+    private static func checkMyPlaylistOffset(_ offset: Int) throws {
+        guard (0...maximumMyPlaylistOffset).contains(offset), offset.isMultiple(of: myPlaylistPageSize) else { throw myPlaylistFailure }
+    }
+    private static func nonnegativeCount(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let count = Int(number.stringValue), count >= 0 else { return nil }
+        return count
     }
 
     func collection(_ tab: NeteaseRecommendationTab, credential: NeteaseCredential, profile: NeteaseProfile) async throws -> Collection {
@@ -230,16 +351,28 @@ struct NeteaseRecommendationsAPI {
             guard let id = validID(song["id"]), seen.insert(id).inserted,
                   var track = NeteaseCatalog.track(from: song) else { return nil }
             // 只给既有音源传普通网易云元数据；授权和推荐响应从不进入 sourceData。
-            if var info = track.sourceData, let album = (song["al"] ?? song["album"]) as? Object,
-               let text = album["picUrl"] as? String, let artwork = PublicCharts.artworkURL(text, platform: .netease) {
+            if var info = track.sourceData {
+                let album = (song["al"] ?? song["album"]) as? Object
+                let artwork = (album?["picUrl"] as? String).flatMap(Self.publicArtwork)
                 let old = info.meta
                 info = MusicInfo(id: info.id, songmid: info.songmid, name: info.name, singer: info.singer, source: info.source, interval: info.interval,
-                                 musicId: info.musicId, meta: .init(songId: old.songId, albumName: old.albumName, albumId: old.albumId,
-                                                                 qualitys: old.qualitys, _qualitys: old._qualitys, picUrl: artwork.absoluteString))
+                                 musicId: info.musicId, meta: .init(songId: old.songId, albumName: old.albumName, albumId: validID(old.albumId),
+                                                                 qualitys: old.qualitys, _qualitys: old._qualitys, picUrl: artwork?.absoluteString))
                 track = Track(source: track.source, sourceId: track.sourceId, title: track.title, artist: track.artist, seconds: track.seconds, sourceData: info)
             }
             return track
         }
+    }
+
+    private static func publicArtwork(_ text: String) -> URL? {
+        guard let url = PublicCharts.artworkURL(text, platform: .netease),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        // 封面只保留公开图片与已知尺寸参数，拒绝可能携带私有授权的任意查询字段。
+        if let query = parts.queryItems, !query.isEmpty {
+            guard query.count == 1, query[0].name == "param", let size = query[0].value,
+                  size.range(of: "^[0-9]{1,4}y[0-9]{1,4}$", options: .regularExpression) != nil else { return nil }
+        }
+        return url
     }
 
     private static func radar(in rows: [Object]) -> Object? {

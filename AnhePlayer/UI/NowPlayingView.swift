@@ -1,6 +1,46 @@
 import SwiftUI
 import UIKit
 
+enum LyricsFontSize {
+    static let preferenceKey = "player-lyrics-font-size"
+    static let defaultValue = 22
+    static let range = 14...44
+
+    static func clamped(_ value: Int) -> Int { min(range.upperBound, max(range.lowerBound, value)) }
+}
+
+struct LyricsFontSizeControl: View {
+    @Binding var size: Int
+
+    var body: some View {
+        let current = LyricsFontSize.clamped(size)
+        HStack(spacing: 8) {
+            step(-2, symbol: "minus", label: "减小歌词字号", current: current)
+            Text("歌词字号 \(current)")
+                .font(.footnote.weight(.medium)).monospacedDigit()
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("歌词字号 \(current) 点")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: size = LyricsFontSize.clamped(current + 2)
+                    case .decrement: size = LyricsFontSize.clamped(current - 2)
+                    @unknown default: break
+                    }
+                }
+            step(2, symbol: "plus", label: "增大歌词字号", current: current)
+        }
+    }
+
+    private func step(_ amount: Int, symbol: String, label: String, current: Int) -> some View {
+        let next = LyricsFontSize.clamped(current + amount)
+        return Button { size = next } label: {
+            Image(systemName: symbol).font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(label).disabled(next == current)
+    }
+}
+
 struct PlayerBar: View {
     @EnvironmentObject private var player: Player
     let track: Track
@@ -87,8 +127,10 @@ struct NowPlayingView: View {
     @AppStorage(SongMetadataMatcher.Kind.lyrics.preferenceKey) private var autoLyrics = false
     @AppStorage(SongMetadataMatcher.Kind.artwork.preferenceKey) private var autoArtwork = false
     @AppStorage("player-show-lyrics") private var showLyrics = false
+    @AppStorage(LyricsFontSize.preferenceKey) private var lyricsFontSize = LyricsFontSize.defaultValue
     @StateObject private var lyricsState = PlaybackLyricsState()
-    @ScaledMetric(relativeTo: .title3) private var previewHeight: CGFloat = 69
+    @ScaledMetric(relativeTo: .title2) private var fullLyricsBaseSize: CGFloat = 22
+    @ScaledMetric(relativeTo: .subheadline) private var previewLyricsBaseSize: CGFloat = 18
     @State private var draftPosition: Double?
     @State private var showQueue = false
     @State private var showAudioEffects = false
@@ -98,6 +140,14 @@ struct NowPlayingView: View {
     @State private var playlistName = ""
     @State private var playlistTrack: Track?
     @State private var showCreatePlaylist = false
+    @State private var removeLocalCopy: Track?
+
+    private var lyricsScale: CGFloat {
+        CGFloat(LyricsFontSize.clamped(lyricsFontSize)) / CGFloat(LyricsFontSize.defaultValue)
+    }
+
+    private var previewLyricsSize: CGFloat { previewLyricsBaseSize * lyricsScale }
+    private var previewHeight: CGFloat { max(54, ceil(previewLyricsSize * 1.28) * 3) }
 
     private var canMatch: Bool {
         guard !player.offlineOnly, let track = player.current, SongMetadataMatcher.supports(track) else { return false }
@@ -144,6 +194,14 @@ struct NowPlayingView: View {
             Button("创建") { playlists.create(playlistName, with: playlistTrack); playlistTrack = nil }
             Button("取消", role: .cancel) { playlistTrack = nil }
         }
+        .confirmationDialog("移除应用副本？", isPresented: Binding(
+            get: { removeLocalCopy != nil }, set: { if !$0 { removeLocalCopy = nil } }
+        ), titleVisibility: .visible, presenting: removeLocalCopy) { track in
+            Button("移除副本", role: .destructive) { localMusic.removeCopies([track], player: player) }
+            Button("取消", role: .cancel) {}
+        } message: { track in
+            Text("仅移除《\(track.title)》的应用副本和队列项，不删除「文件」里的原件，也保留收藏、歌单和历史记录。")
+        }
     }
 
     private func clearMatch() {
@@ -171,9 +229,10 @@ struct NowPlayingView: View {
             ViewThatFits(in: .vertical) {
                 playerLayout(entry, size: size, cover: cover, resolved: resolved, supportsLyrics: supportsLyrics)
                 ScrollView {
-                    playerLayout(entry, size: CGSize(width: size.width, height: max(720, size.height)),
+                    let height = max(size.height, max(720, previewHeight + 470))
+                    playerLayout(entry, size: CGSize(width: size.width, height: height),
                                  cover: cover, resolved: resolved, supportsLyrics: supportsLyrics)
-                        .frame(minHeight: 720)
+                        .frame(minHeight: height)
                 }
             }
             .background { PlaybackAtmosphere(cover: cover, track: track) }
@@ -204,7 +263,9 @@ struct NowPlayingView: View {
         let headerTop = compact ? 12.0 : AppLayout.playerHeaderTop
         let reserved = headerTop + 64 + AppLayout.progressHeight + 72 + 15 + AppLayout.toolbarHeight + 10
         let pageHeight = max(150, size.height - reserved)
-        let coverEdge = max(1, min(size.width - AppLayout.playerInset * 2, pageHeight - previewHeight - AppLayout.coverGap))
+        let shownPreviewHeight = min(previewHeight, max(54, pageHeight * 0.54))
+        let shownPreviewSize = min(previewLyricsSize, floor(shownPreviewHeight / (3 * 1.28)))
+        let coverEdge = max(1, min(size.width - AppLayout.playerInset * 2, pageHeight - shownPreviewHeight - AppLayout.coverGap))
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 PlayerSongHeading(track: entry.track)
@@ -227,26 +288,39 @@ struct NowPlayingView: View {
                     if supportsLyrics {
                         Button { showLyrics = true } label: {
                             PlaybackLyrics(entryID: entry.id, state: lyricsState, preview: true,
-                                           position: draftPosition ?? player.elapsed, openMatch: nil)
-                                .frame(width: coverEdge, height: previewHeight)
+                                            position: draftPosition ?? player.elapsed, textSize: shownPreviewSize, openMatch: nil)
+                                .frame(width: max(coverEdge, size.width - AppLayout.playerInset * 2), height: shownPreviewHeight)
                         }.buttonStyle(.plain).accessibilityLabel("歌词预览，轻点查看完整歌词")
                     } else {
                         Text(entry.track.isRadio ? "电台直播" : "暂无歌词")
-                            .font(.subheadline).foregroundStyle(.secondary).frame(height: previewHeight)
+                            .font(.subheadline).foregroundStyle(.secondary).frame(height: shownPreviewHeight)
                     }
                 }
-                .padding(.top, max(0, (pageHeight - coverEdge - AppLayout.coverGap - previewHeight) * 0.67))
+                .padding(.top, max(0, (pageHeight - coverEdge - AppLayout.coverGap - shownPreviewHeight) * 0.67))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .simultaneousGesture(DragGesture(minimumDistance: 25).onEnded { value in
                     if value.translation.height > 80, value.translation.height > abs(value.translation.width) { dismiss() }
                 })
                 .tag(false)
                 if supportsLyrics {
-                    PlaybackLyrics(entryID: entry.id, state: lyricsState, position: draftPosition ?? player.elapsed,
-                                   openMatch: canMatch ? { openMatch(.lyrics, entry) } : nil)
-                        .id(entry.id)
-                        .padding(.horizontal, AppLayout.playerInset)
-                        .tag(true)
+                    VStack(spacing: 0) {
+                        PlaybackLyrics(entryID: entry.id, state: lyricsState, position: draftPosition ?? player.elapsed,
+                                       textSize: fullLyricsBaseSize * lyricsScale,
+                                       openMatch: canMatch ? { openMatch(.lyrics, entry) } : nil)
+                            .id(entry.id)
+                        HStack(spacing: 4) {
+                            if canMatch, lyricsState.lyrics != nil {
+                                Button { openMatch(.lyrics, entry) } label: {
+                                    Image(systemName: "magnifyingglass").frame(minWidth: 44, minHeight: 44)
+                                }.accessibilityLabel("查找其他歌词")
+                                Spacer(minLength: 0)
+                            }
+                            LyricsFontSizeControl(size: $lyricsFontSize)
+                        }
+                        .foregroundStyle(.white.opacity(0.86))
+                    }
+                    .padding(.horizontal, AppLayout.playerInset)
+                    .tag(true)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -269,7 +343,7 @@ struct NowPlayingView: View {
         .frame(maxWidth: .infinity)
         .buttonStyle(.plain)
         .overlay(alignment: .bottom) {
-            if let problem = player.problem ?? (entry.track.isRadio ? favorites.problem : listening.problem) {
+            if let problem = player.problem ?? (entry.track.isRadio ? favorites.problem : (entry.track.isLocal ? localMusic.problem ?? listening.problem : listening.problem)) {
                 Text(problem).font(.caption).foregroundStyle(AnheTheme.color(0xFFBCC6))
                     .padding(8).background(AnheTheme.playerBase, in: RoundedRectangle(cornerRadius: 8))
                     .padding(.horizontal, AppLayout.playerInset).padding(.bottom, 58)
@@ -283,7 +357,7 @@ struct NowPlayingView: View {
 
     @ViewBuilder private func favoriteButton(_ track: Track) -> some View {
         if track.isRadio, let station = player.currentRadioStation {
-            let favorite = favorites.contains(station.id)
+            let favorite = favorites.contains(station.id, global: station.isGlobal)
             PlayerControl(symbol: favorite ? "star.fill" : "star", label: favorite ? "取消收藏电台" : "收藏电台",
                           emphasis: .header, highlighted: favorite) { favorites.toggle(station) }
         } else {
@@ -338,6 +412,11 @@ struct NowPlayingView: View {
                     Button(showLyrics ? "显示封面" : "显示歌词") { showLyrics.toggle() }
                         .disabled(!SongMetadataMatcher.supports(entry.track))
                     if canFindArtwork { Button("查找封面") { openMatch(.artwork, entry) } }
+                    if entry.track.isLocal, localMusic.songs.contains(where: { $0.track.id == entry.track.id }) {
+                        Button(role: .destructive) { removeLocalCopy = entry.track } label: {
+                            Label("移除应用副本", systemImage: "trash")
+                        }.disabled(localMusic.busy)
+                    }
                 }
                 Divider()
                 Button("收起播放器") { dismiss() }
@@ -360,7 +439,7 @@ private struct PlayerSongHeading: View {
             Button {
                 if let target = details.albumTarget { open?(SongPage(.browse(target))) }
             } label: {
-                Text(track.title).font(.title2.weight(.semibold)).lineLimit(1).foregroundStyle(.white)
+                Text(details.title).font(.title2.weight(.semibold)).lineLimit(1).foregroundStyle(.white)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.disabled(details.albumTarget == nil)
             if details.artists.count > 1 {
@@ -368,11 +447,11 @@ private struct PlayerSongHeading: View {
                     ForEach(details.artists, id: \.self) { name in
                         if let target = details.artistTarget(name) { Button(name) { open?(SongPage(.browse(target))) } }
                     }
-                } label: { artistLabel }
+                    } label: { artistLabel(details.artist) }
             } else {
                 Button {
                     if let name = details.artists.first, let target = details.artistTarget(name) { open?(SongPage(.browse(target))) }
-                } label: { artistLabel }
+                } label: { artistLabel(details.artist) }
                     .disabled(details.artists.first.flatMap { details.artistTarget($0) } == nil)
             }
             if player.loading { Text(track.isRadio ? "正在连接电台…" : "正在准备播放…").font(.caption).foregroundStyle(.secondary) }
@@ -380,8 +459,8 @@ private struct PlayerSongHeading: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var artistLabel: some View {
-        Text(track.artist.isEmpty ? "未知歌手" : track.artist).font(.subheadline).lineLimit(1)
+    private func artistLabel(_ artist: String) -> some View {
+        Text(artist.isEmpty ? "未知歌手" : artist).font(.subheadline).lineLimit(1)
             .foregroundStyle(.white.opacity(0.6)).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -741,8 +820,9 @@ private struct PlaybackLyrics: View {
     @ObservedObject var state: PlaybackLyricsState
     var preview = false
     let position: Double
+    let textSize: CGFloat
     let openMatch: (() -> Void)?
-    @ScaledMetric(relativeTo: .title3) private var lineHeight: CGFloat = 23
+    private var lineHeight: CGFloat { ceil(textSize * 1.28) }
 
     var body: some View {
         Group {
@@ -761,7 +841,7 @@ private struct PlaybackLyrics: View {
                 case .timed(let lines): syncedLines(lines, active: lyrics.activeIndex(at: position))
                 case .plain(let text):
                     ScrollView {
-                        Text(text).font(.title2.weight(.semibold))
+                        Text(text).font(.system(size: textSize, weight: .semibold))
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
                     }
                 }
@@ -786,14 +866,14 @@ private struct PlaybackLyrics: View {
                     ForEach(-1...1, id: \.self) { offset in
                         let index = active + offset
                         Text(lines.indices.contains(index) ? lines[index].text : " ")
-                            .font(.system(size: 18, weight: offset == 0 ? .semibold : .regular))
+                            .font(.system(size: textSize, weight: offset == 0 ? .semibold : .regular))
                             .foregroundStyle(.white.opacity(offset == 0 ? 1 : 0.45))
                             .lineLimit(1).frame(height: lineHeight)
                     }
                 }
             case .plain(let text):
                 Text(text.split(whereSeparator: \.isNewline).prefix(3).joined(separator: "\n"))
-                    .font(.subheadline).lineLimit(3).multilineTextAlignment(.center)
+                    .font(.system(size: textSize)).lineLimit(3).multilineTextAlignment(.center)
             }
         } else {
             Text(state.failed ? "歌词暂不可用，轻点查看" : "暂无歌词，轻点查看")
@@ -808,7 +888,7 @@ private struct PlaybackLyrics: View {
                     ForEach(lines.indices, id: \.self) { position in
                         Button { player.seek(to: lines[position].seconds, entryID: entryID) } label: {
                             Text(lines[position].text)
-                                .font(.title2.weight(position == active ? .bold : .semibold))
+                                .font(.system(size: textSize, weight: position == active ? .bold : .semibold))
                                 .foregroundStyle(.white.opacity(position == active ? 1 : (contrast == .increased ? 0.86 : 0.56)))
                                 .padding(.vertical, 7)
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

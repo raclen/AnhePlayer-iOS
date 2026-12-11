@@ -51,7 +51,7 @@ actor RadioDirectoryCache {
             read = decoded.filter { key, snapshot in
                 let stations = snapshot.stations
                 return (key == 0 || RadioCatalog.Category(rawValue: key) != nil) && stations.count <= RadioCatalog.directoryLimit &&
-                    stations.allSatisfy(\.canPlay) && Set(stations.map(\.id)).count == stations.count
+                    stations.allSatisfy({ !$0.isGlobal && $0.canPlay }) && Set(stations.map(\.id)).count == stations.count
             }
         }
         entries = read
@@ -61,6 +61,32 @@ actor RadioDirectoryCache {
     private func location() -> URL? {
         storageURL ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("DomesticRadioDirectory-v1.json")
+    }
+}
+
+// 全球目录只做有界内存缓存，不将检索原文、原始响应或直播 URL 写到磁盘。
+actor GlobalRadioDirectoryCache {
+    static let shared = GlobalRadioDirectoryCache()
+    struct Snapshot: Sendable {
+        let page: RadioBrowser.Page
+        let savedAt: Date
+        func isFresh(at now: Date = .now) -> Bool { (0..<RadioDirectoryCache.freshness).contains(now.timeIntervalSince(savedAt)) }
+    }
+    private struct Key: Hashable { let filter: RadioBrowser.Filter; let offset: Int }
+    private var entries: [Key: Snapshot] = [:]
+
+    func snapshot(for filter: RadioBrowser.Filter, offset: Int = 0, at now: Date = .now) -> Snapshot? {
+        guard let saved = entries[Key(filter: filter.normalized, offset: offset)],
+              (0...RadioDirectoryCache.retention).contains(now.timeIntervalSince(saved.savedAt)) else { return nil }
+        return saved
+    }
+
+    func store(_ page: RadioBrowser.Page, for filter: RadioBrowser.Filter, offset: Int = 0, at now: Date = .now) {
+        let key = Key(filter: filter.normalized, offset: offset)
+        entries = entries.filter { (0...RadioDirectoryCache.retention).contains(now.timeIntervalSince($0.value.savedAt)) }
+        guard page.canCache else { entries[key] = nil; return }
+        entries[key] = .init(page: page, savedAt: now)
+        while entries.count > 24, let oldest = entries.min(by: { $0.value.savedAt < $1.value.savedAt })?.key { entries[oldest] = nil }
     }
 }
 struct RadioPlaybackRecovery {

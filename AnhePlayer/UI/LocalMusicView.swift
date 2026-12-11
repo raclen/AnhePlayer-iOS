@@ -11,7 +11,7 @@ struct LocalMusicView: View {
     @State private var showImporter = false
     @State private var choosingFolder = false
     @State private var pickerProblem: String?
-    @State private var confirmRemove: LocalSong?
+    @State private var confirmRemove: [Track]?
     let createPlaylist: (Track) -> Void
     var openFavorites: (() -> Void)? = nil
     var openDownloads: (() -> Void)? = nil
@@ -76,7 +76,13 @@ struct LocalMusicView: View {
                 Text(status).font(.subheadline).foregroundStyle(.secondary)
             }
             if selection.isSelecting {
-                TrackSelectionControls(selection: selection, tracks: tracks, visible: visibleSongs.map(\.track))
+                TrackSelectionControls(selection: selection, tracks: tracks, visible: visibleSongs.map(\.track),
+                                       removalTitle: "移除所选副本", remove: { ids in
+                    // 按完整曲库顺序冻结确认快照，包括筛选后隐藏的已选项。
+                    let chosen = tracks.filter { ids.contains($0.id) }
+                    if !chosen.isEmpty { confirmRemove = chosen }
+                })
+                .disabled(library.busy)
             }
             if let grouping {
                 if let selectedGroup, selectedGroup.kind == grouping {
@@ -156,17 +162,15 @@ struct LocalMusicView: View {
             }
         }
         .confirmationDialog("移除应用副本？", isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
-                            titleVisibility: .visible, presenting: confirmRemove) { song in
-            if !player.containsInQueue(song.track) {
-                Button("移除副本", role: .destructive) {
-                    guard !player.containsInQueue(song.track) else { return }
-                    library.remove(song)
-                }
+                            titleVisibility: .visible, presenting: confirmRemove) { chosen in
+            Button(chosen.count == 1 ? "移除副本" : "移除 \(chosen.count) 份副本", role: .destructive) {
+                _ = library.removeCopies(chosen, player: player)
+                confirmRemove = nil
             }
+            .disabled(library.busy || selection.isEnqueuing)
             Button("关闭", role: .cancel) { confirmRemove = nil }
-        } message: { song in
-            if player.containsInQueue(song.track) { Text("请先从播放队列移除《\(song.title)》再删除副本。") }
-            else { Text("不会删除原文件。歌单、收藏和历史里的条目会保留，重新导入同一文件后可再次播放。") }
+        } message: { chosen in
+            Text("将删除 \(chosen.count) 份应用内音频及离线资料；成功删除项会从播放队列移除。不会删除原文件，歌单、收藏和历史引用保留，重新导入相同文件可恢复。")
         }
     }
 
@@ -202,11 +206,11 @@ struct LocalMusicView: View {
                         .disabled(selection.isEnqueuing)
                     } else {
                         SongListRow(track: track, album: song.album, createPlaylist: createPlaylist,
-                                    removeCopy: { confirmRemove = song }, canRemoveCopy: !library.busy) {
+                                    removeCopy: { confirmRemove = [track] }, canRemoveCopy: !library.busy) {
                             if let index = songs.firstIndex(where: { $0.id == song.id }) { player.play(songs.map(\.track), from: index) }
                         }
                         .swipeActions(allowsFullSwipe: false) {
-                            Button(role: .destructive) { confirmRemove = song } label: { Label("移除副本", systemImage: "trash") }
+                            Button(role: .destructive) { confirmRemove = [track] } label: { Label("移除副本", systemImage: "trash") }
                                 .disabled(library.busy)
                         }
                     }
@@ -225,6 +229,15 @@ struct LocalMusicView: View {
                     .disabled(library.busy)
             }
         }
+    }
+}
+
+// Player 位于 UIKit 层；Core/*.swift 的原生协议 smoke 不依赖播放器实现。
+extension LocalMusic {
+    @discardableResult func removeCopies(_ tracks: [Track], player: Player) -> [Track] {
+        let successTracks = removeCopyFiles(tracks)
+        if !successTracks.isEmpty { player.removeLocalCopies(Set(successTracks.map(\.id))) }
+        return successTracks
     }
 }
 

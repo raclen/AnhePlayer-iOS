@@ -17,8 +17,21 @@ enum AppLayout {
 
 enum AppStartPage: String, CaseIterable, Identifiable {
     static let preferenceKey = "startup-page"
-    case localMusic, playlists, charts, popularPlaylists, netease, radio
+    static let neteaseVisibilityKey = "show-netease-recommendations"
+    static let qqVisibilityKey = "show-qq-music-account"
+    static let radioVisibilityKey = "show-radio-module"
+    case localMusic, playlists, charts, popularPlaylists, netease, qq, radio
     var id: Self { self }
+
+    func isVisible(in defaults: UserDefaults) -> Bool {
+        switch self {
+        case .netease: return defaults.object(forKey: Self.neteaseVisibilityKey) as? Bool ?? true
+        case .qq: return defaults.bool(forKey: Self.qqVisibilityKey)
+        case .radio: return defaults.object(forKey: Self.radioVisibilityKey) as? Bool ?? true
+        default: return true
+        }
+    }
+
     var title: String {
         switch self {
         case .localMusic: return "本地音乐"
@@ -26,6 +39,7 @@ enum AppStartPage: String, CaseIterable, Identifiable {
         case .charts: return "排行榜"
         case .popularPlaylists: return "热门歌单"
         case .netease: return "网易云推荐"
+        case .qq: return "QQ 音乐"
         case .radio: return "电台"
         }
     }

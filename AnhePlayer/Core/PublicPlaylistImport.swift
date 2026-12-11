@@ -1,5 +1,19 @@
 import Foundation
 
+struct PublicCollectionMetadata {
+    var artwork: URL? = nil
+    var description: String = ""
+    // 名次对应原始服务端位置，过滤无效项和去重不会让后续名次前移。
+    var ranks: [String: Int] = [:]
+
+    static func parse(_ row: [String: Any], platform: MusicPlatform) -> Self {
+        let cover = ["coverImgUrl", "logo", "pic", "img", "imgurl"].compactMap { row[$0] as? String }
+            .compactMap { PublicCharts.artworkURL($0, platform: platform) }.first
+        let detail = ["description", "desc", "intro", "info"].compactMap { row[$0] as? String }.first ?? ""
+        return .init(artwork: cover, description: MusicText.display(String(detail.prefix(4096))))
+    }
+}
+
 struct OnlineCollectionPage {
     static let size = 50
     static let maximumTracks = 5_000
@@ -7,6 +21,7 @@ struct OnlineCollectionPage {
     let tracks: [Track]
     let total: Int
     let nextOffset: Int?
+    var metadata: PublicCollectionMetadata = .init()
 
     static func validate(_ offset: Int, pageSize: Int = size) throws {
         guard (0..<maximumTracks).contains(offset), offset.isMultiple(of: pageSize) else {
@@ -22,6 +37,7 @@ struct OnlineCollectionPage {
 
 enum PublicPlaylistImport {
     static let limit = 200
+    private static let transport = Web.session(allowsRedirects: false, resourceTimeout: 12)
 
     enum Platform: String, CaseIterable, Identifiable, Hashable {
         case netease, qq, kuwo, kugou
@@ -42,6 +58,7 @@ enum PublicPlaylistImport {
 
     static func load(_ item: PlaylistSearch.Item, using session: URLSession = Web.catalog) async throws -> PlaylistImportPreview {
         guard isID(item.sourceID) else { throw PlayerIssue("歌单 ID 无效。") }
+        let session = session === Web.catalog ? transport : session
         switch item.platform {
         case .netease: return try await NeteasePlaylistImport.load(item.sourceID, using: session)
         case .qq: return try await QQPlaylistImport.load(id: item.sourceID, using: session)
@@ -52,6 +69,7 @@ enum PublicPlaylistImport {
 
     static func browse(_ item: PlaylistSearch.Item, offset: Int, using session: URLSession = Web.catalog) async throws -> OnlineCollectionPage {
         guard isID(item.sourceID) else { throw PlayerIssue("歌单 ID 无效。") }
+        let session = session === Web.catalog ? transport : session
         switch item.platform {
         case .netease: return try await NeteasePlaylistImport.browse(item.sourceID, offset: offset, using: session)
         case .qq: return try await QQPlaylistImport.browse(id: item.sourceID, offset: offset, using: session)
@@ -61,6 +79,7 @@ enum PublicPlaylistImport {
     }
 
     static func load(_ input: String, idPlatform: Platform, using session: URLSession = Web.catalog) async throws -> PlaylistImportPreview {
+        let session = session === Web.catalog ? transport : session
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if isID(text) {
             switch idPlatform {
@@ -89,6 +108,7 @@ enum NeteasePlaylistImport {
         let total: Int
         let orderedIDs: [String?]
         let embedded: [Track]
+        let metadata: PublicCollectionMetadata
     }
 
     private static func isID(_ text: String) -> Bool {
@@ -123,14 +143,21 @@ enum NeteasePlaylistImport {
         return .init(title: detail.title, tracks: tracks, total: detail.total)
     }
 
-    static func browse(_ id: String, offset: Int, using session: URLSession) async throws -> OnlineCollectionPage {
+    static func browse(_ id: String, offset: Int, using session: URLSession, includeRanks: Bool = false) async throws -> OnlineCollectionPage {
         try OnlineCollectionPage.validate(offset)
         guard isID(id) else { throw PlayerIssue("网易云歌单 ID 无效。") }
         let detail = try await fetchDetail(id, using: session)
         let raw = detail.orderedIDs.dropFirst(offset).prefix(OnlineCollectionPage.size)
         let tracks = try await complete(detail.embedded, ids: raw.compactMap { $0 }, using: session)
+        var metadata = detail.metadata
+        if includeRanks {
+            let songIDs = Dictionary(tracks.map { ($0.sourceId, $0.id) }, uniquingKeysWith: { first, _ in first })
+            for (index, id) in raw.enumerated() {
+                if let id, let trackID = songIDs[id], metadata.ranks[trackID] == nil { metadata.ranks[trackID] = offset + index + 1 }
+            }
+        }
         return .init(title: detail.title, tracks: tracks, total: detail.total,
-                     nextOffset: OnlineCollectionPage.next(after: offset, rawCount: raw.count, total: detail.orderedIDs.count))
+                     nextOffset: OnlineCollectionPage.next(after: offset, rawCount: raw.count, total: detail.orderedIDs.count), metadata: metadata)
     }
 
     private static func fetchDetail(_ id: String, using session: URLSession) async throws -> Detail {
@@ -146,7 +173,7 @@ enum NeteasePlaylistImport {
             }
         return Detail(title: title.isEmpty ? "网易云歌单 \(id)" : title,
                       total: max(playlist["trackCount"] as? Int ?? 0, max(trackIDs.count, rows.count)),
-                      orderedIDs: orderedIDs, embedded: embedded)
+                      orderedIDs: orderedIDs, embedded: embedded, metadata: .parse(playlist, platform: .netease))
     }
 
     private static func complete(_ embedded: [Track], ids: [String], using session: URLSession) async throws -> [Track] {
@@ -189,7 +216,7 @@ enum NeteasePlaylistImport {
 
 enum QQPlaylistImport {
     private static let browseSize = 30
-    private static let playlistTransport = Web.session(allowsRedirects: false)
+    private static let playlistTransport = Web.session(allowsRedirects: false, resourceTimeout: 12)
 
     static func playlistID(_ input: String) -> String? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -254,26 +281,26 @@ enum QQPlaylistImport {
         let id = String(id.drop(while: { $0 == "0" }))
         let size = min(browseSize, OnlineCollectionPage.maximumTracks - offset)
         let transport = session === Web.catalog ? playlistTransport : session
-        let page: (title: String, tracks: [Track], total: Int?, rawCount: Int)
+        let page: (title: String, tracks: [Track], total: Int?, rawCount: Int, metadata: PublicCollectionMetadata)
         do {
             page = try decode(await fetch(id: id, offset: offset, size: size, using: transport), id: id, size: size, offset: offset)
         } catch is PlayerIssue {
             try Task.checkCancellation()
             // 旧接口可能对公开歌单只返回空的 cdlist。回退仍使用同一公开 ID 和页码。
             let fallback = try await fetchMusicu(id: id, offset: offset, size: size, using: transport)
-            page = (fallback.title, fallback.tracks, fallback.total, fallback.rawCount)
+            page = (fallback.title, fallback.tracks, fallback.total, fallback.rawCount, fallback.metadata)
         }
         let total = max(page.total ?? 0, offset + min(page.rawCount, size))
         if page.rawCount == 0, offset < total { throw PlayerIssue("QQ 音乐歌单本页未返回曲目。") }
         return .init(title: page.title, tracks: page.tracks, total: total, nextOffset: OnlineCollectionPage.next(
             after: offset, rawCount: page.rawCount, total: page.total ?? (page.rawCount >= size ? OnlineCollectionPage.maximumTracks : total),
-            pageSize: browseSize))
+            pageSize: browseSize), metadata: page.metadata)
     }
 
     private static var invalidResponse: PlayerIssue { PlayerIssue("QQ 音乐歌单接口响应异常，请稍后重试。") }
 
     private static func fetchMusicu(id: String, offset: Int, size: Int, using session: URLSession) async throws
-        -> (title: String, tracks: [Track], total: Int?, rawCount: Int, more: Bool?) {
+        -> (title: String, tracks: [Track], total: Int?, rawCount: Int, more: Bool?, metadata: PublicCollectionMetadata) {
         let request = try musicuRequest(id: id, offset: offset, size: size)
         let (data, _) = try await Web.read(request, using: session) { response in
             guard response.statusCode == 200 else { throw invalidResponse }
@@ -295,7 +322,7 @@ enum QQPlaylistImport {
             default: return nil
             }
         }
-        return (page.title, page.tracks, page.total, page.rawCount, more)
+        return (page.title, page.tracks, page.total, page.rawCount, more, .parse(info, platform: .qq))
     }
 
     static func musicuRequest(id: String, offset: Int, size: Int) throws -> URLRequest {
@@ -346,7 +373,7 @@ enum QQPlaylistImport {
         return .init(title: page.title, tracks: page.tracks, total: max(page.rawCount, page.total ?? 0))
     }
 
-    private static func decode(_ data: Data, id: String, size: Int, offset: Int) throws -> (title: String, tracks: [Track], total: Int?, rawCount: Int) {
+    private static func decode(_ data: Data, id: String, size: Int, offset: Int) throws -> (title: String, tracks: [Track], total: Int?, rawCount: Int, metadata: PublicCollectionMetadata) {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], root["code"] as? Int == 0,
               root["subcode"] == nil || root["subcode"] as? Int == 0,
               let playlists = root["cdlist"] as? [[String: Any]],
@@ -356,7 +383,8 @@ enum QQPlaylistImport {
             throw PlayerIssue("找不到此 QQ 音乐公开歌单，或歌单暂不可用。")
         }
         let totals = [playlist["total_song_num"], playlist["songnum"]].compactMap { NeteaseCatalog.identifier($0).flatMap { Int($0) } }.filter { $0 >= 0 }
-        return parseRows(rows, title: playlist["dissname"], total: totals.max(), id: id, size: size)
+        let page = parseRows(rows, title: playlist["dissname"], total: totals.max(), id: id, size: size)
+        return (page.title, page.tracks, page.total, page.rawCount, .parse(playlist, platform: .qq))
     }
 
     private static func parseRows(_ rows: [Any], title: Any?, total: Any?, id: String, size: Int)
@@ -377,6 +405,7 @@ enum KugouKuwoPlaylistImport {
         let title: String?
         let total: Int
         let rows: [Any]
+        var metadata: PublicCollectionMetadata = .init()
     }
 
     static func playlistID(_ text: String, platform: MusicPlatform) -> String? {
@@ -437,7 +466,17 @@ enum KugouKuwoPlaylistImport {
         try OnlineCollectionPage.validate(offset)
         guard (item.platform == .kuwo || item.platform == .kugou), PublicPlaylistImport.isID(item.sourceID) else { throw PlayerIssue("歌单 ID 无效。") }
         let id = String(item.sourceID.drop(while: { $0 == "0" }))
-        let page = try await fetchPage(id: id, platform: item.platform, page: offset / pageSize, using: session)
+        var page = try await fetchPage(id: id, platform: item.platform, page: offset / pageSize, using: session)
+        if item.platform == .kugou, offset == 0 {
+            do {
+                let root = try await read("/api/v3/special/info", platform: .kugou, query: ["specialid": id], using: session)
+                if KugouKuwoCatalog.text(root, "status") == "1", let info = root["data"] as? Object,
+                   KugouKuwoCatalog.text(info, "specialid") == id { page.metadata = .parse(info, platform: .kugou) }
+            } catch {
+                // 资料缺失不阻断曲目；取消仍阻止提交本页。
+                try Task.checkCancellation()
+            }
+        }
         if page.rows.isEmpty, offset < page.total { throw PlayerIssue("\(item.platform.title)歌单本页未返回曲目。") }
         var seen = Set<String>()
         let tracks = page.rows.prefix(pageSize).compactMap { row in
@@ -445,7 +484,7 @@ enum KugouKuwoPlaylistImport {
         }.filter { seen.insert($0.id).inserted }
         let title = MusicText.display(page.title ?? "")
         return .init(title: title.isEmpty ? item.title : title, tracks: tracks, total: page.total,
-                     nextOffset: OnlineCollectionPage.next(after: offset, rawCount: page.rows.count, total: page.total))
+                     nextOffset: OnlineCollectionPage.next(after: offset, rawCount: page.rows.count, total: page.total), metadata: page.metadata)
     }
 
     private static func fetchPage(id: String, platform: MusicPlatform, page: Int, using session: URLSession) async throws -> Page {
@@ -456,7 +495,7 @@ enum KugouKuwoPlaylistImport {
             guard root["result"] as? String == "ok", KugouKuwoCatalog.text(root, "id") == id,
                   KugouKuwoCatalog.text(root, "pn").map({ Int($0) == page }) ?? true,
                   let rows = root["musiclist"] as? [Any], let total = count(root) else { throw issue }
-            return Page(title: KugouKuwoCatalog.text(root, "title"), total: total, rows: rows)
+            return Page(title: KugouKuwoCatalog.text(root, "title"), total: total, rows: rows, metadata: .parse(root, platform: .kuwo))
         }
         let root = try await read("/api/v3/special/song", platform: platform, query: ["specialid": id,
             "page": String(page + 1), "pagesize": String(pageSize), "format": "json"], using: session)

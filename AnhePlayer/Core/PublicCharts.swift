@@ -6,15 +6,17 @@ enum PublicCharts {
         let platform: MusicPlatform
         let sourceID, title, subtitle: String
         let artwork: URL?
+        var description: String = ""
         var id: String { "\(platform.rawValue)_rank_\(sourceID)" }
     }
 
-    static let platforms: [MusicPlatform] = [.kugou, .netease, .qq]
+    static let platforms: [MusicPlatform] = [.kugou, .netease, .qq, .kuwo]
     private static let pageSize = OnlineCollectionPage.size
-    private static let transport = Web.session(allowsRedirects: false)
+    private static let transport = Web.session(allowsRedirects: false, resourceTimeout: 12)
     private typealias Object = [String: Any]
 
     static func list(_ platform: MusicPlatform, using session: URLSession = transport) async throws -> [Item] {
+        if platform == .kuwo { return try await KuwoPublicDiscovery.charts(using: session) }
         let request: URLRequest
         switch platform {
         case .kugou: request = try makeRequest(platform, path: "/api/v3/rank/list", query: ["version": "9108", "plat": "0"])
@@ -62,7 +64,10 @@ enum PublicCharts {
         let platform = item.platform
         guard platforms.contains(platform) else { throw PlayerIssue("暂不支持\(platform.title)排行榜。") }
         guard let id = chartID(item.sourceID) else { throw PlayerIssue("排行榜编号无效。") }
-        if platform == .netease { return try await NeteasePlaylistImport.browse(id, offset: offset, using: session) }
+        if platform == .netease {
+            return try await NeteasePlaylistImport.browse(id, offset: offset, using: session, includeRanks: true)
+        }
+        if platform == .kuwo { return try await KuwoPublicDiscovery.chart(item, offset: offset, using: session) }
 
         let request: URLRequest
         if platform == .qq {
@@ -90,13 +95,18 @@ enum PublicCharts {
         guard let reportedTotal, let rows,
               rows.isEmpty ? offset >= reportedTotal : offset < reportedTotal else { throw invalid(platform) }
         var seen = Set<String>()
-        let page = rows.prefix(pageSize).compactMap { value -> Track? in
+        var ranks: [String: Int] = [:]
+        let page = rows.prefix(pageSize).enumerated().compactMap { index, value -> Track? in
             guard let row = value as? Object else { return nil }
-            if platform == .qq { return QQCatalog.track(from: row["data"] as? Object ?? row) }
-            return KugouKuwoCatalog.track(row, platform: .kugou)
-        }.filter { seen.insert($0.id).inserted }
+            let track = platform == .qq ? QQCatalog.track(from: row["data"] as? Object ?? row) : KugouKuwoCatalog.track(row, platform: .kugou)
+            guard let track, seen.insert(track.id).inserted else { return nil }
+            ranks[track.id] = offset + index + 1
+            return track
+        }
+        let info = root["topinfo"] as? Object ?? root["data"] as? Object ?? [:]
+        let metadata = PublicCollectionMetadata(artwork: item.artwork, description: display(info["info"] ?? info["intro"]), ranks: ranks)
         return .init(title: item.title, tracks: page, total: reportedTotal,
-                     nextOffset: OnlineCollectionPage.next(after: offset, rawCount: rows.count, total: reportedTotal))
+                     nextOffset: OnlineCollectionPage.next(after: offset, rawCount: rows.count, total: reportedTotal), metadata: metadata)
     }
 
     static func artwork(for item: Item) async throws -> Data? {
@@ -131,7 +141,8 @@ enum PublicCharts {
         guard let id = chartID(rawID), !title.isEmpty else { return nil }
         return .init(platform: platform, sourceID: id, title: title,
                      subtitle: detail.isEmpty ? songCount.map { "收录 \($0) 首" } ?? "" : detail,
-                     artwork: artworkURL(cover, platform: platform))
+                     artwork: artworkURL(cover, platform: platform),
+                     description: MusicText.display(String(((row["description"] ?? row["intro"] ?? row["info"]) as? String ?? "").prefix(4096))))
     }
 
     private static func firstSong(_ value: Any?, title: String, artist: String) -> String? {
@@ -160,7 +171,8 @@ enum PublicCharts {
         case .netease: guard host.hasSuffix(".music.126.net") else { return nil }
         case .qq: guard host == "y.gtimg.cn" || host == "y.qq.com" else { return nil }
         case .kugou: guard host.hasSuffix(".kugou.com") else { return nil }
-        case .kuwo, .qishui: return nil
+        case .kuwo: return KugouKuwoCatalog.coverURL(text, platform: .kuwo)
+        case .qishui: return nil
         }
         parts.scheme = "https"
         return parts.url

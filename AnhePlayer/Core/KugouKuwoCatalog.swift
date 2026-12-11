@@ -131,13 +131,13 @@ enum KugouKuwoCatalog {
             title = MusicText.display(text(row, "SONGNAME", "NAME", "name") ?? "")
             artist = MusicText.display(text(row, "ARTIST", "artist") ?? "")
             album = MusicText.display(text(row, "ALBUM", "album") ?? "")
-            albumID = text(row, "ALBUMID", "albumid")
-            cover = text(row, "albumpic").flatMap { coverURL($0, platform: .kuwo) }
+            albumID = text(row, "ALBUMID", "albumid", "albumId")
+            cover = text(row, "albumpic", "pic").flatMap { coverURL($0, platform: .kuwo) }
                 ?? kuwoCover(path: text(row, "web_albumpic_short"), type: "albumcover")
                 ?? text(row, "hts_MVPIC").flatMap { coverURL($0, platform: .kuwo) }
                 ?? kuwoCover(path: text(row, "web_artistpic_short"), type: "starheads")
             seconds = text(row, "DURATION", "duration").flatMap { Int($0) } ?? 0
-            qualities = kuwoQualities(text(row, "N_MINFO", "MINFO") ?? "")
+            qualities = kuwoQualities(text(row, "N_MINFO", "MINFO", "nMinfo", "minfo") ?? "")
         } else if platform == .kugou {
             guard let hash = text(row, "hash"), isHash(hash) else { return nil }
             id = hash.lowercased()

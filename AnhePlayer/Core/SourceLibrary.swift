@@ -234,13 +234,14 @@ final class SourceLibrary: ObservableObject {
         } catch { reportFailure("无法清除损坏的音源数据。") }
     }
 
-    func playbackAddress(for track: Track, offlineDownloads: OfflineDownloadFiles? = nil) async throws -> PlaybackAddress {
+    func playbackAddress(for track: Track, offlineDownloads: OfflineDownloadFiles? = nil,
+                         resolveTimeout: TimeInterval = 10) async throws -> PlaybackAddress {
         if let address = offlineDownloads?.address(for: track) { return address }
         if track.source == "demo", let url = Bundle.main.url(forResource: track.sourceId, withExtension: "m4a") {
             return PlaybackAddress(url: url, upgradedToHTTPS: false)
         }
         // 播放取流与原生起播分开计时；下载仍沿用默认解析预算，不因播放检测缩短。
-        return try await resolveOnline(track, quality: preferredQuality, timeout: 10)
+        return try await resolveOnline(track, quality: preferredQuality, timeout: resolveTimeout)
     }
 
     func downloadAddress(for track: Track, quality: PlaybackQuality) async throws -> PlaybackAddress {
@@ -251,14 +252,20 @@ final class SourceLibrary: ObservableObject {
         guard let info = track.sourceData, info.source == track.source, let platform = MusicPlatform(rawValue: info.source) else {
             throw PlayerIssue("无法识别歌曲来源。")
         }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        func remaining() throws -> TimeInterval {
+            let time = deadline - ProcessInfo.processInfo.systemUptime
+            guard time > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。") }
+            return time
+        }
         await restore()
         try Task.checkCancellation()
         guard let runtime else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入支持\(platform.title)的音源脚本。") }
-        do { return try await runtime.resolve(info, preferredQuality: quality, timeout: timeout) }
+        do { return try await runtime.resolve(info, preferredQuality: quality, timeout: try remaining()) }
         catch {
             // 切换关闭旧运行时可能取消正在取流的请求；如果仍需播放，用新的音源再解析一次。
             guard !Task.isCancelled, let replacement = self.runtime, replacement !== runtime else { throw error }
-            return try await replacement.resolve(info, preferredQuality: quality, timeout: timeout)
+            return try await replacement.resolve(info, preferredQuality: quality, timeout: try remaining())
         }
     }
 }

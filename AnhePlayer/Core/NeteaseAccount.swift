@@ -53,12 +53,28 @@ final class NeteaseAccount: ObservableObject {
     @Published private(set) var collections: [NeteaseRecommendationTab: NeteaseRecommendationsAPI.Collection] = [:]
     @Published private(set) var errors: [NeteaseRecommendationTab: String] = [:]
     @Published private(set) var loading: NeteaseRecommendationTab?
+    @Published private(set) var myPlaylists: [NeteaseRecommendationsAPI.MyPlaylist] = []
+    @Published private(set) var myPlaylistsLoaded = false
+    @Published private(set) var myPlaylistsNextOffset: Int?
+    @Published private(set) var myPlaylistsLoading = false
+    @Published private(set) var myPlaylistsError: String?
+    @Published private(set) var myPlaylistsVersion = UUID()
+    @Published private(set) var myPlaylist: LoadedMyPlaylist?
+    @Published private(set) var myPlaylistLoading = false
+    @Published private(set) var myPlaylistError: String?
+    struct LoadedMyPlaylist {
+        let detail: NeteaseRecommendationsAPI.MyPlaylistDetail
+        var tracks: [Track]
+        var nextOffset: Int?
+    }
     let api: NeteaseRecommendationsAPI
     private let store: NeteaseCredentialStore
     private var credential: NeteaseCredential?
     private var attemptID = UUID()
     private var loadID = UUID()
     private var restored = false
+    private var myPlaylistsLoadID = UUID()
+    private var myPlaylistLoadID = UUID()
 
     init(api: NeteaseRecommendationsAPI = .init(), store: NeteaseCredentialStore = NeteaseKeychain()) {
         self.api = api; self.store = store
@@ -75,25 +91,33 @@ final class NeteaseAccount: ObservableObject {
             hasSavedLogin = true
             let user = try await api.profile(candidate)
             guard !Task.isCancelled, attemptID == attempt else { if attemptID == attempt { restored = false }; return }
-            credential = candidate; profile = user; expired = false; sessionID = UUID()
+            credential = candidate; profile = user; expired = false
+            clearSessionResults()
         } catch {
             guard !Task.isCancelled, attemptID == attempt else { if attemptID == attempt { restored = false }; return }
             expired = error is NeteaseAccountError
+            if expired { invalidateExpiredSession() }
             problem = Self.message(error, fallback: "无法验证网易云账号，请检查网络后重试。")
         }
     }
 
-    func login(_ candidate: NeteaseCredential) async throws {
+    func login(_ candidate: NeteaseCredential, isCurrent: (@MainActor () async -> Bool)? = nil) async throws {
         let attempt = UUID(); attemptID = attempt
         verifying = true
         defer { if attemptID == attempt { verifying = false } }
         let user = try await api.profile(candidate)
         try Task.checkCancellation()
         guard attemptID == attempt else { throw CancellationError() }
+        if let isCurrent {
+            guard await isCurrent() else { throw CancellationError() }
+            try Task.checkCancellation()
+            guard attemptID == attempt else { throw CancellationError() }
+        }
         // 验证完成、请求仍有效且持久化成功，才替换现有账号及内存推荐。
         try store.save(candidate)
         credential = candidate; profile = user; hasSavedLogin = true; expired = false; restored = true
         problem = nil; collections = [:]; errors = [:]; loading = nil; loadID = UUID(); sessionID = UUID()
+        clearMyPlaylists()
     }
 
     func cancelLogin() { attemptID = UUID(); verifying = false }
@@ -104,6 +128,7 @@ final class NeteaseAccount: ObservableObject {
         attemptID = UUID(); loadID = UUID(); sessionID = UUID()
         credential = nil; profile = nil; hasSavedLogin = false; verifying = false; expired = false
         problem = nil; collections = [:]; errors = [:]; loading = nil; restored = true
+        clearMyPlaylists()
     }
 
     func load(_ tab: NeteaseRecommendationTab, force: Bool = false) async {
@@ -118,10 +143,102 @@ final class NeteaseAccount: ObservableObject {
         } catch {
             guard !Task.isCancelled, loadID == id, sessionID == session else { return }
             if error is NeteaseAccountError {
-                expired = true; self.credential = nil; self.profile = nil
-                collections = [:]; errors = [:]; problem = NeteaseAccountError.expired.errorDescription
+                invalidateExpiredSession()
             } else { errors[tab] = Self.message(error, fallback: "推荐加载失败，请检查网络后重试。") }
         }
+    }
+
+    // 所有账号歌单操作只接受已验证凭据；不会调用公开歌单导入器或向任意链接发送授权。
+    func loadMyPlaylists(force: Bool = false, allRemaining: Bool = false) async {
+        guard !expired, let credential, let profile,
+              force || !myPlaylistsLoaded || myPlaylistsNextOffset != nil else { return }
+        let id = UUID(), session = sessionID
+        myPlaylistsLoadID = id; myPlaylistsLoading = true; myPlaylistsError = nil
+        if force {
+            myPlaylistsVersion = UUID(); myPlaylistLoadID = UUID()
+            myPlaylist = nil; myPlaylistError = nil; myPlaylistLoading = false
+        }
+        defer { if myPlaylistsLoadID == id { myPlaylistsLoading = false } }
+        var offset = force || !myPlaylistsLoaded ? 0 : myPlaylistsNextOffset!
+        var replace = force || !myPlaylistsLoaded
+        do {
+            repeat {
+                let page = try await api.myPlaylists(credential: credential, profile: profile, offset: offset)
+                guard !Task.isCancelled, myPlaylistsLoadID == id, sessionID == session else { return }
+                var seen = Set(replace ? [] : myPlaylists.map(\.id))
+                let added = page.items.filter { seen.insert($0.id).inserted }
+                guard replace || !added.isEmpty || page.nextOffset == nil else {
+                    throw PlayerIssue("网易云没有返回新的歌单，已保留当前列表，请重试本页。")
+                }
+                if replace { myPlaylists = added } else { myPlaylists.append(contentsOf: added) }
+                myPlaylistsLoaded = true; myPlaylistsNextOffset = page.nextOffset; replace = false
+                guard allRemaining, let next = page.nextOffset else { break }
+                offset = next
+            } while true
+        } catch {
+            guard !Task.isCancelled, myPlaylistsLoadID == id, sessionID == session else { return }
+            if error is NeteaseAccountError { invalidateExpiredSession() }
+            else { myPlaylistsError = Self.message(error, fallback: "我的歌单加载失败，请检查网络后重试。") }
+        }
+    }
+
+    func loadMyPlaylist(_ playlistID: String, session: UUID, version: UUID, force: Bool = false, allRemaining: Bool = false) async {
+        guard !expired, sessionID == session, myPlaylistsVersion == version,
+              let credential, profile != nil, myPlaylists.contains(where: { $0.id == playlistID }) else { return }
+        if myPlaylist?.detail.id == playlistID, myPlaylist?.nextOffset == nil, !force { return }
+        let id = UUID(); myPlaylistLoadID = id; myPlaylistLoading = true; myPlaylistError = nil
+        defer { if myPlaylistLoadID == id { myPlaylistLoading = false } }
+        func current() -> Bool {
+            !Task.isCancelled && myPlaylistLoadID == id && sessionID == session && myPlaylistsVersion == version
+        }
+        do {
+            var loaded: LoadedMyPlaylist
+            if !force, let saved = myPlaylist, saved.detail.id == playlistID { loaded = saved }
+            else {
+                let detail = try await api.myPlaylistDetail(playlistID, credential: credential)
+                guard current() else { return }
+                loaded = .init(detail: detail, tracks: [], nextOffset: detail.songIDs.isEmpty ? nil : 0)
+            }
+            repeat {
+                guard let offset = loaded.nextOffset else { break }
+                let end = min(offset + NeteaseRecommendationsAPI.myPlaylistPageSize, loaded.detail.songIDs.count)
+                let songs = try await api.myPlaylistSongs(Array(loaded.detail.songIDs[offset..<end]), credential: credential)
+                guard current() else { return }
+                var seen = Set(loaded.tracks.map(\.id))
+                loaded.tracks.append(contentsOf: songs.filter { seen.insert($0.id).inserted })
+                loaded.nextOffset = end < loaded.detail.songIDs.count ? end : nil
+                myPlaylist = loaded
+            } while allRemaining
+            guard current() else { return }
+            myPlaylist = loaded
+        } catch {
+            guard current() else { return }
+            if error is NeteaseAccountError { invalidateExpiredSession() }
+            else { myPlaylistError = Self.message(error, fallback: "歌单详情加载失败，请检查网络后重试。") }
+        }
+    }
+
+    func closeMyPlaylist() {
+        myPlaylistLoadID = UUID(); myPlaylistLoading = false
+        myPlaylist = nil; myPlaylistError = nil
+    }
+
+    private func clearMyPlaylists() {
+        myPlaylistsLoadID = UUID(); myPlaylistLoadID = UUID(); myPlaylistsVersion = UUID()
+        myPlaylists = []; myPlaylistsLoaded = false; myPlaylistsNextOffset = nil
+        myPlaylistsLoading = false; myPlaylistsError = nil
+        myPlaylist = nil; myPlaylistLoading = false; myPlaylistError = nil
+    }
+
+    private func clearSessionResults() {
+        sessionID = UUID(); loadID = UUID(); loading = nil; collections = [:]; errors = [:]
+        clearMyPlaylists()
+    }
+
+    private func invalidateExpiredSession() {
+        expired = true; credential = nil; profile = nil
+        clearSessionResults()
+        problem = NeteaseAccountError.expired.errorDescription
     }
 
     private static func message(_ error: Error, fallback: String) -> String {

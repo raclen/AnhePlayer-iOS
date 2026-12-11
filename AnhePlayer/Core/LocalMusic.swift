@@ -11,6 +11,11 @@ struct LocalSong: Identifiable, Codable, Equatable {
     let format: Format
     var originalName: String? = nil
     var folderComponents: [String]? = nil
+    var genre: String? = nil
+    var year: Int? = nil
+    var trackNumber: Int? = nil
+    var discNumber: Int? = nil
+    var metadataVersion: Int? = nil
 
     var track: Track {
         .init(source: "local", sourceId: id, title: title, artist: artist, seconds: seconds, sourceData: nil)
@@ -103,6 +108,7 @@ struct LocalMusicFiles: Sendable {
     private static let maximumCoverSize = 4 * 1024 * 1024
     private static let coverExtensions = ["jpg", "jpeg", "png", "webp", "heic"]
     private static let maximumRecordSize = 32 * 1024
+    private static let metadataVersion = 1
     static let batchLimit = 100
     private static let missing = PlayerIssue("本地音频不可读或已移除。可重新导入相同文件后重试。")
 
@@ -213,8 +219,8 @@ struct LocalMusicFiles: Sendable {
         let url = try playbackAddress(for: track).url
         if let embedded = try await embeddedArtwork(at: url) { return embedded }
         let file = url.deletingLastPathComponent().appendingPathComponent("cover.jpg", isDirectory: false)
-        guard let data = try? readCover(file), SongArtworkImage.source(data, maxDimension: 640) != nil else { return nil }
-        return data
+        if let data = try? readCover(file), SongArtworkImage.source(data, maxDimension: 640) != nil { return data }
+        return OfflineSongPresentation(directory: url.deletingLastPathComponent(), matched: true).artwork()
     }
 
     private func embeddedArtwork(at url: URL) async throws -> Data? {
@@ -233,7 +239,39 @@ struct LocalMusicFiles: Sendable {
         if let lyrics = try await EmbeddedSongLyrics.load(at: audio, in: Self.asset(at: audio)) { return lyrics }
         let file = audio.deletingLastPathComponent().appendingPathComponent("lyrics.lrc", isDirectory: false)
         do { return try readLyrics(file).lyrics }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
+        catch {
+            try Task.checkCancellation()
+            if let saved = OfflineSongPresentation(directory: audio.deletingLastPathComponent(), matched: true).lyrics() { return saved }
+            if let error = error as? CocoaError, error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
+            throw error
+        }
+    }
+
+    func saveMatchedPresentation(for track: Track, candidate: SongMetadataMatcher.Candidate,
+                                 kind: SongMetadataMatcher.Kind, matcher: SongMetadataMatcher = .shared) async throws -> OfflineSongPresentation.Update {
+        let audio = try playbackAddress(for: track).url
+        let saved = OfflineSongPresentation(directory: audio.deletingLastPathComponent(), matched: true)
+        // 明确保存才复取；内嵌与导入资料只读，已有同类资料不被替换。
+        let oldLyrics = (try? await lyrics(for: track)) != nil
+        let oldArtwork = (try? await artwork(for: track)) != nil
+        try Task.checkCancellation()
+        if (kind == .lyrics && oldLyrics) || (kind == .artwork && oldArtwork) {
+            return .init(hasLyrics: oldLyrics, hasArtwork: oldArtwork, changed: false)
+        }
+        guard let material = try await matcher.materialForOfflineStorage(for: candidate, kind: kind) else {
+            throw PlayerIssue("候选资料不可保存，请试试其他版本。")
+        }
+        try Task.checkCancellation()
+        // 复取期间副本可能已删除或重新导入，提交前再次检查应用目录和资料优先级。
+        _ = try playbackAddress(for: track)
+        let hasLyrics = (try? await lyrics(for: track)) != nil
+        let hasArtwork = (try? await artwork(for: track)) != nil
+        if (kind == .lyrics && hasLyrics) || (kind == .artwork && hasArtwork) {
+            return .init(hasLyrics: hasLyrics, hasArtwork: hasArtwork, changed: false)
+        }
+        try Task.checkCancellation()
+        guard saved.saveMissing(material) else { throw PlayerIssue("未能保存资料，音频与已有资料未更改。") }
+        return .init(hasLyrics: hasLyrics || kind == .lyrics, hasArtwork: hasArtwork || kind == .artwork, changed: true)
     }
 
     private func attachCover(_ candidates: [URL], to song: LocalSong, within folder: URL) async throws -> Bool {
@@ -369,7 +407,8 @@ struct LocalMusicFiles: Sendable {
     func remove(_ song: LocalSong) throws {
         guard Self.isID(song.id) else { throw Self.missing }
         let entry = try musicDirectory().appendingPathComponent(song.id, isDirectory: true)
-        _ = try storedSong(at: entry, id: song.id)
+        // 音频缺失时仍可删除受校验的应用记录；不通过原始文件名定位任何文件。
+        _ = try songRecord(at: entry, id: song.id)
         // 只处理应用自己的目录，不保存、更不删除用户选择的原文件路径。
         try FileManager.default.removeItem(at: entry)
     }
@@ -506,28 +545,76 @@ struct LocalMusicFiles: Sendable {
             try Task.checkCancellation()
             throw invalid
         }
-        let tags = (try? await asset.load(.commonMetadata)) ?? []
-        let title = await Self.tag(.commonIdentifierTitle, in: tags)
-        let artist = await Self.tag(.commonIdentifierArtist, in: tags)
-        let album = await Self.tag(.commonIdentifierAlbumName, in: tags)
+        let inspectedTags = try? await readTags(at: url)
+        try Task.checkCancellation()
+        let tags = inspectedTags ?? LocalSongTags()
         let fallback = Self.clean(nameHint)
-        return LocalSong(id: id, title: title.isEmpty ? (fallback.isEmpty ? "未命名音频" : fallback) : title,
-                         artist: artist, album: album, seconds: seconds, format: format,
-                         originalName: fallback.isEmpty ? nil : "\(fallback).\(format.rawValue)")
+        return LocalSong(id: id, title: tags.title.isEmpty ? (fallback.isEmpty ? "未命名音频" : fallback) : tags.title,
+                         artist: tags.artist, album: tags.album, seconds: seconds, format: format,
+                         originalName: fallback.isEmpty ? nil : "\(fallback).\(format.rawValue)",
+                         genre: tags.genre.isEmpty ? nil : tags.genre, year: tags.year, trackNumber: tags.trackNumber,
+                         discNumber: tags.discNumber, metadataVersion: inspectedTags == nil ? nil : Self.metadataVersion)
     }
 
-    private static func tag(_ id: AVMetadataIdentifier, in items: [AVMetadataItem]) async -> String {
-        for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: id) {
-            if let value = try? await item.load(.stringValue) {
-                let text = clean(value)
-                if !text.isEmpty { return text }
+    private func readTags(at url: URL) async throws -> LocalSongTags {
+        var tags = (try? EmbeddedSongLyrics.metadata(at: url)) ?? LocalSongTags()
+        let asset = Self.asset(at: url)
+        let common = try await asset.load(.commonMetadata)
+        let all = (try? await asset.load(.metadata)) ?? []
+        for item in (common + all).prefix(1024) {
+            try Task.checkCancellation()
+            let field: String?
+            switch item.commonKey {
+            case AVMetadataKey.commonKeyTitle: field = "title"
+            case AVMetadataKey.commonKeyArtist: field = "artist"
+            case AVMetadataKey.commonKeyAlbumName: field = "album"
+            default:
+                let key = ((item.key as? String) ?? item.identifier?.rawValue ?? "").lowercased()
+                let tail = key.components(separatedBy: "/").last ?? key
+                field = ["genre": "genre", "©gen": "genre", "tcon": "genre", "date": "year", "year": "year",
+                         "©day": "year", "tdrc": "year", "tyer": "year", "tracknumber": "track", "trck": "track",
+                         "trkn": "track", "discnumber": "disc", "tpos": "disc", "disk": "disc"][tail]
+            }
+            if let field, let text = try? await item.load(.stringValue) {
+                tags.set(field, text)
             }
         }
-        return ""
+        try Task.checkCancellation()
+        return tags
+    }
+
+    func refreshTags(_ song: LocalSong) async throws -> LocalSong {
+        guard song.metadataVersion != Self.metadataVersion else { return song }
+        let url = try playbackAddress(for: song.track).url
+        let tags = try await readTags(at: url)
+        // 从磁盘重取记录，避免覆盖并行导入刚补上的分类或其他有效字段。
+        let current = try storedSong(at: url.deletingLastPathComponent(), id: song.id)
+        let updated = Self.merge(tags, into: current)
+        try Task.checkCancellation()
+        try writeSong(updated, in: url.deletingLastPathComponent())
+        return updated
+    }
+
+    static func merge(_ tags: LocalSongTags, into song: LocalSong) -> LocalSong {
+        func field(_ old: String, _ new: String, fallback: Bool = false) -> String {
+            let cleaned = LocalSongTagText.clean(old)
+            let missing = ["未知", "未知歌手", "未知专辑", "unknown", "unknown artist", "unknown album"].contains(cleaned.lowercased())
+            return (cleaned.isEmpty || missing || fallback) && !new.isEmpty ? new : (cleaned.isEmpty ? old : cleaned)
+        }
+        let name = song.originalName.map { ($0 as NSString).deletingPathExtension }
+        let fallback = song.title == name || song.title == "未命名音频" || song.title == "audio"
+        let genre = field(song.genre ?? "", tags.genre)
+        return LocalSong(id: song.id, title: field(song.title, tags.title, fallback: fallback),
+                         artist: field(song.artist, tags.artist), album: field(song.album, tags.album), seconds: song.seconds,
+                         format: song.format, originalName: song.originalName, folderComponents: song.folderComponents,
+                         genre: genre.isEmpty ? nil : genre, year: song.year.flatMap { (1000...9999).contains($0) ? $0 : nil } ?? tags.year,
+                         trackNumber: song.trackNumber.flatMap { (1...9999).contains($0) ? $0 : nil } ?? tags.trackNumber,
+                         discNumber: song.discNumber.flatMap { (1...9999).contains($0) ? $0 : nil } ?? tags.discNumber,
+                         metadataVersion: metadataVersion)
     }
 
     private static func clean(_ text: String) -> String {
-        String(text.prefix(256)).split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        LocalSongTagText.clean(text)
     }
 
     private static func isID(_ text: String) -> Bool {
@@ -548,6 +635,11 @@ struct LocalMusicFiles: Sendable {
     private func songRecord(at entry: URL, id: String) throws -> LocalSong {
         let metadata = entry.appendingPathComponent("song.json", isDirectory: false)
         do {
+            let root = try musicDirectory()
+            let rootInfo = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard rootInfo.isDirectory == true, rootInfo.isSymbolicLink != true,
+                  entry.standardizedFileURL.deletingLastPathComponent() == root.standardizedFileURL,
+                  entry.resolvingSymlinksInPath().standardizedFileURL == root.resolvingSymlinksInPath().appendingPathComponent(id, isDirectory: true).standardizedFileURL else { throw Self.missing }
             let folder = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             let record = try metadata.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             guard folder.isDirectory == true, folder.isSymbolicLink != true, record.isRegularFile == true,
@@ -622,10 +714,46 @@ final class LocalMusic: ObservableObject {
         } catch { problem = "无法移除这份副本，原文件未更改。可刷新曲库后重试。" }
     }
 
+    @discardableResult func removeCopyFiles(_ tracks: [Track]) -> [Track] {
+        guard !busy else { return [] }
+        busy = true; defer { busy = false }
+        var seen = Set<String>(), succeeded: [Track] = [], failures = 0
+        for track in tracks where track.isLocal && seen.insert(track.id).inserted {
+            guard let song = songs.first(where: { $0.id == track.sourceId }) else { failures += 1; continue }
+            do { try files.remove(song); succeeded.append(track) }
+            catch { failures += 1 }
+        }
+        let ids = Set(succeeded.map(\.id))
+        songs.removeAll { ids.contains($0.track.id) }
+        for id in ids { presentationVersions[id] = UUID() }
+        report = nil
+        problem = failures == 0 ? nil : "已移除 \(succeeded.count) 份副本，\(failures) 份未能删除；未删除项与原文件保留。"
+        return succeeded
+    }
+
+    func saveMatchedPresentation(for track: Track, candidate: SongMetadataMatcher.Candidate,
+                                 kind: SongMetadataMatcher.Kind) async throws -> OfflineSongPresentation.Update {
+        guard !busy else { throw PlayerIssue("曲库正在处理，请稍后重试。") }
+        busy = true; defer { busy = false }
+        let result = try await files.saveMatchedPresentation(for: track, candidate: candidate, kind: kind)
+        if result.changed { presentationVersions[track.id] = UUID() }
+        return result
+    }
+
     private func refresh() async {
         let files = files
         do {
-            let scanned = try await Task.detached(priority: .utility) { try files.scan() }.value
+            let scanned = try await Task.detached(priority: .utility) {
+                let scan = try files.scan()
+                var songs: [LocalSong] = []
+                for song in scan.songs {
+                    try Task.checkCancellation()
+                    do { songs.append(try await files.refreshTags(song)) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { songs.append(song) } // 旧副本重读失败时保留原记录，不删除数据。
+                }
+                return LocalMusicFiles.Scan(songs: songs, unavailable: scan.unavailable)
+            }.value
             songs = scanned.songs.sorted { first, second in
                 let comparison = first.title.localizedStandardCompare(second.title)
                 return comparison == .orderedSame ? first.id < second.id : comparison == .orderedAscending

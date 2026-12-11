@@ -11,7 +11,8 @@ private enum ListeningCollection: Hashable {
 
 struct LibraryView: View {
     private enum Destination: Hashable {
-        case settings, search, sources, playbackSettings, audioEffects, presentation, backup, diagnostics, about, charts, popularPlaylists, netease, radio, radioList(RadioBrowseRoute), localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
+        case settings, search, sources, playbackSettings, audioEffects, presentation, extensions, radioSettings, backup, diagnostics, about
+        case charts, popularPlaylists, netease, qq, radio, radioList(RadioBrowseRoute), localMusic, downloads, collection(ListeningCollection), playlists, playlist(UUID)
 
         var label: (title: String, icon: String) {
             switch self {
@@ -21,12 +22,15 @@ struct LibraryView: View {
             case .playbackSettings: return ("播放设置", "slider.horizontal.3")
             case .audioEffects: return ("音效", "slider.vertical.3")
             case .presentation: return ("歌词与封面", "text.quote")
+            case .extensions: return ("扩展功能", "switch.2")
+            case .radioSettings: return ("电台设置", "radio")
             case .backup: return ("备份与同步", "externaldrive.badge.icloud")
             case .diagnostics: return ("日志与错误排查", "waveform.path.ecg.rectangle")
             case .about: return ("关于", "info.circle")
             case .charts: return ("排行榜", "chart.bar")
             case .popularPlaylists: return ("热门歌单", "music.note.list")
             case .netease: return ("网易云推荐", "waveform")
+            case .qq: return ("QQ 音乐", "music.note")
             case .radio: return ("电台", "radio")
             case .radioList(let route): return (route.title, "radio")
             case .localMusic: return ("本地音乐", "folder")
@@ -41,8 +45,8 @@ struct LibraryView: View {
             case .search: return .search
             case .sources: return .source
             case .backup: return .backup
-            case .settings, .playbackSettings, .audioEffects, .presentation, .diagnostics, .about: return .settings
-            case .charts, .popularPlaylists, .netease: return .discovery
+            case .settings, .playbackSettings, .audioEffects, .presentation, .extensions, .radioSettings, .diagnostics, .about: return .settings
+            case .charts, .popularPlaylists, .netease, .qq: return .discovery
             case .radio, .radioList: return .radio
             case .downloads: return .downloads
             case .localMusic, .collection, .playlists, .playlist: return .library
@@ -58,7 +62,7 @@ struct LibraryView: View {
 
         var isRootModule: Bool {
             switch self {
-            case .settings, .about, .charts, .popularPlaylists, .netease, .radio, .localMusic, .downloads, .collection(.recent), .playlists: return true
+            case .settings, .about, .charts, .popularPlaylists, .netease, .qq, .radio, .localMusic, .downloads, .collection(.recent), .playlists: return true
             default: return false
             }
         }
@@ -84,7 +88,7 @@ struct LibraryView: View {
 
     init() {
         let selected = AppStartPage(rawValue: UserDefaults.standard.string(forKey: AppStartPage.preferenceKey) ?? "") ?? .localMusic
-        let page: AppStartPage = selected == .netease && UserDefaults.standard.object(forKey: "show-netease-recommendations") as? Bool == false ? .localMusic : selected
+        let page: AppStartPage = selected.isVisible(in: .standard) ? selected : .localMusic
         let destination: Destination
         switch page {
         case .localMusic: destination = .localMusic
@@ -92,6 +96,7 @@ struct LibraryView: View {
         case .charts: destination = .charts
         case .popularPlaylists: destination = .popularPlaylists
         case .netease: destination = .netease
+        case .qq: destination = .qq
         case .radio: destination = .radio
         }
         _rootDestination = State(initialValue: destination)
@@ -141,10 +146,13 @@ struct LibraryView: View {
             // App 内离开电台才停播；进入列表、锁屏或切到后台不走这里的退出分支。
             if !destination.isRadioPage { player.leaveRadio() }
             switch activeDrawerDestination {
-            case .charts, .popularPlaylists, .netease, .radio: onlineExpanded = true
+            case .charts, .popularPlaylists, .netease, .qq, .radio: onlineExpanded = true
             case .localMusic, .downloads, .collection(.recent): localExpanded = true
             default: break
             }
+        }
+        .onChange(of: availableStartPages) { choices in
+            if !choices.contains(startupPage) { startupPage = .localMusic }
         }
         .onOpenURL { url in
             guard url.isFileURL else { return }
@@ -162,7 +170,28 @@ struct LibraryView: View {
     }
 
     @AppStorage(AppStartPage.preferenceKey) private var startupPage: AppStartPage = .localMusic
-    @AppStorage("show-netease-recommendations") private var showNetease = true
+    @AppStorage(AppStartPage.neteaseVisibilityKey) private var showNetease = true
+    @AppStorage(AppStartPage.qqVisibilityKey) private var showQQ = false
+    @AppStorage(AppStartPage.radioVisibilityKey) private var showRadio = true
+
+    private var availableStartPages: [AppStartPage] {
+        AppStartPage.allCases.filter { page in
+            switch page {
+            case .netease: return showNetease
+            case .qq: return showQQ
+            case .radio: return showRadio
+            default: return true
+            }
+        }
+    }
+
+    private var onlineDrawerDestinations: [Destination] {
+        var entries: [Destination] = [.charts, .popularPlaylists]
+        if showNetease { entries.append(.netease) }
+        if showQQ { entries.append(.qq) }
+        if showRadio { entries.append(.radio) }
+        return entries
+    }
 
     private var settings: some View {
         List {
@@ -171,12 +200,13 @@ struct LibraryView: View {
                 shortcut(.playbackSettings)
                 shortcut(.audioEffects)
                 shortcut(.presentation)
+                shortcut(.radioSettings)
             }
             Section("通用") {
                 Picker("启动页面", selection: $startupPage) {
-                    ForEach(AppStartPage.allCases.filter { showNetease || $0 != .netease }) { page in Text(page.title).tag(page) }
+                    ForEach(availableStartPages) { page in Text(page.title).tag(page) }
                 }
-                Toggle("显示网易云推荐", isOn: $showNetease)
+                shortcut(.extensions)
                 shortcut(.backup)
                 shortcut(.diagnostics)
             }
@@ -189,9 +219,27 @@ struct LibraryView: View {
         .anheLibraryListStyle()
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: showNetease) { visible in
-            if !visible, startupPage == .netease { startupPage = .localMusic }
+    }
+
+    private var extensionSettings: some View {
+        List {
+            Section {
+                Toggle("网易云推荐", isOn: $showNetease)
+                Toggle("QQ 音乐", isOn: $showQQ)
+                Toggle("电台", isOn: $showRadio)
+            } header: {
+                Text("侧边菜单")
+            } footer: {
+                Text("隐藏入口不会退出账号或清除数据。隐藏启动页后，下次打开会进入本地音乐。")
+            }
+            Section("汽水音乐") {
+                Text("可在搜索中找歌。暂未确认向第三方 iOS 播放器开放的个人歌单授权，本应用不提供账号登录。")
+                    .foregroundStyle(.secondary)
+            }
         }
+        .anheLibraryListStyle()
+        .navigationTitle("扩展功能")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func shortcut(_ destination: Destination, detail: String? = nil) -> some View {
@@ -221,12 +269,15 @@ struct LibraryView: View {
         case .playbackSettings: PlaybackSettingsView()
         case .audioEffects: AudioEffectsView(effects: player.effects)
         case .presentation: SongPresentationSettings()
+        case .extensions: extensionSettings
+        case .radioSettings: RadioDirectorySettingsView()
         case .backup: WebDAVSettingsView()
         case .diagnostics: DiagnosticsView()
         case .about: AboutView()
         case .charts: ChartsView()
         case .popularPlaylists: PopularPlaylistsView()
         case .netease: NeteaseRecommendationsView(createPlaylist: { createPlaylist($0) })
+        case .qq: QQMusicView()
         case .radio:
             RadioView(open: { route in
                 if activeDestination == .radio { path.append(.radioList(route)) }
@@ -315,7 +366,7 @@ struct LibraryView: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 24).padding(.vertical, 12).padding(.top, 36).padding(.bottom, 8)
-                drawerGroup("在线", expanded: $onlineExpanded, destinations: [.charts, .popularPlaylists] + (showNetease ? [.netease] : []) + [.radio])
+                drawerGroup("在线", expanded: $onlineExpanded, destinations: onlineDrawerDestinations)
                 Divider().padding(.horizontal, 24).padding(.vertical, 12)
                 drawerGroup("本地", expanded: $localExpanded, destinations: [.localMusic, .downloads, .collection(.recent)])
                 Divider().padding(.horizontal, 24).padding(.vertical, 12)
@@ -374,7 +425,7 @@ struct LibraryView: View {
     private var activeDrawerDestination: Destination {
         switch activeDestination {
         case .playlist, .collection(.favorites): return .playlists
-        case .sources, .playbackSettings, .audioEffects, .presentation, .backup, .diagnostics: return .settings
+        case .sources, .playbackSettings, .audioEffects, .presentation, .extensions, .radioSettings, .backup, .diagnostics: return .settings
         case .radioList: return .radio
         default: return activeDestination
         }
@@ -428,6 +479,8 @@ struct LibraryView: View {
 struct PlaybackSettingsView: View {
     @EnvironmentObject private var player: Player
     @AppStorage(Player.radioReconnectKey) private var radioReconnect = true
+    @AppStorage(LyricsFontSize.preferenceKey) private var lyricsFontSize = LyricsFontSize.defaultValue
+    @ScaledMetric(relativeTo: .title2) private var lyricSampleSize: CGFloat = 22
     @State private var showMixingError = false
 
     var body: some View {
@@ -442,6 +495,11 @@ struct PlaybackSettingsView: View {
                 ))
             } footer: {
                 Text("开启后，歌曲和电台可以与其他应用同时出声。锁屏仍可收听，但 AnhePlayer 的播放卡片可能不显示，耳机按键由系统分配。")
+            }
+            Section("歌词显示") {
+                LyricsFontSizeControl(size: $lyricsFontSize)
+                Text("歌词字号预览")
+                    .font(.system(size: lyricSampleSize * CGFloat(LyricsFontSize.clamped(lyricsFontSize)) / CGFloat(LyricsFontSize.defaultValue)))
             }
             Section {
                 Toggle("电台掉线与卡顿自动重连", isOn: $radioReconnect)

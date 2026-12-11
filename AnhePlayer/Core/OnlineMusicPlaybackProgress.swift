@@ -25,6 +25,8 @@ struct OnlineMusicPlaybackProgress {
         anchor = Self.valid(position)
     }
 
+    var linkRetryDeadline: TimeInterval? { seekStarted == nil ? deadline : nil }
+
     // 暂停时销毁检测器，恢复时以实际时间重新建基线；seek 跳跃本身不算起播。
     mutating func sample(now: TimeInterval, position: TimeInterval?, seeking: Bool, playing: Bool = true) -> Failure? {
         let position = Self.valid(position)
@@ -64,5 +66,27 @@ enum PlaybackItemFailureOwnership {
     // 重复歌曲、单曲循环也按原生项的独立 attempt 判断，不仅比较队列条目或歌曲 ID。
     static func accepts(_ failed: UUID, current: UUID?, lastActive: UUID?) -> Bool {
         failed == (current ?? lastActive)
+    }
+}
+
+struct ExpiredAudioLink: Error {
+    static func canRefresh(httpStatus: Int) -> Bool { [401, 403, 410].contains(httpStatus) }
+
+    static func matchesRequest(_ target: URL, _ reported: URL?) -> Bool {
+        guard var original = URLComponents(url: target, resolvingAgainstBaseURL: false), original.scheme?.lowercased() == "https",
+              let reported, var event = URLComponents(url: reported, resolvingAgainstBaseURL: false) else { return false }
+        original.fragment = nil; event.fragment = nil
+        guard let expected = original.url, let actual = event.url else { return false }
+        return expected == actual
+    }
+
+    static func confirmsNativeFailure(status: Int, domain: String, comment: String?) -> Bool {
+        if domain == "HTTP" || domain == "HTTPErrorDomain" { return canRefresh(httpStatus: status) }
+        // AVFoundation 的负数状态码不是 HTTP 状态；只认原生日志明确报告的 HTTP 状态，不读取或回显其余文本。
+        guard domain == "CoreMediaErrorDomain" || domain == "AVFoundationErrorDomain", let comment else { return false }
+        return String(comment.prefix(256)).range(
+            of: #"\bHTTP(?:/\d(?:\.\d)?)?(?:\s+response)?[ :]+\s*(?:401|403|410)\b"#,
+            options: [.caseInsensitive, .regularExpression]
+        ) != nil
     }
 }

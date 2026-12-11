@@ -85,8 +85,7 @@ struct MusicSearchView: View {
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("探索音乐").font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 8) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     searchField
@@ -98,25 +97,9 @@ struct MusicSearchView: View {
             Picker("搜索内容", selection: $kind) {
                 ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(MusicPlatform.allCases, id: \.self) { option in
-                        Button {
-                            if initialSearch != nil { scopedPlatform = option }
-                            else { preferredPlatform = option }
-                        } label: {
-                            Text(option.title).lineLimit(1).fixedSize()
-                                .font(.subheadline.weight(platform == option ? .semibold : .regular))
-                                .foregroundStyle(platform == option ? AnheTheme.accent : Color.primary)
-                                .padding(.horizontal, 13).frame(minHeight: 44)
-                                .background(platform == option ? AnheTheme.accentSurface : AnheTheme.panel,
-                                            in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(platform == option ? .isSelected : [])
-                    }
-                }
-            }.accessibilityLabel("在线平台")
+            PublicPlatformBar(platforms: MusicPlatform.allCases, selection: Binding(get: { platform }, set: { option in
+                if initialSearch != nil { scopedPlatform = option } else { preferredPlatform = option }
+            }))
         }
         .padding(.horizontal, AnheTheme.contentInset).padding(.vertical, 12)
     }
@@ -179,7 +162,7 @@ struct MusicSearchView: View {
         let matches = LocalSong.matching(query, in: library.songs)
         let results = matches.map(\.track)
         if !matches.isEmpty {
-            Section("本地歌曲（\(matches.count) 首）") {
+            Section("本地 · 歌曲（\(matches.count) 首）") {
                 Button { play(results, from: 0) } label: { Label("播放本地结果", systemImage: "play.fill") }
                 ForEach(matches) { song in
                     songRow(song.track, in: results) { localSongLabel(song) }
@@ -198,7 +181,7 @@ struct MusicSearchView: View {
     @ViewBuilder private var localPlaylists: some View {
         let matches = playlists.lists.filter { $0.name.localizedStandardContains(query) }
         if !matches.isEmpty {
-            Section("我的歌单") {
+            Section("本地 · 我的歌单") {
                 ForEach(matches) { list in
                     Button {
                         editing = false; openPlaylist(list.id)

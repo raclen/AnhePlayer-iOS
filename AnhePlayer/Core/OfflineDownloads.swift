@@ -200,6 +200,7 @@ struct OfflineDownloadFiles: Sendable {
     private func expectedLength(_ response: URLResponse) throws -> Int64? {
         guard let http = response as? HTTPURLResponse,
               let url = http.url, Web.secureURL(url.absoluteString) != nil else { throw PlayerIssue("下载没有返回有效的 HTTPS 响应。") }
+        if ExpiredAudioLink.canRefresh(httpStatus: http.statusCode) { throw ExpiredAudioLink() }
         guard http.statusCode == 200, http.value(forHTTPHeaderField: "Content-Range") == nil else {
             throw PlayerIssue("服务器未提供完整音频（HTTP \(http.statusCode)）。")
         }
@@ -367,10 +368,7 @@ final class OfflineDownloads: ObservableObject {
             defer { self.task = nil; self.job = nil }
             do {
                 try Task.checkCancellation()
-                let address = try await self.sources.downloadAddress(for: track, quality: quality)
-                let staged = try await self.files.stage(track, from: address.url, using: self.session) { [weak self] progress in
-                    await self?.update(progress, for: id)
-                }
+                let staged = try await self.stageRefreshingOnce(track, quality: quality, jobID: id)
                 defer { self.files.discard(staged) }
                 let item = try self.files.commit(staged)
                 self.items.insert(item, at: 0)
@@ -387,6 +385,24 @@ final class OfflineDownloads: ObservableObject {
             }
         }
         return true
+    }
+
+    private func stageRefreshingOnce(_ track: Track, quality: PlaybackQuality, jobID: UUID) async throws -> OfflineDownloadFiles.Staged {
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            let address = try await sources.downloadAddress(for: track, quality: quality)
+            try Task.checkCancellation()
+            do {
+                return try await files.stage(track, from: address.url, using: session) { [weak self] progress in
+                    await self?.update(progress, for: jobID)
+                }
+            } catch is ExpiredAudioLink {
+                try Task.checkCancellation()
+                if attempt > 0 { throw PlayerIssue("下载地址已失效，请点击重试。") }
+                // 保留同一个下载任务与音质；错误暂存文件已清理，重新取址仅一次。
+            }
+        }
+        throw PlayerIssue("无法取得有效的音频下载地址。")
     }
 
     @discardableResult func fillPresentation(for track: Track) -> Bool {

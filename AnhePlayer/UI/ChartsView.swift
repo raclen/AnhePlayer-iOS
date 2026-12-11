@@ -15,20 +15,18 @@ struct ChartsView: View {
     @State private var revision = 0
     @State private var loadedFor: Request?
     @State private var result: Result?
+    @State private var displayedPlatform: MusicPlatform?
+    @State private var loading: Request?
+    @State private var problem: String?
     @State private var selection: PublicCharts.Item?
     private var request: Request { .init(platform: platform, revision: revision) }
 
     var body: some View {
         let current = request
         List {
-            Picker("榜单平台", selection: $platform) {
-                ForEach(PublicCharts.platforms, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
+            PublicPlatformBar(platforms: PublicCharts.platforms, selection: $platform)
             Section("\(platform.title)榜单") {
-                if loadedFor != current {
-                    ProgressView("正在读取排行榜…")
-                } else {
+                if displayedPlatform == platform {
                     switch result {
                     case .success(let items):
                         if items.isEmpty { Text("暂无排行榜，可以稍后刷新。").foregroundStyle(.secondary) }
@@ -39,6 +37,11 @@ struct ChartsView: View {
                     case nil: EmptyView()
                     }
                 }
+                if loadedFor != current || loading == current { ProgressView("正在读取排行榜…") }
+                if let problem, displayedPlatform == platform {
+                    Text(problem).foregroundStyle(.secondary)
+                    Button("重试", action: refresh)
+                }
             }
         }
         .navigationTitle("排行榜")
@@ -46,21 +49,31 @@ struct ChartsView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button(action: refresh) { Label("刷新排行榜", systemImage: "arrow.clockwise") }
-                    .disabled(loadedFor != current)
+                    .disabled(loading == current)
             }
         }
         .task(id: current) { await load(current) }
+        .refreshable { await load(request, force: true) }
         .sheet(item: $selection) { item in PlaylistImportView(chart: item) }
     }
 
     private func refresh() { revision &+= 1 }
 
-    @MainActor private func load(_ current: Request) async {
-        let next: Result
-        do { next = .success(try await PublicCharts.list(current.platform)) }
-        catch { next = .failure((error as? PlayerIssue)?.message ?? "排行榜加载失败，请检查网络后重试。") }
-        guard !Task.isCancelled, current == request else { return }
-        result = next; loadedFor = current
+    @MainActor private func load(_ current: Request, force: Bool = false) async {
+        guard loading != current, force || loadedFor != current else { return }
+        loading = current
+        defer { if loading == current { loading = nil } }
+        do {
+            let items = try await PublicCharts.list(current.platform)
+            guard !Task.isCancelled, current == request else { return }
+            result = .success(items); displayedPlatform = current.platform; problem = nil
+        } catch {
+            guard !Task.isCancelled, current == request else { return }
+            let message = (error as? PlayerIssue)?.message ?? "排行榜加载失败，请检查网络后重试。"
+            if displayedPlatform == current.platform, case .success = result { problem = message }
+            else { result = .failure(message); displayedPlatform = current.platform; problem = nil }
+        }
+        loadedFor = current
     }
 }
 

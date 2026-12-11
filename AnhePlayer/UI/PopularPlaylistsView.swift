@@ -20,6 +20,7 @@ struct PopularPlaylistsView: View {
     @State private var revision = 0
     @State private var categoryRevision = 0
     @State private var items: [PlaylistSearch.Item] = []
+    @State private var metadata: [String: PublicCollectionMetadata] = [:]
     @State private var nextOffset: Int?
     @State private var completed: Request?
     @State private var error: String?
@@ -27,6 +28,8 @@ struct PopularPlaylistsView: View {
     @State private var categoriesCompleted: CategoryRequest?
     @State private var categoriesFailed = false
     @State private var selectedPlaylist: PlaylistSearch.Item?
+    @State private var loading: Request?
+    @State private var failedOffset: Int?
 
     private var request: Request { .init(filter: filter, offset: offset, revision: revision) }
     private var categoryRequest: CategoryRequest { .init(platform: filter.platform, revision: categoryRevision) }
@@ -34,20 +37,18 @@ struct PopularPlaylistsView: View {
     var body: some View {
         let current = request, categoryLoad = categoryRequest
         List {
-            Picker("歌单平台", selection: Binding(get: { filter.platform }, set: { selectPlatform($0) })) {
-                ForEach(PopularPlaylists.platforms, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
+            PublicPlatformBar(platforms: PopularPlaylists.platforms,
+                              selection: Binding(get: { filter.platform }, set: { selectPlatform($0) }))
             categorySection(categoryLoad)
             Section("\(filter.platform.title)热门歌单") {
                 ForEach(items) { item in
-                    Button { selectedPlaylist = item } label: { OnlinePlaylistRow(item: item) }
+                    Button { selectedPlaylist = item } label: { PublicPlaylistRow(item: item, artwork: metadata[item.id]?.artwork) }
                 }
-                if completed != current {
-                    ProgressView(items.isEmpty ? "正在读取热门歌单…" : "正在加载更多…")
+                if completed != current || loading != nil {
+                    ProgressView(items.isEmpty ? "正在读取热门歌单…" : current.offset == 0 ? "正在刷新…" : "正在加载更多…")
                 } else if let error {
                     Text(error).foregroundStyle(.secondary)
-                    Button("重试") { revision &+= 1 }
+                    Button("重试") { offset = failedOffset ?? offset; revision &+= 1 }
                 } else if let nextOffset {
                     Button { offset = nextOffset } label: { Label("加载更多歌单", systemImage: "arrow.down.circle") }
                         .anhePaginationMarker()
@@ -63,16 +64,17 @@ struct PopularPlaylistsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { updateFilter(filter) } label: { Label("刷新热门歌单", systemImage: "arrow.clockwise") }
-                    .disabled(completed != current)
+                Button { offset = 0; revision &+= 1 } label: { Label("刷新热门歌单", systemImage: "arrow.clockwise") }
+                    .disabled(loading != nil)
             }
         }
         .task(id: current) { await load(current) }
+        .refreshable { await refreshFirstPage() }
         .task(id: categoryLoad) { await loadCategories(categoryLoad) }
-        .sheet(item: $selectedPlaylist) { item in PlaylistImportView(onlineItem: item) }
+        .sheet(item: $selectedPlaylist) { item in PlaylistImportView(onlineItem: item, metadata: metadata[item.id] ?? .init()) }
     }
 
-    private var canAutoPage: Bool { completed == request && error == nil && nextOffset != nil && !items.isEmpty }
+    private var canAutoPage: Bool { loading == nil && completed == request && error == nil && nextOffset != nil && !items.isEmpty }
 
     private func categorySection(_ current: CategoryRequest) -> some View {
         Section("分类") {
@@ -118,22 +120,45 @@ struct PopularPlaylistsView: View {
 
     private func updateFilter(_ newFilter: Filter) {
         filter = newFilter; offset = 0; revision &+= 1
-        items = []; nextOffset = nil; error = nil
+        items = []; metadata = [:]; nextOffset = nil; error = nil; failedOffset = nil
     }
 
     @MainActor private func load(_ current: Request) async {
-        guard completed != current else { return }
+        guard completed != current, loading != current else { return }
+        loading = current
+        defer { if loading == current { loading = nil } }
         do {
             let page = try await PopularPlaylists.list(current.filter.platform, category: current.filter.category, offset: current.offset)
             guard !Task.isCancelled, current == request else { return }
+            if current.offset == 0 { items = []; metadata = [:] }
             var seen = Set(items.map(\.id))
             items.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
-            nextOffset = page.nextOffset; error = nil
+            metadata.merge(page.metadata, uniquingKeysWith: { first, _ in first })
+            nextOffset = page.nextOffset; error = nil; failedOffset = nil
         } catch {
             guard !Task.isCancelled, current == request else { return }
             self.error = (error as? PlayerIssue)?.message ?? "无法读取热门歌单，请检查网络后重试。"
+            failedOffset = current.offset
         }
         completed = current
+    }
+
+    @MainActor private func refreshFirstPage() async {
+        guard loading == nil else { return }
+        let original = request
+        loading = original
+        defer { if loading == original { loading = nil } }
+        do {
+            let page = try await PopularPlaylists.list(original.filter.platform, category: original.filter.category, offset: 0)
+            guard !Task.isCancelled, original == request else { return }
+            items = page.items; metadata = page.metadata; nextOffset = page.nextOffset; error = nil; failedOffset = nil
+            // 首屏成功才重置页码；随后 task 看到 completed，不会再次请求。
+            offset = 0; completed = request
+        } catch {
+            guard !Task.isCancelled, original == request else { return }
+            error = (error as? PlayerIssue)?.message ?? "刷新失败，已保留原列表，请稍后重试。"
+            failedOffset = 0; completed = original
+        }
     }
 
     @MainActor private func loadCategories(_ current: CategoryRequest) async {
