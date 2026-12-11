@@ -237,8 +237,8 @@ struct NeteaseRecommendationsAPI {
         let request = try Self.myPlaylistSongsRequest(ids, credential: credential)
         let (data, _) = try await Web.read(request, using: session) { http in
             if [301, 401].contains(http.statusCode) { throw NeteaseAccountError.expired }
-            guard http.statusCode == 200, http.url?.scheme == "https", http.url?.host == "music.163.com",
-                  http.url?.path == "/api/song/detail/" else { throw Self.myPlaylistFailure }
+            // URL.path 在 Apple 平台会折叠尾部斜杠；校验完整预期地址而不是文件系统式路径。
+            guard http.statusCode == 200, http.url?.absoluteString == request.url?.absoluteString else { throw Self.myPlaylistFailure }
         }
         try Task.checkCancellation()
         guard let root = try JSONSerialization.jsonObject(with: data) as? Object else { throw Self.myPlaylistFailure }

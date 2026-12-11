@@ -1,7 +1,6 @@
 import Foundation
 
-// 独立非 UI 可执行回归，不接触真实账号，也不改现有 ProtocolSmoke 的入口。
-// macOS：与现有协议命令相同编译 Core/*.swift，但仅传入本文件作为 @main。
+// ProtocolSmoke 中的非 UI 回归，只读取模拟的账号接口，不接触真实账号。
 private final class MyPlaylistsFixture: URLProtocol {
     static let playlistsPath = "/weapi/user/playlist"
     static let detailPath = "/weapi/v6/playlist/detail"
@@ -40,7 +39,8 @@ private final class MyPlaylistsFixture: URLProtocol {
     override func stopLoading() { lock.lock(); stopped = true; lock.unlock() }
 
     override func startLoading() {
-        guard let url = request.url else { preconditionFailure("缺少请求 URL") }
+        guard let url = request.url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { preconditionFailure("缺少请求 URL") }
+        let path = parts.percentEncodedPath
         precondition(url.scheme == "https" && url.host == "music.163.com")
         precondition(request.value(forHTTPHeaderField: "Referer") == "https://music.163.com/")
         precondition(request.value(forHTTPHeaderField: "Origin") == "https://music.163.com")
@@ -48,11 +48,11 @@ private final class MyPlaylistsFixture: URLProtocol {
         precondition(!request.httpShouldHandleCookies)
         let cookie = request.value(forHTTPHeaderField: "Cookie")!
         precondition(cookie == "MUSIC_U=fixture" || cookie == "MUSIC_U=replacement")
-        Self.pathsLock.lock(); Self.recordedPaths.append(url.path); Self.pathsLock.unlock()
+        Self.pathsLock.lock(); Self.recordedPaths.append(path); Self.pathsLock.unlock()
         let root: [String: Any]
-        if Self.failurePath == url.path { root = ["code": Self.failureCode] }
+        if Self.failurePath == path { root = ["code": Self.failureCode] }
         else {
-            switch url.path {
+            switch path {
             case "/weapi/w/nuser/account/get":
                 precondition(request.httpMethod == "POST")
                 root = ["code": 200, "profile": ["userId": cookie.contains("replacement") ? "202" : "101", "nickname": "测试用户"]]
@@ -65,7 +65,7 @@ private final class MyPlaylistsFixture: URLProtocol {
                                                     "trackIds": Self.songIDs.map { ["id": $0] }]]
             case Self.songsPath:
                 precondition(request.httpMethod == "GET")
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+                let query = parts.queryItems!
                 precondition(query.count == 1 && query[0].name == "ids")
                 let numbers = try! JSONSerialization.jsonObject(with: Data(query[0].value!.utf8)) as! [NSNumber]
                 let ids = numbers.map(\.stringValue)
@@ -76,12 +76,12 @@ private final class MyPlaylistsFixture: URLProtocol {
                      "cookie": "discard-this-private-field", "url": "https://private.invalid/stream"]
                 }
                 root = ["code": 200, "songs": songs, "privateResponse": "discard-this-private-field"]
-            default: preconditionFailure("不能请求热榜、公开歌单、网页或无关域名")
+            default: preconditionFailure("出乎预期的模拟账号接口：\(path)")
             }
         }
         let body = try! JSONSerialization.data(withJSONObject: root)
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
-        if Self.delayedPath == url.path {
+        if Self.delayedPath == path {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { self.deliver(body, response) }
         } else { deliver(body, response) }
     }
