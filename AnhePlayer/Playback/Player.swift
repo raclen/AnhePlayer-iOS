@@ -24,6 +24,8 @@ final class Player: ObservableObject {
     @Published private(set) var index = 0
     @Published private(set) var wantsPlay = false
     @Published private(set) var loading = false
+    @Published private(set) var isActuallyPlaying = false
+    @Published private(set) var playbackLog = PlaybackLogState()
     @Published private(set) var finished = false
     @Published private(set) var problem: String?
     @Published private(set) var elapsed: Double = 0
@@ -56,6 +58,9 @@ final class Player: ObservableObject {
         let onlineMusic: Bool
         let refreshedLink: Bool
         var refreshDeadline: TimeInterval?
+        let platform: PlaybackLogPlatform
+        var alternative = false
+        var startupDeadline: TimeInterval?
         let attemptID = UUID()
 
         func failureMessage(_ fallback: String) -> String {
@@ -91,6 +96,7 @@ final class Player: ObservableObject {
     private weak var recordedItem: AVPlayerItem?
     private var lastSavedQueue: ListeningLibrary.QueueSnapshot?
     private var resumePoint: (entry: UUID, seconds: Double, inFlight: Bool)?
+    private var resumeSeekID = UUID()
     private var sleepTask: Task<Void, Never>?
     private var suspendedMusic: SuspendedMusic?
     private var radioFavoriteIDs: Set<String>?
@@ -104,6 +110,11 @@ final class Player: ObservableObject {
     private var refreshingLinkBefore: TimeInterval?
     private var lastActiveAttempt: UUID?
     private var confirmedMusicPosition: (attempt: UUID, entry: UUID, seconds: Double)?
+    private var musicRecovery: OnlinePlaybackRecovery?
+    private var musicRecoveryTask: Task<Void, Never>?
+    private var recoveryWindow: [(AVPlayerItem, ResolvedItem)] = []
+    private var recoveryObservation: (time: TimeInterval, position: TimeInterval)?
+    private var originalLinkRefreshed = false
     private var radioAutoReconnect: Bool { UserDefaults.standard.object(forKey: Self.radioReconnectKey) as? Bool ?? true }
     private var artworkState = NowPlayingArtworkState<MPMediaItemArtwork>()
     private var artworkTask: Task<Void, Never>?
@@ -255,6 +266,7 @@ final class Player: ObservableObject {
         if autoplay { AppDiagnostics.shared.record(isRadio ? .radio : .player, .play, count: entries.count, index: position) }
         cancelRadioRecovery()
         cancelMusicWatchdog()
+        cancelOnlineRecovery(reset: true)
         refreshingLinkBefore = deadline
         confirmedMusicPosition = nil; lastActiveAttempt = nil
         if entries.isEmpty { offlineOnly = false }
@@ -262,7 +274,9 @@ final class Player: ObservableObject {
             cancelSleepTimer()
         }
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
+        resumeSeekID = UUID()
         audio.pause(); audio.removeAllItems(); queue = entries; index = position; nextToLoad = currentEntry?.id
+        playbackLog.select(entryID: currentEntry?.id, track: current)
         pendingSeek = nil; elapsed = seconds; finished = false; problem = nil; deferredError = nil; resumeAfterInterruption = false
         resumePoint = currentEntry.flatMap { entry in seconds > 0 ? (entry.id, seconds, false) : nil }
         wantsPlay = autoplay; loading = autoplay
@@ -403,6 +417,9 @@ final class Player: ObservableObject {
 
     private func editQueue(_ entries: [QueueEntry], keeping currentID: UUID, playNext: [UUID] = []) {
         guard let position = entries.firstIndex(where: { $0.id == currentID }) else { return }
+        // 编辑队列必须作废搜索/取址，但保留当前实际项和本轮已尝试平台。
+        let wasRecovering = musicRecoveryTask != nil
+        cancelOnlineRecovery(reset: false)
         let previousTarget = nextToLoad
         let submitted = resolved.values.contains { $0.entryID == currentID }
         queue = entries; index = position
@@ -421,9 +438,14 @@ final class Player: ObservableObject {
         }
         if previousTarget != newTarget {
             generation = UUID(); fetch?.cancel(); fetch = nil; deferredError = nil
+            resumeSeekID = UUID(); resumePoint?.inFlight = false
         }
         nextToLoad = newTarget
-        fill(); updateStatus(); savePlaybackPosition()
+        if wasRecovering {
+            generation = UUID(); fetch?.cancel(); fetch = nil; deferredError = nil
+            nextToLoad = currentID
+        }
+        startCurrentItem(); fill(); updateStatus(); savePlaybackPosition()
     }
 
     func selectQueueEntry(_ id: UUID) {
@@ -456,6 +478,7 @@ final class Player: ObservableObject {
         if case .endOfTrack? = sleepTimer { cancelSleepTimer() }
         let items = audio.items()
         if items.count >= 2, resolved[ObjectIdentifier(items[1])]?.entryID == id {
+            cancelOnlineRecovery(reset: true)
             // 锁屏或耳机切歌直接消费已排好的条目，不重新联网解析同一首。
             resolved.removeValue(forKey: ObjectIdentifier(items[0])); audio.advanceToNextItem()
             index = target; elapsed = 0; resume(); return
@@ -465,9 +488,17 @@ final class Player: ObservableObject {
     func toggle() { wantsPlay ? pause() : resume() }
     func pause() {
         resumeAfterInterruption = false; wantsPlay = false; audio.pause()
+        resumeSeekID = UUID(); resumePoint?.inFlight = false
+        cancelOnlineRecovery(reset: false)
+        if let step = playbackLog.steps.last {
+            playbackLog.record(step.platform, status: step.status == .searching || step.status == .resolving ? .cancelled : .paused)
+        }
         cancelMusicWatchdog()
         refreshingLinkBefore = nil
-        if let item = audio.currentItem { resolved[ObjectIdentifier(item)]?.refreshDeadline = nil }
+        if let item = audio.currentItem {
+            resolved[ObjectIdentifier(item)]?.refreshDeadline = nil
+            resolved[ObjectIdentifier(item)]?.startupDeadline = nil
+        }
         if !isRadio, audio.items().isEmpty {
             // 暂停正在解析的当前曲；已存在当前项时，保留属于下一首的预取任务。
             fetch?.cancel(); fetch = nil
@@ -515,6 +546,11 @@ final class Player: ObservableObject {
         if isRadio, !wantsPlay {
             radioRecovery = RadioPlaybackRecovery()
             loadQueue(queue, at: index, autoplay: true); return
+        }
+        if !isRadio, let item = audio.currentItem, item.status == .failed {
+            if let entry = resolved[ObjectIdentifier(item)] { rememberActualPosition(item: item, entry: entry) }
+            let seconds = resumePoint?.entry == currentEntry.id ? (resumePoint?.seconds ?? 0) : 0
+            loadQueue(queue, at: index, autoplay: true, resumeAt: seconds); return
         }
         if finished || problem != nil {
             let target = finished ? (nextAutomatic(after: currentEntry.id, in: entryIDs).flatMap { position(of: $0) } ?? index) : index
@@ -564,6 +600,11 @@ final class Player: ObservableObject {
               let activeID = resolved[ObjectIdentifier(item)]?.entryID, entryID == nil || entryID == activeID else { return }
         let targets = seekableRanges(for: item).map { min(max(seconds, $0.lowerBound), $0.upperBound) }
         guard let target = targets.min(by: { abs($0 - seconds) < abs($1 - seconds) }) else { return }
+        cancelOnlineRecovery(reset: false)
+        cancelMusicWatchdog()
+        resumeSeekID = UUID()
+        resolved[ObjectIdentifier(item)]?.startupDeadline = nil
+        resolved[ObjectIdentifier(item)]?.refreshDeadline = nil
         let stamp = UUID(), itemID = ObjectIdentifier(item)
         pendingSeek = (stamp, itemID, target)
         let time = CMTime(seconds: target, preferredTimescale: 600)
@@ -585,13 +626,17 @@ final class Player: ObservableObject {
         }
         guard item.status == .readyToPlay, !point.inFlight else { return }
         resumePoint?.inFlight = true
+        let stamp = UUID(), token = generation
+        resumeSeekID = stamp
         let duration = item.duration.seconds
         let target = duration.isFinite && duration > 0 ? min(point.seconds, max(0, duration - 0.25)) : point.seconds
         let time = CMTime(seconds: target, preferredTimescale: 600)
         let tolerance = CMTime(seconds: 0.15, preferredTimescale: 600)
         item.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self, weak item] _ in
             Task { @MainActor in
-                guard let self, let item, self.audio.currentItem === item, self.resumePoint?.entry == point.entry else { return }
+                guard let self, let item, self.generation == token, self.resumeSeekID == stamp,
+                      self.audio.currentItem === item, self.resumePoint?.entry == point.entry else { return }
+                guard self.wantsPlay else { self.resumePoint?.inFlight = false; return }
                 self.resumePoint = nil
                 self.startCurrentItem(); self.updateStatus(); self.savePlaybackPosition()
             }
@@ -626,10 +671,15 @@ final class Player: ObservableObject {
 
     // 提前向系统播放器排入下一首。正常切歌不依赖锁屏后主界面重新获得执行时间。
     private func fill() {
-        guard fetch == nil, deferredError == nil, problem == nil, !finished,
+        guard musicRecoveryTask == nil, fetch == nil, deferredError == nil, problem == nil, !finished,
               wantsPlay || !audio.items().isEmpty, audio.items().count < 2,
               let nextToLoad, let position = position(of: nextToLoad) else { return }
         let token = generation, entry = queue[position]
+        if entry.id == currentEntry?.id {
+            playbackLog.select(entryID: entry.id, track: entry.track)
+            playbackLog.record(PlaybackLogPlatform(source: entry.track.source), status: .resolving,
+                               newAttempt: playbackLog.steps.last?.status == .failed)
+        }
         let retryDeadline = entry.id == currentEntry?.id ? refreshingLinkBefore : nil
         fetch = Task { [weak self] in
             guard let self else { return }
@@ -656,7 +706,11 @@ final class Player: ObservableObject {
                 guard self.audio.canInsert(item, after: tail) else { throw PlayerIssue("系统播放器无法接收这首歌。") }
                 let online = !self.offlineOnly && !address.url.isFileURL && MusicPlatform(rawValue: entry.track.source) != nil
                 let resolvedItem = ResolvedItem(entryID: entry.id, upgradedToHTTPS: address.upgradedToHTTPS, onlineMusic: online,
-                                                refreshedLink: retryDeadline != nil, refreshDeadline: retryDeadline)
+                                                refreshedLink: retryDeadline != nil, refreshDeadline: retryDeadline,
+                                                platform: PlaybackLogPlatform(source: address.url.isFileURL && MusicPlatform(rawValue: entry.track.source) != nil ? "downloaded" : entry.track.source))
+                if entry.id == self.currentEntry?.id {
+                    self.playbackLog.record(resolvedItem.platform, status: .loading)
+                }
                 self.resolved[ObjectIdentifier(item)] = resolvedItem
                 if online, tail == nil, let point = self.resumePoint, point.entry == entry.id {
                     // 从已有断点重试，若 seek 成功但尚未恢复出声就再次失败，保留原断点。
@@ -664,6 +718,7 @@ final class Player: ObservableObject {
                 }
                 self.nextToLoad = self.nextAutomatic(after: entry.id, in: self.entryIDs)
                 self.audio.insert(item, after: tail)
+                if tail == nil { self.restoreRecoveryWindow(after: item) }
                 self.startCurrentItem()
                 self.fill()
             } catch {
@@ -673,6 +728,11 @@ final class Player: ObservableObject {
                 if retryDeadline != nil { self.refreshingLinkBefore = nil }
                 AppDiagnostics.shared.record(self.isRadio ? .radio : .player, .resolveFailed, count: self.queue.count, index: position)
                 let message = (error as? PlayerIssue)?.message ?? (entry.track.isRadio ? "无法连接直播电台，请重试。" : "歌曲解析失败，请重试。")
+                if entry.id == self.currentEntry?.id, self.audio.items().isEmpty {
+                    self.playbackLog.record(PlaybackLogPlatform(source: entry.track.source), status: .failed, failure: .resolve)
+                }
+                if entry.id == self.currentEntry?.id, self.audio.items().isEmpty,
+                   self.recoverOnline(entry: entry, failure: .resolve) { return }
                 self.deferredError = message
                 if self.audio.items().isEmpty {
                     self.index = position
@@ -690,14 +750,23 @@ final class Player: ObservableObject {
            let position = position(of: entry.entryID) {
             lastActiveAttempt = entry.attemptID
             if index != position { index = position; elapsed = 0 }
+            if playbackLog.entryID != entry.entryID {
+                cancelOnlineRecovery(reset: true)
+                playbackLog.select(entryID: entry.entryID, track: current)
+                playbackLog.record(entry.platform, status: .loading)
+            }
             itemStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                 Task { @MainActor in
                     guard let self, self.audio.currentItem === item else { return }
                     if item.status == .failed {
+                        guard self.wantsPlay else { self.updateStatus(); return }
                         if self.isRadio { self.handleRadioFailure("无法播放此电台，请重试或切换电台。") }
                         else if !self.refreshExpiredLink(item, entry: entry, error: item.error) {
-                            self.stopWithError(entry.failureMessage("系统无法播放此音频，请检查格式、网络或音源。"),
-                                               expectedAttempt: entry.attemptID, failedItem: item)
+                            self.playbackLog.record(entry.platform, status: .failed, failure: .media)
+                            if !self.recoverOnline(item: item, resolvedItem: entry, failure: .media) {
+                                self.stopWithError(entry.failureMessage("系统无法播放此音频，请检查格式、网络或音源。"),
+                                                   expectedAttempt: entry.attemptID, failedItem: item)
+                            }
                         }
                     }
                     else {
@@ -721,11 +790,18 @@ final class Player: ObservableObject {
                 if !audio.items().contains(where: { $0 === item }) { resolved.removeValue(forKey: ObjectIdentifier(item)) }
                 return
             }
+            if !wantsPlay {
+                rememberActualPosition(item: item, entry: entry)
+                if audio.currentItem == nil { nextToLoad = entry.entryID }
+                updateStatus(); return
+            }
         }
         if isRadio { index = position; handleRadioFailure("电台直播已中断，点击播放可重新连接。"); return }
         if failed {
             let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error ?? item.error
             if refreshExpiredLink(item, entry: entry, error: error) { return }
+            playbackLog.record(entry.platform, status: .failed, failure: .media)
+            if recoverOnline(item: item, resolvedItem: entry, failure: .media) { return }
             if !stopWithError(entry.failureMessage("播放中断，请检查网络或切换音源后重试。"), expectedAttempt: entry.attemptID, failedItem: item) {
                 resolved.removeValue(forKey: ObjectIdentifier(item))
             }
@@ -755,11 +831,12 @@ final class Player: ObservableObject {
 
     private func refreshExpiredLink(_ item: AVPlayerItem, entry: ResolvedItem, error: Error?) -> Bool {
         guard wantsPlay, !isRadio, !offlineOnly, !finished, problem == nil, entry.onlineMusic, !entry.refreshedLink,
+              !entry.alternative, !originalLinkRefreshed,
               resolved[ObjectIdentifier(item)]?.attemptID == entry.attemptID, pendingSeek == nil,
               let url = (item.asset as? AVURLAsset)?.url else { return false }
         let active = audio.currentItem.flatMap { resolved[ObjectIdentifier($0)]?.attemptID }
         guard PlaybackItemFailureOwnership.accepts(entry.attemptID, current: active, lastActive: lastActiveAttempt),
-              entry.entryID == currentEntry?.id, let index = position(of: entry.entryID) else { return false }
+              entry.entryID == currentEntry?.id, position(of: entry.entryID) != nil else { return false }
         let now = ProcessInfo.processInfo.systemUptime
         let deadline: TimeInterval
         if let progress = musicProgress, progress.attemptID == entry.attemptID {
@@ -770,7 +847,10 @@ final class Player: ObservableObject {
         rememberActualPosition(item: item, entry: entry)
         let seconds = resumePoint?.entry == entry.entryID ? (resumePoint?.seconds ?? 0) : 0
         // 只重建当前原生项所处的播放窗口，不改变逻辑队列、随机顺序或音源平台。
-        loadQueue(queue, at: index, autoplay: true, resumeAt: seconds, refreshingBefore: deadline)
+        playbackLog.record(entry.platform, status: .failed, failure: .media)
+        ensureOnlineRecovery()
+        rebuildCurrentWindow(resumeAt: seconds, refreshingBefore: min(deadline, musicRecovery?.deadline ?? deadline))
+        originalLinkRefreshed = true
         return true
     }
 
@@ -811,6 +891,10 @@ final class Player: ObservableObject {
         AppDiagnostics.shared.record(isRadio ? .radio : .player, .playbackFailed, count: queue.count, index: index)
         cancelRadioRecovery()
         cancelMusicWatchdog()
+        cancelOnlineRecovery(reset: false)
+        if let step = playbackLog.steps.last, step.status != .failed, step.status != .noMatch {
+            playbackLog.record(step.platform, status: .failed)
+        }
         refreshingLinkBefore = nil
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
         pendingSeek = nil; resumePoint?.inFlight = false
@@ -837,6 +921,138 @@ final class Player: ObservableObject {
         }
     }
 
+    private func cancelOnlineRecovery(reset: Bool) {
+        musicRecoveryTask?.cancel(); musicRecoveryTask = nil
+        musicRecovery?.observe(advancing: false); recoveryObservation = nil
+        if reset {
+            musicRecovery = nil; recoveryWindow = []; originalLinkRefreshed = false
+        }
+    }
+
+    private func ensureOnlineRecovery() {
+        guard let entry = currentEntry, musicRecovery?.entryID != entry.id else { return }
+        let id = entry.id
+        musicRecovery = OnlinePlaybackRecovery(entryID: id, original: entry.track,
+            search: { query, platform in
+                // 统一目录入口负责平台分页与限量，不使用任何账号取流接口。
+                try await platform.search(query, offset: 0).tracks
+            }, resolve: { [weak self] track, timeout in
+                guard let self else { throw CancellationError() }
+                // 不查候选的下载副本；替代路径永不落盘，也不改变原曲的资料或身份。
+                let address = try await self.sources.playbackAddress(for: track, resolveTimeout: timeout)
+                return OnlinePlaybackRoute(track: track, url: address.url, upgradedToHTTPS: address.upgradedToHTTPS)
+            }, stage: { [weak self] platform, status, failure in
+                guard let self, !Task.isCancelled, self.wantsPlay, self.currentEntry?.id == id,
+                      self.musicRecoveryTask != nil else { return }
+                self.playbackLog.record(PlaybackLogPlatform(source: platform.rawValue), status: status, failure: failure,
+                                        newAttempt: status == .searching || status == .resolving && self.playbackLog.steps.last?.status == .failed)
+            })
+    }
+
+    // 冻结当前窗口，保留原生下一首对象。移除失败的加载器后才开始搜索，不能误播后继。
+    private func rebuildCurrentWindow(resumeAt seconds: Double, refreshingBefore deadline: TimeInterval? = nil) {
+        let oldCurrent = audio.currentItem
+        if !audio.items().isEmpty {
+            recoveryWindow = audio.items().compactMap { item in
+                guard item !== oldCurrent, let info = resolved[ObjectIdentifier(item)] else { return nil }
+                return (item, info)
+            }
+        }
+        cancelMusicWatchdog()
+        generation = UUID(); fetch?.cancel(); fetch = nil; itemStatus = nil
+        resumeSeekID = UUID()
+        audio.pause(); audio.removeAllItems(); resolved.removeAll()
+        lastActiveAttempt = nil; pendingSeek = nil; deferredError = nil
+        elapsed = seconds; resumePoint = currentEntry.flatMap { seconds > 0 ? ($0.id, seconds, false) : nil }
+        nextToLoad = currentEntry?.id; refreshingLinkBefore = deadline
+        isActuallyPlaying = false; loading = wantsPlay
+        if deadline != nil { fill() }
+    }
+
+    private func restoreRecoveryWindow(after item: AVPlayerItem) {
+        let retained = recoveryWindow; recoveryWindow = []
+        var tail = item
+        for (upcoming, info) in retained {
+            guard let currentID = resolved[ObjectIdentifier(tail)]?.entryID,
+                  nextAutomatic(after: currentID, in: entryIDs) == info.entryID,
+                  audio.canInsert(upcoming, after: tail) else { continue }
+            resolved[ObjectIdentifier(upcoming)] = info
+            audio.insert(upcoming, after: tail); tail = upcoming
+            nextToLoad = nextAutomatic(after: info.entryID, in: entryIDs)
+        }
+    }
+
+    private func recoverOnline(item: AVPlayerItem, resolvedItem info: ResolvedItem, failure: PlaybackLogFailure) -> Bool {
+        let active = audio.currentItem.flatMap { resolved[ObjectIdentifier($0)]?.attemptID }
+        guard info.onlineMusic, !isRadio, !offlineOnly, wantsPlay, !finished, problem == nil,
+              pendingSeek == nil, info.entryID == currentEntry?.id,
+              resolved[ObjectIdentifier(item)]?.attemptID == info.attemptID,
+              PlaybackItemFailureOwnership.accepts(info.attemptID, current: active, lastActive: lastActiveAttempt),
+              let entry = currentEntry else { return false }
+        if musicRecoveryTask != nil { return true }
+        rememberActualPosition(item: item, entry: info)
+        return recoverOnline(entry: entry, failure: failure, platform: info.platform)
+    }
+
+    @discardableResult
+    private func recoverOnline(entry: QueueEntry, failure: PlaybackLogFailure, platform: PlaybackLogPlatform? = nil) -> Bool {
+        guard entry.id == currentEntry?.id, !isRadio, !offlineOnly, wantsPlay, !finished, problem == nil,
+              OnlinePlaybackMatch.eligible(entry.track), pendingSeek == nil,
+              audio.currentItem == nil || resolved[ObjectIdentifier(audio.currentItem!)]?.entryID == entry.id else { return false }
+        if musicRecoveryTask != nil { return true }
+        playbackLog.select(entryID: entry.id, track: entry.track)
+        playbackLog.record(platform ?? PlaybackLogPlatform(source: entry.track.source), status: .failed, failure: failure)
+        ensureOnlineRecovery()
+        guard let recovery = musicRecovery else { return false }
+        recovery.beginFailure()
+        guard recovery.remaining > 0 else { return false }
+        let point = resumePoint?.entry == entry.id ? (resumePoint?.seconds ?? 0) : 0
+        rebuildCurrentWindow(resumeAt: point)
+        let token = generation
+        musicRecoveryTask = Task { [weak self] in
+            do {
+                let route = try await recovery.next()
+                try Task.checkCancellation()
+                guard let self, self.generation == token, self.currentEntry?.id == entry.id,
+                      self.wantsPlay, self.musicRecovery === recovery, self.audio.currentItem == nil else { return }
+                self.musicRecoveryTask = nil
+                guard let route, recovery.remaining > 0 else {
+                    self.stopWithError("未能找到可播放的同曲，点击播放可重新尝试。"); return
+                }
+                let item = AVPlayerItem(url: route.url)
+                guard self.audio.canInsert(item, after: nil) else {
+                    self.playbackLog.record(PlaybackLogPlatform(source: route.track.source), status: .failed, failure: .media)
+                    if !self.recoverOnline(entry: entry, failure: .media, platform: PlaybackLogPlatform(source: route.track.source)) {
+                        self.stopWithError("系统播放器无法接收备用音频，请重试。")
+                    }
+                    return
+                }
+                let info = ResolvedItem(entryID: entry.id, upgradedToHTTPS: route.upgradedToHTTPS, onlineMusic: true,
+                    refreshedLink: true, refreshDeadline: nil, platform: PlaybackLogPlatform(source: route.track.source),
+                    alternative: true, startupDeadline: min(ProcessInfo.processInfo.systemUptime + OnlinePlaybackRecovery.startupLimit, recovery.deadline))
+                self.resolved[ObjectIdentifier(item)] = info
+                if point > 0 { self.confirmedMusicPosition = (info.attemptID, entry.id, point) }
+                self.nextToLoad = self.nextAutomatic(after: entry.id, in: self.entryIDs)
+                self.audio.insert(item, after: nil)
+                self.restoreRecoveryWindow(after: item)
+                self.startCurrentItem(); self.fill(); self.updateStatus()
+            } catch is CancellationError {
+                guard let self, !Task.isCancelled, self.generation == token, self.currentEntry?.id == entry.id else { return }
+                // 音源运行时主动关闭与用户取消不同；清理等待，不把取消算作平台失败。
+                self.musicRecoveryTask = nil
+                if let step = self.playbackLog.steps.last { self.playbackLog.record(step.platform, status: .cancelled) }
+                self.pause()
+            }
+            catch {
+                guard let self, !Task.isCancelled, self.generation == token, self.currentEntry?.id == entry.id, self.wantsPlay else { return }
+                self.musicRecoveryTask = nil
+                self.stopWithError("备用播放恢复失败，请重试。")
+            }
+        }
+        updateStatus()
+        return true
+    }
+
     private func cancelMusicWatchdog() {
         musicWatchdog?.cancel(); musicWatchdog = nil; musicProgress = nil
     }
@@ -851,16 +1067,25 @@ final class Player: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         if musicProgress?.attemptID != entry.attemptID {
             cancelMusicWatchdog()
-            musicProgress = OnlineMusicPlaybackProgress(attemptID: entry.attemptID, now: now, position: item.currentTime().seconds)
+            var limits = OnlineMusicPlaybackProgress.Limits()
+            if entry.alternative { limits.startup = OnlinePlaybackRecovery.startupLimit; limits.seeking = OnlinePlaybackRecovery.startupLimit }
+            musicProgress = OnlineMusicPlaybackProgress(attemptID: entry.attemptID, now: now, position: item.currentTime().seconds, limits: limits)
         }
         let seeking = pendingSeek != nil || resumePoint?.inFlight == true
         let failure = musicProgress?.sample(now: now, position: item.currentTime().seconds, seeking: seeking,
                                             playing: audio.timeControlStatus == .playing)
         if let seconds = musicProgress?.lastProgressPosition {
             confirmedMusicPosition = (entry.attemptID, entry.entryID, seconds)
+            resolved[ObjectIdentifier(item)]?.startupDeadline = nil
+            resolved[ObjectIdentifier(item)]?.refreshDeadline = nil
         }
         if let deadline = entry.refreshDeadline, now >= deadline, musicProgress?.hasConfirmedProgress != true {
+            if recoverOnline(item: item, resolvedItem: entry, failure: .startupTimeout) { return true }
             return stopWithError("重新取流后未能起播，点击播放可重试。", expectedAttempt: entry.attemptID)
+        }
+        if let deadline = entry.startupDeadline, now >= deadline, musicProgress?.hasConfirmedProgress != true {
+            if recoverOnline(item: item, resolvedItem: entry, failure: .startupTimeout) { return true }
+            return stopWithError("备用音频起播超时，点击播放可重试。", expectedAttempt: entry.attemptID)
         }
         if let failure {
             let message: String
@@ -869,7 +1094,20 @@ final class Player: ObservableObject {
             case .stalled: message = "歌曲播放长时间没有进展，点击播放可从断点重试。"
             case .seeking: message = "播放位置调整超时，点击播放可从上次有效进度重试。"
             }
+            let category: PlaybackLogFailure = failure == .stalled ? .stallTimeout : .startupTimeout
+            if failure != .seeking, recoverOnline(item: item, resolvedItem: entry, failure: category) { return true }
             return stopWithError(message, expectedAttempt: entry.attemptID)
+        }
+        let actual = item.currentTime().seconds
+        if let recovery = musicRecovery, recovery.entryID == entry.entryID, actual.isFinite {
+            if let previous = recoveryObservation {
+                if now - previous.time >= 0.45 {
+                    recovery.observe(advancing: !seeking && audio.timeControlStatus == .playing &&
+                                     musicProgress?.hasConfirmedProgress == true && actual - previous.position >= 0.1,
+                                     platform: MusicPlatform(rawValue: entry.platform.rawValue))
+                    recoveryObservation = (now, actual)
+                }
+            } else { recoveryObservation = (now, actual) }
         }
         if musicWatchdog == nil {
             let attempt = entry.attemptID
@@ -997,6 +1235,11 @@ final class Player: ObservableObject {
         let remote = MPRemoteCommandCenter.shared()
         syncCurrentIndex()
         let item = audio.currentItem.flatMap { resolved[ObjectIdentifier($0)] == nil ? nil : $0 }
+        if playbackLog.entryID != currentEntry?.id {
+            cancelOnlineRecovery(reset: true)
+            playbackLog.select(entryID: currentEntry?.id, track: current)
+            if let item, let entry = resolved[ObjectIdentifier(item)] { playbackLog.record(entry.platform, status: .loading) }
+        }
         if let item, let entry = resolved[ObjectIdentifier(item)] { lastActiveAttempt = entry.attemptID }
         effects.setCurrent(item, entryID: item.flatMap { resolved[ObjectIdentifier($0)]?.entryID })
         if let seek = pendingSeek, seek.item != item.map(ObjectIdentifier.init) { pendingSeek = nil }
@@ -1008,14 +1251,24 @@ final class Player: ObservableObject {
         remote.playCommand.isEnabled = current != nil && !wantsPlay; remote.pauseCommand.isEnabled = wantsPlay
         remote.togglePlayPauseCommand.isEnabled = current != nil
         selectNowPlayingArtwork(for: currentEntry)
-        guard let track = current else { duration = 0; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
+        guard let track = current else {
+            duration = 0; isActuallyPlaying = false; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return
+        }
         let actualDuration = item?.duration.seconds ?? 0
         let shownDuration = track.isRadio ? 0 : (actualDuration.isFinite && actualDuration > 0 ? actualDuration : Double(track.seconds))
         if duration != shownDuration { duration = shownDuration }
         if updateMusicProgress(item: item) { return }
-        let needsConfirmation = item.flatMap { resolved[ObjectIdentifier($0)]?.onlineMusic } == true && musicProgress?.hasConfirmedProgress != true
+        let recentlyAdvanced = musicProgress?.lastProgressTime.map { ProcessInfo.processInfo.systemUptime - $0 < 2 } ?? false
+        let needsConfirmation = item.flatMap { resolved[ObjectIdentifier($0)]?.onlineMusic } == true &&
+            (musicProgress?.hasConfirmedProgress != true || !recentlyAdvanced)
         let buffering = wantsPlay && (audio.timeControlStatus != .playing || needsConfirmation)
         if loading != buffering { loading = buffering }
+        let actuallyPlaying = wantsPlay && problem == nil && item != nil && audio.timeControlStatus == .playing && !needsConfirmation &&
+            pendingSeek == nil && resumePoint == nil
+        if isActuallyPlaying != actuallyPlaying { isActuallyPlaying = actuallyPlaying }
+        if let item, let entry = resolved[ObjectIdentifier(item)], problem == nil, entry.entryID == currentEntry?.id {
+            playbackLog.record(entry.platform, status: actuallyPlaying ? .playing : (wantsPlay ? .loading : .paused))
+        }
         if track.isRadio { updateRadioWatchdog(hasItem: item != nil) }
         let actualTime = item?.currentTime().seconds ?? 0
         if track.isRadio { if elapsed != 0 { elapsed = 0 } }

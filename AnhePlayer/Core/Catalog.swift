@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 struct PlayerIssue: LocalizedError {
@@ -24,6 +25,10 @@ enum MusicPlatform: String, CaseIterable, Codable, Hashable, Sendable {
     }
 
     func search(_ query: String, offset: Int) async throws -> CatalogPage {
+        try await MusicSearchCache.shared.search(query, source: self, offset: offset)
+    }
+
+    func loadSearchPage(_ query: String, offset: Int) async throws -> CatalogPage {
         switch self {
         case .netease: return try await NeteaseCatalog.search(query, offset: offset)
         case .qq: return try await QQCatalog.search(query, offset: offset)
@@ -33,7 +38,7 @@ enum MusicPlatform: String, CaseIterable, Codable, Hashable, Sendable {
     }
 }
 
-struct CatalogPage {
+struct CatalogPage: Sendable {
     let tracks: [Track]
     let nextOffset: Int?
 }
@@ -168,46 +173,87 @@ enum NeteaseCatalog {
 
 enum QQCatalog {
     private typealias Object = [String: Any]
-    private static let pageSize = 15
+    static let pageSize = 15
     private static let maximumOffset = 1500
+    private static let unavailable = PlayerIssue("QQ 音乐搜索暂不可用，请稍后重试。")
+
+    static func validateSearchOffset(_ offset: Int) throws {
+        guard (0...maximumOffset).contains(offset), offset.isMultiple(of: pageSize) else { throw PlayerIssue("搜索页码超出范围。") }
+    }
 
     static func request(for query: String, offset: Int) throws -> URLRequest {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { throw PlayerIssue("请输入歌名或歌手。") }
-        guard (0...maximumOffset).contains(offset), offset.isMultiple(of: pageSize) else { throw PlayerIssue("搜索页码超出范围。") }
+        try validateSearchOffset(offset)
         var parts = URLComponents()
         parts.scheme = "https"; parts.host = "c.y.qq.com"; parts.path = "/soso/fcgi-bin/client_search_cp"
-        parts.queryItems = [("p", String(offset / pageSize + 1)), ("n", String(pageSize)), ("w", keyword), ("format", "json")]
+        parts.queryItems = [("p", String(offset / pageSize + 1)), ("n", String(pageSize)), ("w", keyword),
+                            ("format", "json"), ("new_json", "1")]
             .map { URLQueryItem(name: $0.0, value: $0.1) }
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = parts.url else { throw PlayerIssue("搜索关键词无效。") }
-        var request = URLRequest(url: url, timeoutInterval: 15)
+        var request = URLRequest(url: url, timeoutInterval: QqSearch.timeout)
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
         request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36", forHTTPHeaderField: "User-Agent")
         return request
     }
 
     static func search(_ query: String, offset: Int) async throws -> CatalogPage {
-        let (data, response) = try await Web.read(request(for: query, offset: offset), using: Web.catalog)
-        guard (200..<300).contains(response.statusCode) else { throw PlayerIssue("QQ 音乐搜索失败（HTTP \(response.statusCode)）。") }
-        return try parse(data, offset: offset)
+        try await QqSearch.shared.search(query, offset: offset)
     }
 
     static func parse(_ data: Data, offset: Int) throws -> CatalogPage {
-        guard (0...maximumOffset).contains(offset), offset.isMultiple(of: pageSize) else { throw PlayerIssue("搜索页码超出范围。") }
+        try validateSearchOffset(offset)
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? Object,
-              integer(root["code"]) == 0, let payload = root["data"] as? Object, let song = payload["song"] as? Object,
-              let rows = song["list"] as? [Object] else { throw PlayerIssue("QQ 音乐搜索暂不可用，请稍后重试。") }
+              integer(root["code"]) == 0, let payload = root["data"] as? Object,
+              let song = payload["song"] as? Object else { throw unavailable }
+        return try page(rows: song["list"], total: integer(song["totalnum"]), offset: offset)
+    }
+
+    static func parseSigned(_ data: Data, offset: Int) throws -> CatalogPage {
+        try validateSearchOffset(offset)
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? Object, integer(root["code"]) == 0,
+              let req = root["req"] as? Object, integer(req["code"]) == 0,
+              let payload = req["data"] as? Object else { throw unavailable }
+        let body = try optionalObject(payload["body"])
+        let song = try optionalObject(body?["song"])
+        let meta = payload["meta"] as? Object
+        return try page(rows: song?["list"], total: integer(meta?["sum"]), offset: offset)
+    }
+
+    private static func optionalObject(_ value: Any?) throws -> Object? {
+        guard let value, !(value is NSNull) else { return nil }
+        guard let object = value as? Object else { throw unavailable }
+        return object
+    }
+
+    private static func page(rows value: Any?, total rawTotal: Int?, offset: Int) throws -> CatalogPage {
+        let total = rawTotal.flatMap { $0 >= 0 ? $0 : nil }
+        let rows: [Any]
+        if let list = value as? [Any] {
+            rows = list
+        } else if total == 0, value == nil || value is NSNull {
+            rows = []
+        } else {
+            throw unavailable
+        }
         var seen = Set<String>()
-        let tracks = rows.prefix(pageSize).compactMap { track(from: $0) }.filter { seen.insert($0.sourceId).inserted }
+        let tracks = rows.prefix(pageSize).compactMap { value -> Track? in
+            guard let row = value as? Object else { return nil }
+            return track(from: row, albumMIDIsValid: validSearchAlbumMID)
+        }.filter { seen.insert($0.sourceId).inserted }
         // QQ 音乐用页码而不是记录偏移量，过滤后的数量不参与计算。
         let next = offset + pageSize
-        let hasMore = integer(song["totalnum"]).map { next < $0 } ?? (rows.count >= pageSize)
+        let hasMore = total.map { next < $0 } ?? (rows.count >= pageSize)
         return CatalogPage(tracks: tracks, nextOffset: !rows.isEmpty && hasMore && next <= maximumOffset ? next : nil)
     }
 
     private static func integer(_ value: Any?) -> Int? {
-        (value as? Int) ?? (value as? String).flatMap { Int($0) }
+        if let text = value as? String { return Int(text) }
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return Int(number.stringValue)
     }
 
     static func validMID(_ text: String) -> Bool {
@@ -221,13 +267,23 @@ enum QQCatalog {
     }
 
     static func track(from row: [String: Any]) -> Track? {
+        track(from: row, albumMIDIsValid: validMID)
+    }
+
+    private static func validSearchAlbumMID(_ text: String) -> Bool {
+        (1...32).contains(text.utf8.count) && text.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+
+    private static func track(from row: Object, albumMIDIsValid: (String) -> Bool) -> Track? {
         guard let mid = (row["songmid"] ?? row["mid"]) as? String, validMID(mid),
               let rawTitle = (row["songname"] ?? row["title"] ?? row["name"]) as? String else { return nil }
         let title = MusicText.display(rawTitle)
         guard !title.isEmpty else { return nil }
         let album = row["album"] as? Object
         let file = row["file"] as? Object
-        let albumMID = [row["albummid"], album?["mid"]].compactMap { $0 as? String }.first(where: validMID)
+        let albumMID = [row["albummid"], album?["mid"]].compactMap { $0 as? String }.first(where: albumMIDIsValid)
         let mediaMID = [row["strMediaMid"], file?["media_mid"]].compactMap { $0 as? String }.first(where: validMID)
         let numericID = [row["songid"], row["id"]].compactMap(NeteaseCatalog.identifier).first(where: PublicPlaylistImport.isID)
         let cover = albumMID.map { "https://y.gtimg.cn/music/photo_new/T002R500x500M000\($0).jpg" }

@@ -53,6 +53,9 @@ struct QueueView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(AnheTheme.playerBase)
             .environment(\.editMode, $editMode)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索当前队列")
             .navigationTitle(player.isRadio ? "电台队列" : "播放队列")
@@ -140,11 +143,15 @@ struct QueueView: View {
                         .accessibilityHidden(true)
                 }
                 Image(systemName: isCurrent ? (player.wantsPlay ? "speaker.wave.2.fill" : "pause.fill") : "music.note")
+                    .foregroundStyle(isCurrent ? AnheTheme.accent : Color.secondary)
                     .frame(width: 24)
                     .accessibilityLabel(isCurrent ? "当前播放项" : "队列条目")
-                trackLabel(entry.track)
+                // 在线队列只读取原目录封面；纯离线队列仍只使用本地资料。
+                trackLabel(entry.track, catalogArtwork: !player.offlineOnly)
             }.contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .listRowBackground(AnheTheme.panel)
         .accessibilityAddTraits((isSelecting ? isSelected : isCurrent) ? .isSelected : [])
         .accessibilityHint(isSelecting ? "双击切换此条目的选择状态" : (isCurrent ? "双击播放或暂停" : "双击播放此条目"))
         .accessibilityFocused($focusedEntryID, equals: entry.id)

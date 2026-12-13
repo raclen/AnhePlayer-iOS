@@ -24,14 +24,6 @@ struct LocalMusicView: View {
         let folder: Bool
     }
 
-    private var audioInputTypes: [UTType] {
-        let wma = UTType(importedAs: "cc.loc.anheplayer.wma", conformingTo: .audio)
-        if let systemType = UTType(filenameExtension: "wma"), systemType != wma {
-            return [.audio, wma, systemType]
-        }
-        return [.audio, wma]
-    }
-
     private var tracks: [Track] { library.songs.map(\.track) }
     private var visibleSongs: [LocalSong] {
         let songs = LocalSong.matching(query, in: library.songs)
@@ -132,7 +124,7 @@ struct LocalMusicView: View {
         }
         .task { await library.reload() }
         .sheet(isPresented: $showImporter, onDismiss: importSelection) {
-            LocalMusicFilePicker(contentTypes: choosingFolder ? [.folder] : audioInputTypes, importsFolder: choosingFolder) { urls in
+            LocalMusicFilePicker(importsFolder: choosingFolder) { urls in
                 if let urls, !urls.isEmpty {
                     pendingImport = SelectedImport(urls: urls, folder: choosingFolder)
                     AppDiagnostics.shared.record(.library, .filesSelected, count: urls.count)
@@ -191,6 +183,7 @@ struct LocalMusicView: View {
     }
 
     private func importSelection() {
+        AppDiagnostics.shared.record(.library, .filePickerClosed)
         guard let selected = pendingImport else { return }
         pendingImport = nil
         guard !library.busy else {
@@ -271,12 +264,13 @@ struct LocalMusicView: View {
 }
 
 private struct LocalMusicFilePicker: UIViewControllerRepresentable {
-    let contentTypes: [UTType]
     let importsFolder: Bool
     let onSelection: ([URL]?) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         // 单文件由系统复制到 App 后交付；文件夹保留授权目录，以读取同目录歌词和封面。
+        // 文件提供方可能把 MP3/WMA 标记成普通数据；格式、大小及可播放性由 Core 继续严格校验。
+        let contentTypes: [UTType] = importsFolder ? [.folder] : [.item]
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: !importsFolder)
         picker.allowsMultipleSelection = !importsFolder
         picker.delegate = context.coordinator

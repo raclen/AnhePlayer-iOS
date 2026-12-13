@@ -194,6 +194,11 @@
 		1A93D48E5BC640708E200001 /* EmbeddedSongLyrics.swift */ = {isa = PBXBuildFile; fileRef = 1A93D48E5BC640708E210001 /* EmbeddedSongLyrics.swift */; };
 		1A93D48E5BC640708E200002 /* SongMetadataMatcher.swift */ = {isa = PBXBuildFile; fileRef = 1A93D48E5BC640708E210002 /* SongMetadataMatcher.swift */; };
 		1A93D48E5BC640708E200003 /* SongMatchPicker.swift */ = {isa = PBXBuildFile; fileRef = 1A93D48E5BC640708E210003 /* SongMatchPicker.swift */; };
+		6178A31FD11648079ABDD1BD /* QqSearch.swift */ = {isa = PBXBuildFile; fileRef = BD39B71BE82A4077A1169CF1 /* QqSearch.swift */; };
+		0587ECCDBBE14D088834CF7E /* MusicSearchCache.swift */ = {isa = PBXBuildFile; fileRef = C5AFAF078DC245F99BF84ABA /* MusicSearchCache.swift */; };
+		5F7885FA298E49AFA845489F /* OnlinePlaybackRecovery.swift */ = {isa = PBXBuildFile; fileRef = 1C20579150734847BF0497A7 /* OnlinePlaybackRecovery.swift */; };
+		B4C6890151D2496691BF0288 /* PlaybackLog.swift */ = {isa = PBXBuildFile; fileRef = 0BCAEFFEA3994B21917DF950 /* PlaybackLog.swift */; };
+		2D0F65CD55FF4E69B10026EC /* PlaybackLogView.swift */ = {isa = PBXBuildFile; fileRef = 0661F38D77FE4C1882B1530F /* PlaybackLogView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -478,6 +483,11 @@
 		1A93D48E5BC640708E210001 /* EmbeddedSongLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedSongLyrics.swift; sourceTree = "<group>"; };
 		1A93D48E5BC640708E210002 /* SongMetadataMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongMetadataMatcher.swift; sourceTree = "<group>"; };
 		1A93D48E5BC640708E210003 /* SongMatchPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SongMatchPicker.swift; sourceTree = "<group>"; };
+		BD39B71BE82A4077A1169CF1 /* QqSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QqSearch.swift; sourceTree = "<group>"; };
+		C5AFAF078DC245F99BF84ABA /* MusicSearchCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicSearchCache.swift; sourceTree = "<group>"; };
+		1C20579150734847BF0497A7 /* OnlinePlaybackRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlinePlaybackRecovery.swift; sourceTree = "<group>"; };
+		0BCAEFFEA3994B21917DF950 /* PlaybackLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackLog.swift; sourceTree = "<group>"; };
+		0661F38D77FE4C1882B1530F /* PlaybackLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackLogView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -512,6 +522,10 @@
 		8B3DAF8DD2CA9AA2DA38E9A8 /* Core */ = {
 			isa = PBXGroup;
 			children = (
+				0BCAEFFEA3994B21917DF950 /* PlaybackLog.swift */,
+				1C20579150734847BF0497A7 /* OnlinePlaybackRecovery.swift */,
+				C5AFAF078DC245F99BF84ABA /* MusicSearchCache.swift */,
+				BD39B71BE82A4077A1169CF1 /* QqSearch.swift */,
 				EFB098FD700D449CAB110201 /* MP3ArtworkWriter.swift */,
 				4A72ADCB115855C8A38AAA05 /* QQMusicAccount.swift */,
 				C734CDD3E8DA14E6C233596A /* KuwoPublicDiscovery.swift */,
@@ -579,6 +593,7 @@
 		C7FCCD153A2CC505D43DD7C4 /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				0661F38D77FE4C1882B1530F /* PlaybackLogView.swift */,
 				6AB38946D96A665CE1BC5FAE /* NeteaseOfficialLoginView.swift */,
 				4F97E520681D24DF8BB93399 /* PublicCollectionPresentation.swift */,
 				DBAE532970B8B0E8B1A4727A /* QQMusicView.swift */,
@@ -702,6 +717,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				2D0F65CD55FF4E69B10026EC /* PlaybackLogView.swift */,
+				B4C6890151D2496691BF0288 /* PlaybackLog.swift */,
+				5F7885FA298E49AFA845489F /* OnlinePlaybackRecovery.swift */,
+				0587ECCDBBE14D088834CF7E /* MusicSearchCache.swift */,
+				6178A31FD11648079ABDD1BD /* QqSearch.swift */,
 				EFB098FD700D449CAB110101 /* MP3ArtworkWriter.swift */,
 				2B182971A27CF7F9B965FA38 /* NeteaseOfficialLoginView.swift */,
 				662A6189B420F25856259C14 /* PublicCollectionPresentation.swift */,
@@ -805,11 +825,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 40;
+				CURRENT_PROJECT_VERSION = 41;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.28;
+				MARKETING_VERSION = 0.1.29;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -828,11 +848,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 40;
+				CURRENT_PROJECT_VERSION = 41;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.28;
+				MARKETING_VERSION = 0.1.29;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

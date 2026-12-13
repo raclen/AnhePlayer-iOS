@@ -18,6 +18,7 @@ struct OnlineMusicPlaybackProgress {
     private var seekStarted: TimeInterval?
     private(set) var hasConfirmedProgress = false
     private(set) var lastProgressPosition: TimeInterval?
+    private(set) var lastProgressTime: TimeInterval?
 
     init(attemptID: UUID, now: TimeInterval, position: TimeInterval?, limits: Limits = Limits()) {
         self.attemptID = attemptID; self.limits = limits
@@ -47,7 +48,7 @@ struct OnlineMusicPlaybackProgress {
         }
         if let position {
             if let previous = anchor, position - previous >= limits.minimumAdvance {
-                hasConfirmedProgress = true; lastProgressPosition = position
+                hasConfirmedProgress = true; lastProgressPosition = position; lastProgressTime = now
                 anchor = position; deadline = now + limits.stalled
             } else if anchor == nil {
                 anchor = position

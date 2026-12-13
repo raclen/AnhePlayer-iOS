@@ -449,6 +449,8 @@ enum ProtocolSmoke {
         checkPlaybackOrder()
         checkOnlineMusicProgress()
         checkExpiredAudioLink()
+        try await OnlineSearchSmoke.run()
+        try await OnlinePlaybackRecoverySmoke.run()
         try checkQQMusicCredentialScope()
         try checkAudioEffectsSettings()
         try await NeteaseRecommendationsSmoke.run()

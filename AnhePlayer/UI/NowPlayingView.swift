@@ -134,6 +134,7 @@ struct NowPlayingView: View {
     @State private var draftPosition: Double?
     @State private var showQueue = false
     @State private var showAudioEffects = false
+    @State private var showPlaybackLog = false
     @State private var matchRequest: MatchRequest?
     @State private var lyricsChoice: Chosen<SongLyrics>?
     @State private var artworkChoice: Chosen<Data>?
@@ -177,6 +178,17 @@ struct NowPlayingView: View {
         .preferredColorScheme(.dark)
         .tint(.white)
         .accessibilityAction(.escape) { dismiss() }
+        .sheet(isPresented: $showPlaybackLog) {
+            NavigationStack {
+                PlaybackLogView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showPlaybackLog = false } } }
+            }
+            .preferredColorScheme(.dark)
+            .environment(\.colorScheme, .dark)
+            .tint(AnheTheme.accent)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .sheet(item: $matchRequest) { request in
             SongMatchPicker(track: request.track, kind: request.kind) { material in
                 guard canMatch, player.currentEntry?.id == request.entryID else { return }
@@ -248,6 +260,10 @@ struct NowPlayingView: View {
                 QueueView()
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showQueue = false } } }
             }
+            // iOS 16 的弹窗需独立同步原生容器与 SwiftUI 外观，避免白字落在浅色列表上。
+            .preferredColorScheme(.dark)
+            .environment(\.colorScheme, .dark)
+            .tint(AnheTheme.accent)
             .presentationDetents([.large]).presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showAudioEffects) {
@@ -411,6 +427,7 @@ struct NowPlayingView: View {
                     }
                     Button(showLyrics ? "显示封面" : "显示歌词") { showLyrics.toggle() }
                         .disabled(!SongMetadataMatcher.supports(entry.track))
+                    Button { showPlaybackLog = true } label: { Label("播放日志", systemImage: "point.3.connected.trianglepath.dotted") }
                     if canFindArtwork { Button("查找封面") { openMatch(.artwork, entry) } }
                     if entry.track.isLocal, localMusic.songs.contains(where: { $0.track.id == entry.track.id }) {
                         Button(role: .destructive) { removeLocalCopy = entry.track } label: {
@@ -667,7 +684,7 @@ private struct PlaybackCoverReader<Content: View>: View {
                     let presentation = PlaybackSongPresentation(local: localMusic.files, downloads: downloads.files)
                     data = try? await presentation.artwork(for: track, offlineOnly: key.offlineOnly, autoMatch: autoMatch, selected: selected)
                 } else if let url = request.catalogURL {
-                    // 搜索行只读当前目录携带的封面，不额外查询歌曲资料或跨平台匹配。
+                    // 搜索和在线队列只读当前目录携带的封面，不额外查询歌曲资料或跨平台匹配。
                     data = try? await CatalogThumbnail.transport.read(URLRequest(url: url, timeoutInterval: 12), image: true,
                                                                        failure: "无法读取目录封面。")
                 } else {
