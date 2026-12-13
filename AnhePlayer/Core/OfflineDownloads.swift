@@ -143,6 +143,7 @@ struct OfflineDownloadFiles: Sendable {
         let item: Item
         // nil 表示非 MP3；true 只来自实际 APIC 回读，绝不由 sidecar 推断。
         let mp3Embedded: Bool?
+        var embeddingFailure: String? = nil
     }
 
     func fillPresentation(for track: Track, using transport: SongPresentationTransport) async throws -> PresentationUpdate {
@@ -168,7 +169,8 @@ struct OfflineDownloadFiles: Sendable {
         } catch {
             try Task.checkCancellation()
             // 暂存失败不改原音频和大小记录，独立封面仍可离线查看。
-            return PresentationUpdate(presentation: presentation, item: original, mp3Embedded: false)
+            return PresentationUpdate(presentation: presentation, item: original, mp3Embedded: false,
+                                      embeddingFailure: (error as? PlayerIssue)?.message ?? "MP3 安全暂存或原子替换未完成。")
         }
     }
 
@@ -183,24 +185,26 @@ struct OfflineDownloadFiles: Sendable {
         let stage = entry.deletingLastPathComponent().appendingPathComponent(Self.stagePrefix + UUID().uuidString, isDirectory: true)
         defer { try? fm.removeItem(at: stage) }
         try fm.copyItem(at: entry, to: stage)
-        let audio = media(in: stage, format: .mp3)
+        var audio = media(in: stage, format: .mp3)
         let output = stage.appendingPathComponent(".artwork-\(UUID().uuidString).mp3")
         let count = try MP3ArtworkWriter.prepare(at: audio, jpeg: cover, to: output)
         try fm.removeItem(at: audio); try fm.moveItem(at: output, to: audio)
+        audio.removeAllCachedResourceValues()
         try await Self.validateAudio(audio, expectedSeconds: original.record.track.seconds)
         let record = OfflineDownload(track: original.record.track, format: .mp3, byteCount: count, savedAt: original.record.savedAt)
         let data = try JSONEncoder().encode(record)
         guard data.count <= Self.maximumRecordSize else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: stage.appendingPathComponent("song.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         let updated = try readItem(in: stage, key: key)
-        guard updated.available, try MP3ArtworkWriter.artwork(at: audio) == cover,
-              try readItem(in: entry, key: key).available,
-              try Data(contentsOf: entry.appendingPathComponent("song.json")) == metadata else { throw CocoaError(.fileReadCorruptFile) }
+        guard updated.available else { throw PlayerIssue("MP3 暂存大小记录校验未通过。") }
+        guard try MP3ArtworkWriter.artwork(at: audio) == cover else { throw PlayerIssue("MP3 暂存 APIC 回读未通过。") }
+        guard try readItem(in: entry, key: key).available,
+              try Data(contentsOf: entry.appendingPathComponent("song.json")) == metadata else { throw PlayerIssue("MP3 原下载记录已变化，未替换。") }
         try Task.checkCancellation()
         // Apple 的同卷目录交换是单一原子操作：音频与 song.json 大小记录同时可见。
         // 交换后 stage 指向旧副本，由 defer 清理；失败时原目录完全不变。
         guard renamex_np(stage.path, entry.path, UInt32(RENAME_SWAP)) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            throw PlayerIssue("MP3 原子目录交换未完成。")
         }
         return updated
     }

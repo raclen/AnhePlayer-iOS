@@ -82,7 +82,10 @@ enum MP3ArtworkWriter {
     }
 
     private static func fileSize(_ url: URL) throws -> Int {
-        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        // URL 会缓存资源属性；暂存替换后必须重新 stat，不能拿旧大小验证新 APIC。
+        var current = url
+        current.removeAllCachedResourceValues()
+        let info = try current.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize,
               (10...maximumFileBytes).contains(size) else { throw invalid }
         return size

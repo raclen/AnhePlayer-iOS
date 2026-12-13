@@ -22,6 +22,14 @@ private final class MP3ArtworkFixture: URLProtocol {
         case ("p1.music.126.net", "/fixture.png"):
             data = try! Data(contentsOf: URL(fileURLWithPath: "AnhePlayer/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
             headers["Content-Type"] = "image/png"
+        case ("artistpicserver.kuwo.cn", "/pic.web"):
+            let query = Dictionary(uniqueKeysWithValues: (components?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+            precondition(query == ["type": "rid_pic", "pictype": "url", "content": "list", "size": "500", "rid": "00123"])
+            data = Data("http://img1.kwcdn.kuwo.cn/star/albumcover/500/fixture.jpg".utf8)
+            headers["Content-Type"] = "text/plain"
+        case ("img1.kuwo.cn", "/star/albumcover/500/fixture.jpg"):
+            data = try! Data(contentsOf: URL(fileURLWithPath: "AnhePlayer/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
+            headers["Content-Type"] = "image/png"
         default: preconditionFailure("不能跨平台匹配或请求未知地址")
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!, cacheStoragePolicy: .notAllowed)
@@ -115,6 +123,9 @@ enum MP3ArtworkSmoke {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let transport = SongPresentationTransport(session: session, forOfflineStorage: true)
+        let kuwo = KugouKuwoCatalog.track(["id": "00123", "name": "原歌曲", "artist": "歌手"], platform: .kuwo)!
+        let kuwoImage = try await SongArtwork.load(for: kuwo, using: transport)
+        precondition(kuwoImage != nil, "酷我原 RID 文本接口必须完成 HTTPS 图片回读")
         let root = temp.appendingPathComponent("downloads", isDirectory: true), files = OfflineDownloadFiles(directory: root)
         func track(_ id: Int) -> Track { NeteaseCatalog.track(from: ["id": id, "name": "封面回归", "dt": 0])! }
         let first = track(101), restricted = track(202), withImage = track(203), failed = track(204)
@@ -127,7 +138,7 @@ enum MP3ArtworkSmoke {
         print("MP3 首次下载提交完成")
         let input = files.address(for: first)!.url, before = try Data(contentsOf: input)
         let update = try await files.fillPresentation(for: first, using: transport)
-        print("MP3 补齐结果 embedded=\(String(describing: update.mp3Embedded)) available=\(update.item.available)")
+        print("MP3 补齐结果 embedded=\(String(describing: update.mp3Embedded)) available=\(update.item.available) failure=\(update.embeddingFailure ?? "none")")
         let read = try MP3ArtworkWriter.readTag(at: input), after = try Data(contentsOf: input)
         precondition(update.mp3Embedded == true && update.item.available && update.item.record.byteCount == after.count)
         precondition(update.item.record.savedAt == original.record.savedAt && update.item.record.track == first && after.count > before.count)
@@ -174,15 +185,20 @@ enum MP3ArtworkSmoke {
     private static func checkKuwo() throws {
         let track = KugouKuwoCatalog.track(["id": "00123", "name": "原歌曲", "artist": "歌手"], platform: .kuwo)!
         let request = KuwoSongArtwork.request(for: track)!
-        precondition(request.url?.scheme == "https" && request.url?.query == "musicId=00123")
-        let good = Data(#"{"status":200,"data":{"songinfo":{"musicId":"00123","pic":"http://img1.kuwo.cn/star/albumcover/test.jpg"}}}"#.utf8)
+        let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+        precondition(request.url?.scheme == "https" && request.url?.host == "artistpicserver.kuwo.cn" && query?.contains(.init(name: "rid", value: "00123")) == true)
+        let good = Data("http://img1.kwcdn.kuwo.cn/star/albumcover/test.jpg\r\n".utf8)
         let cover = try KuwoSongArtwork.parse(good, for: track)
         precondition(cover?.absoluteString == "https://img1.kuwo.cn/star/albumcover/test.jpg")
-        for json in [#"{"status":200,"data":{"songinfo":{"musicId":"999","pic":"https://img1.kuwo.cn/star/albumcover/test.jpg"}}}"#,
-                     #"{"status":200,"data":{"songinfo":{"pic":"https://img1.kuwo.cn/star/albumcover/test.jpg"}}}"#,
-                     #"{"status":200,"data":{"songinfo":{"musicId":"00123","pic":"https://img1.kuwo.cn.invalid/test.jpg"}}}"#] {
-            let rejected = try KuwoSongArtwork.parse(Data(json.utf8), for: track)
-            precondition(rejected == nil, "缺少/错曲 RID 或伪造域名不能用作封面")
+        for text in ["http://img1.kuwo.cn/star/a.jpg\nhttp://img1.kuwo.cn/star/b.jpg", "<html>301</html>", "{\"status\":301}",
+                     "https://img1.kuwo.cn.invalid/star/test.jpg", "https://evil.kwcdn.kuwo.cn/star/a.jpg",
+                     "https://user@img1.kuwo.cn/star/a.jpg", "https://img1.kuwo.cn:443/star/a.jpg",
+                     "https://img1.kuwo.cn/star/a.jpg?token=secret", "https://img1.kuwo.cn/star/a.jpg#fragment", "file:///star/a.jpg"] {
+            let rejected = try KuwoSongArtwork.parse(Data(text.utf8), for: track)
+            precondition(rejected == nil, "多地址、伪造域名或鉴权参数不能用作封面")
         }
+        let invalid = KugouKuwoCatalog.track(["id": "1", "name": "原歌曲"], platform: .kuwo)!
+        let foreign = Track(source: "wy", sourceId: invalid.sourceId, title: invalid.title, artist: "", seconds: 0, sourceData: nil)
+        precondition(KuwoSongArtwork.request(for: foreign) == nil, "不跨平台复用 RID")
     }
 }

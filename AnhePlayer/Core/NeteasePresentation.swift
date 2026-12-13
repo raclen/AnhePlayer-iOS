@@ -245,8 +245,9 @@ enum KuwoSongArtwork {
         guard track.source == "kw", (1...32).contains(track.sourceId.utf8.count),
               track.sourceId.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
         var parts = URLComponents()
-        parts.scheme = "https"; parts.host = "www.kuwo.cn"; parts.path = "/newh5/singles/songinfoandlrc"
-        parts.queryItems = [.init(name: "musicId", value: track.sourceId)]
+        parts.scheme = "https"; parts.host = "artistpicserver.kuwo.cn"; parts.path = "/pic.web"
+        parts.queryItems = [.init(name: "type", value: "rid_pic"), .init(name: "pictype", value: "url"),
+                            .init(name: "content", value: "list"), .init(name: "size", value: "500"), .init(name: "rid", value: track.sourceId)]
         guard let url = parts.url else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue("https://www.kuwo.cn/", forHTTPHeaderField: "Referer")
@@ -255,13 +256,15 @@ enum KuwoSongArtwork {
     }
 
     static func parse(_ data: Data, for track: Track) throws -> URL? {
-        guard request(for: track) != nil,
-              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              KugouKuwoCatalog.text(root, "status") == "200",
-              let detail = root["data"] as? [String: Any], let song = detail["songinfo"] as? [String: Any],
-              let rid = KugouKuwoCatalog.text(song, "musicId", "rid", "id", "musicrid"),
-              (rid.hasPrefix("MUSIC_") ? String(rid.dropFirst(6)) : rid) == track.sourceId,
-              let image = KugouKuwoCatalog.text(song, "pic", "albumpic", "pic120", "pic500") else { return nil }
+        // 单 RID 请求只接受一个图片 URL；文本中多 URL、HTML/JSON、凭据或签名参数都拒绝。
+        guard request(for: track) != nil, (1...4096).contains(data.count),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        let image = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !image.isEmpty, !image.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),
+              let parts = URLComponents(string: image), let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = parts.host?.lowercased(), host.range(of: #"^img[0-9]+(?:\.kwcdn)?\.kuwo\.cn$"#, options: .regularExpression) != nil,
+              parts.query == nil, parts.fragment == nil, parts.path.hasPrefix("/star/"),
+              parts.path.lowercased().hasSuffix(".jpg") || parts.path.lowercased().hasSuffix(".png") else { return nil }
         return KugouKuwoCatalog.coverURL(image, platform: .kuwo)
     }
 }
