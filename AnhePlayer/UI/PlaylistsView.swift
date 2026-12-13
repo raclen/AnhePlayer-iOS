@@ -39,7 +39,7 @@ struct PlaylistsView: View {
             }
         }
         .tint(AnheTheme.accent)
-        .sheet(isPresented: $showImport) { PlaylistImportView() }
+        .sheet(isPresented: $showImport) { PlaylistImportView().anheSheetStyle() }
     }
 }
 
@@ -132,10 +132,9 @@ struct PlaylistImportView: View {
                         }
                     }
                 } else {
-                    Picker("导入方式", selection: $input) {
-                        ForEach(Input.allCases) { mode in Text(mode.rawValue).tag(mode) }
-                    }
-                    .pickerStyle(.segmented)
+                    AnheSegmentedPicker(options: Input.allCases, selection: $input, title: { $0.rawValue })
+                        .accessibilityLabel("导入方式")
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
                     inputSection
                 }
                 if previews.count > 1 {
@@ -192,8 +191,7 @@ struct PlaylistImportView: View {
                 if request != nil { ProgressView("正在读取歌单…") }
                 if let problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
             }
-            .scrollContentBackground(.hidden)
-            .background(AnheTheme.paper.ignoresSafeArea())
+            .anheSettingsListStyle()
             .anheAutoPagination(enabled: canAutoPage, scope: pageScope, load: loadMore)
             .refreshable {
                 guard let onlineItem else { return }
@@ -217,9 +215,13 @@ struct PlaylistImportView: View {
             .navigationTitle(onlineItem?.pageTitle ?? "导入歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(AnheIconButtonStyle()).accessibilityLabel("关闭歌单导入")
+                }
             }
         }
+        .anheNavigationStyle()
         .tint(AnheTheme.accent)
     }
 

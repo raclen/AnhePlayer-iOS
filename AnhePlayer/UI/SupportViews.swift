@@ -13,30 +13,52 @@ struct DiagnosticsView: View {
 
     var body: some View {
         List {
-            Section {
+            Section("应用与系统") {
                 LabeledContent("应用版本", value: "\(InstalledApp.version) (\(InstalledApp.build))")
                 LabeledContent("系统版本", value: UIDevice.current.systemVersion)
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            Section {
                 Button {
                     let report = diagnostics.report(version: InstalledApp.version, build: InstalledApp.build,
                                                     system: ProcessInfo.processInfo.operatingSystemVersion)
                     UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: report]],
                                                   options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
                     copied = true
-                } label: { Label(copied ? "已复制诊断信息" : "复制诊断信息", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                } label: {
+                    LibraryEntryLabel(title: copied ? "已复制诊断信息" : "复制诊断信息",
+                                      symbol: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(AnheButtonStyle(kind: .plain))
                 if !diagnostics.entries.isEmpty {
                     Button(role: .destructive) { diagnostics.clear(); copied = false } label: {
-                        Label("清空本次记录", systemImage: "trash")
+                        LibraryEntryLabel(title: "清空本次记录", symbol: "trash")
                     }
+                    .buttonStyle(AnheButtonStyle(kind: .plain))
                 }
+            } header: {
+                Text("诊断操作")
+            } footer: {
+                Text("仅在你点击时复制，不会自动上传。剪贴板仅限本机使用，10 分钟后过期。清空只影响本次进程记录。")
             }
-            Section("本次运行记录") {
-                if diagnostics.entries.isEmpty { Text("暂无记录").foregroundStyle(.secondary) }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            Section {
+                if diagnostics.entries.isEmpty {
+                    Text("暂无记录").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                }
                 ForEach(diagnostics.entries.reversed()) { entry in
-                    Text(entry.line).font(.footnote.monospacedDigit()).textSelection(.enabled)
+                    Text(entry.line).font(AnheTypography.sub.monospacedDigit()).textSelection(.enabled)
                 }
+            } header: {
+                Text("本次运行记录")
+            } footer: {
+                Text("仅记录脱敏操作轨迹，不包含搜索词、歌曲标识、路径、网络地址或凭据；这些记录不是系统崩溃报告。")
             }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         }
-        .anheLibraryListStyle()
+        .anheSettingsListStyle()
+        .font(AnheTypography.main)
+        .foregroundStyle(AnheTheme.text)
         .navigationTitle("日志与错误排查")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -48,25 +70,48 @@ struct AboutView: View {
 
     var body: some View {
         List {
-            Section("AnhePlayer") {
+            Section {
                 LabeledContent("版本", value: InstalledApp.version)
                 LabeledContent("构建", value: InstalledApp.build)
+            } header: {
+                Text("AnhePlayer")
+            } footer: {
+                Text("版本与构建号来自当前安装包。")
             }
-            Section("更新") {
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            Section {
                 Button { status = nil; checkID = UUID() } label: {
-                    Label("检查更新", systemImage: "arrow.clockwise")
-                }.disabled(checkID != nil)
-                if checkID != nil { ProgressView("正在检查…") }
-                if let status { Text(status).foregroundStyle(.secondary) }
-                Link(destination: AppRelease.website) { Label("发布记录", systemImage: "arrow.up.right.square") }
-            }
-            Section("项目") {
-                Link(destination: URL(string: "https://github.com/raclen/AnhePlayer-iOS")!) {
-                    Label("源代码与许可证", systemImage: "chevron.left.forwardslash.chevron.right")
+                    LibraryEntryLabel(title: "检查更新", symbol: "arrow.clockwise")
                 }
+                .buttonStyle(AnheButtonStyle(kind: .plain))
+                .disabled(checkID != nil)
+                if checkID != nil { ProgressView("正在检查…") }
+                if let status { Text(status).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText) }
+                Link(destination: AppRelease.website) {
+                    LibraryEntryLabel(title: "发布记录", symbol: "arrow.up.right.square")
+                }
+                .buttonStyle(AnheButtonStyle(kind: .plain))
+            } header: {
+                Text("更新")
+            } footer: {
+                Text("只在你手动检查时读取正式发布。IPA 需自行签名侧载，不会自动检查、安装或签名。")
             }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            Section {
+                Link(destination: URL(string: "https://github.com/raclen/AnhePlayer-iOS")!) {
+                    LibraryEntryLabel(title: "源代码与许可证", symbol: "chevron.left.forwardslash.chevron.right")
+                }
+                .buttonStyle(AnheButtonStyle(kind: .plain))
+            } header: {
+                Text("项目")
+            } footer: {
+                Text("将打开独立 iOS 项目的 GitHub 页面。")
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         }
-        .anheLibraryListStyle()
+        .anheSettingsListStyle()
+        .font(AnheTypography.main)
+        .foregroundStyle(AnheTheme.text)
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: checkID) {

@@ -58,8 +58,7 @@ struct MusicSearchView: View {
                 onlineResults
             }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        .anheLibraryListStyle()
         .scrollDismissesKeyboard(.interactively)
         .background(AnheTheme.paper.ignoresSafeArea())
         .anheAutoPagination(enabled: onlineCanAutoPage, scope: activeRequest?.id, load: loadMore)
@@ -81,11 +80,11 @@ struct MusicSearchView: View {
         }
         .onChange(of: platform) { _ in changeScope() }
         .onChange(of: kind) { _ in changeScope() }
-        .sheet(item: $preview) { PlaylistImportView(onlineItem: $0) }
+        .sheet(item: $preview) { PlaylistImportView(onlineItem: $0).anheSheetStyle() }
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AppLayout.subPadding) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     searchField
@@ -94,14 +93,13 @@ struct MusicSearchView: View {
             } else {
                 HStack(spacing: 8) { searchField; submitButton }
             }
-            Picker("搜索内容", selection: $kind) {
-                ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
+            AnheSegmentedPicker(options: Kind.allCases, selection: $kind, title: { $0.rawValue })
+                .accessibilityLabel("搜索内容")
             PublicPlatformBar(platforms: MusicPlatform.allCases, selection: Binding(get: { platform }, set: { option in
                 if initialSearch != nil { scopedPlatform = option } else { preferredPlatform = option }
             }))
         }
-        .padding(.horizontal, AnheTheme.contentInset).padding(.vertical, 12)
+        .padding(.horizontal, AnheTheme.contentInset).padding(.vertical, AppLayout.subPadding)
     }
 
     private var searchField: some View {
@@ -118,21 +116,19 @@ struct MusicSearchView: View {
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).accessibilityLabel("清空搜索词")
+                .buttonStyle(AnheIconButtonStyle()).accessibilityLabel("清空搜索词")
             }
         }
         .padding(.leading, 14).padding(.trailing, draft.isEmpty ? 12 : 1)
         .frame(minHeight: 48)
-        .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 14))
+        .anheCardSurface(radius: AnheShape.medium)
     }
 
     private var submitButton: some View {
         Button { submit() } label: {
-            Text("搜索").font(.subheadline.weight(.semibold)).fixedSize()
-                .frame(minHeight: 32)
+            Text("搜索").fixedSize()
         }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.roundedRectangle(radius: 13))
+        .buttonStyle(AnheButtonStyle(kind: .primary))
         .disabled(query.isEmpty)
     }
 
@@ -149,9 +145,10 @@ struct MusicSearchView: View {
                 }
             } header: {
                 HStack {
-                    Text("最近搜索").font(.headline).foregroundStyle(.primary)
+                    Text("最近搜索").font(AnheTypography.section).foregroundStyle(AnheTheme.text)
                     Spacer()
-                    Button("清除") { historyData = Data() }.buttonStyle(.borderless)
+                    Button("清除") { historyData = Data() }.buttonStyle(AnheButtonStyle(kind: .plain))
+                        .frame(minHeight: AppLayout.controlHeight)
                         .accessibilityLabel("清除最近搜索")
                 }
             }
@@ -249,7 +246,7 @@ struct MusicSearchView: View {
                 TrackActions(track: track) { editing = false; createPlaylist($0) }
             } label: {
                 Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
-            }.accessibilityLabel("\(track.title)的更多操作")
+            }.buttonStyle(AnheIconButtonStyle()).accessibilityLabel("\(track.title)的更多操作")
         }
         .contextMenu { TrackActions(track: track) { editing = false; createPlaylist($0) } }
         .listRowBackground(AnheTheme.paper)

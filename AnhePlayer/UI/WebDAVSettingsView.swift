@@ -30,7 +30,7 @@ struct WebDAVSettingsView: View {
             if let preview = sync.preview { restorePreview(preview) }
             if sync.operation != nil || sync.message != nil || sync.problem != nil || sync.lastSync != nil { status }
         }
-        .anheLibraryListStyle()
+        .anheSettingsListStyle()
         .navigationTitle("备份与同步")
         .navigationBarTitleDisplayMode(.inline)
         .tint(AnheTheme.accent)

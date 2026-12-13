@@ -39,6 +39,7 @@ struct PopularPlaylistsView: View {
         List {
             PublicPlatformBar(platforms: PopularPlaylists.platforms,
                               selection: Binding(get: { filter.platform }, set: { selectPlatform($0) }))
+                .listRowSeparator(.hidden).listRowBackground(AnheTheme.paper)
             categorySection(categoryLoad)
             Section("\(filter.platform.title)热门歌单") {
                 ForEach(items) { item in
@@ -57,6 +58,7 @@ struct PopularPlaylistsView: View {
                 }
             }
         }
+        .anheLibraryListStyle()
         .anheAutoPagination(enabled: canAutoPage, scope: current) {
             if canAutoPage, let nextOffset { offset = nextOffset }
         }
@@ -71,7 +73,9 @@ struct PopularPlaylistsView: View {
         .task(id: current) { await load(current) }
         .refreshable { await refreshFirstPage() }
         .task(id: categoryLoad) { await loadCategories(categoryLoad) }
-        .sheet(item: $selectedPlaylist) { item in PlaylistImportView(onlineItem: item, metadata: metadata[item.id] ?? .init()) }
+        .sheet(item: $selectedPlaylist) { item in
+            PlaylistImportView(onlineItem: item, metadata: metadata[item.id] ?? .init()).anheSheetStyle()
+        }
     }
 
     private var canAutoPage: Bool { loading == nil && completed == request && error == nil && nextOffset != nil && !items.isEmpty }

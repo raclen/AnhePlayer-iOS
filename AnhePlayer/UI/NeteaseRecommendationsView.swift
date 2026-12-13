@@ -67,13 +67,15 @@ struct NeteaseRecommendationsView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 64)
                     .foregroundStyle(tab == option ? AnheTheme.accent : Color.secondary)
-                    .background(tab == option ? AnheTheme.accentSurface : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+                    .background(tab == option ? AnheTheme.accentSurface : Color.clear,
+                                in: RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).accessibilityAddTraits(tab == option ? .isSelected : [])
+                .buttonStyle(AnheButtonStyle(kind: .plain)).accessibilityAddTraits(tab == option ? .isSelected : [])
             }
         }
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        .listRowSeparator(.hidden).listRowBackground(AnheTheme.paper)
     }
 
     private var accountSection: some View {
@@ -155,14 +157,15 @@ struct NeteaseRecommendationsView: View {
             HStack(spacing: 10) {
                 Button { player.play(collection.tracks, from: 0) } label: {
                     Label("全部播放", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 32)
-                }.buttonStyle(.borderedProminent)
+                }.buttonStyle(AnheButtonStyle(kind: .primary))
                 Button { player.playShuffled(collection.tracks) } label: {
                     Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity, minHeight: 32)
-                }.buttonStyle(.bordered)
+                }.buttonStyle(AnheButtonStyle(kind: .secondary))
             }
             .tint(AnheTheme.accent).disabled(collection.tracks.isEmpty)
         }
-        .padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(AppLayout.padding).frame(maxWidth: .infinity, alignment: .leading)
+        .anheCardSurface()
     }
 }
 

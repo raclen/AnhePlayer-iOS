@@ -13,7 +13,7 @@ struct AudioEffectsView: View {
                 Button("恢复原声曲线", role: .destructive) { confirmReset = true }
             }
         }
-        .anheLibraryListStyle()
+        .anheSettingsListStyle()
         .navigationTitle("音效").navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("恢复原声曲线？", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("恢复", role: .destructive) { effects.reset() }

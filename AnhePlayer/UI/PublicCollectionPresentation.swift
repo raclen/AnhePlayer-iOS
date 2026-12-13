@@ -7,25 +7,32 @@ struct PublicPlatformBar: View {
     let platforms: [MusicPlatform]
     @Binding var selection: MusicPlatform
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(platforms, id: \.self) { platform in
-                    Button { selection = platform } label: {
-                        Text(shortTitle(platform)).font(.subheadline.weight(selection == platform ? .semibold : .regular))
-                            .lineLimit(1).fixedSize()
-                            .foregroundStyle(selection == platform ? AnheTheme.accent : Color.secondary)
-                            .padding(.horizontal, typeSize.isAccessibilitySize ? 12 : 10)
-                            .frame(minHeight: 44)
-                            .background(selection == platform ? AnheTheme.accentSurface : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 9))
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(platforms, id: \.self) { platform in
+                        Button { selection = platform } label: {
+                            Text(shortTitle(platform)).font(AnheTypography.main.weight(selection == platform ? .semibold : .regular))
+                                .lineLimit(1).fixedSize()
+                                .foregroundStyle(selection == platform ? AnheTheme.accent : AnheTheme.subText)
+                                .padding(.horizontal, typeSize.isAccessibilitySize ? 16 : 12)
+                                .frame(minHeight: AppLayout.controlHeight)
+                                .background(selection == platform ? AnheTheme.accentSurface : Color.clear, in: Capsule())
+                        }
+                        .buttonStyle(AnheButtonStyle(kind: .plain))
+                        .accessibilityLabel(platform.title)
+                        .accessibilityAddTraits(selection == platform ? .isSelected : [])
+                        .id(platform)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(platform.title)
-                    .accessibilityAddTraits(selection == platform ? .isSelected : [])
                 }
             }
+            .onChange(of: selection) { value in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { proxy.scrollTo(value, anchor: .center) }
+            }
+            .onAppear { proxy.scrollTo(selection, anchor: .center) }
         }
         .accessibilityLabel("在线平台")
     }
@@ -50,9 +57,9 @@ struct PublicCollectionHeader<Actions: View>: View {
             HStack(alignment: .top, spacing: 12) {
                 PublicCollectionArtwork(artwork: artwork, symbol: symbol, size: min(coverSize, 96))
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary).lineLimit(3)
+                    Text(title).font(AnheTypography.title).foregroundStyle(AnheTheme.text).lineLimit(3)
                         .accessibilityAddTraits(.isHeader)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                    Text(subtitle).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
                 }
                 Spacer(minLength: 0)
             }
@@ -64,7 +71,8 @@ struct PublicCollectionHeader<Actions: View>: View {
             }
             actions()
         }
-        .padding(.vertical, 8)
+        .padding(AppLayout.padding)
+        .anheCardSurface()
     }
 }
 
@@ -76,13 +84,13 @@ struct PublicPlaylistRow: View {
         HStack(spacing: 12) {
             PublicCollectionArtwork(artwork: artwork, symbol: "music.note.list", size: 48)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                Text(item.title).font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(2)
                 let subtitle = [item.creator, item.songCount.map { "\($0) 首" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-                if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if !subtitle.isEmpty { Text(subtitle).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(1) }
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
-        }.contentShape(Rectangle())
+        }.frame(minHeight: AppLayout.rowHeight).contentShape(Rectangle())
     }
 }
 

@@ -177,7 +177,7 @@ private struct SongDetailsView: View {
                 HStack(alignment: .top, spacing: 14) {
                     TrackThumbnail(track: track, edge: 76, radius: 14)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(details.title).font(.title3.weight(.bold)).accessibilityAddTraits(.isHeader)
+                        Text(details.title).font(AnheTypography.title).accessibilityAddTraits(.isHeader)
                         Text(details.artist.isEmpty ? "未知歌手" : details.artist).font(.subheadline).foregroundStyle(.secondary)
                         Text(details.sourceTitle).font(.caption).foregroundStyle(.secondary)
                     }
@@ -187,13 +187,13 @@ private struct SongDetailsView: View {
                     Button { player.play([track], from: 0) } label: {
                         Text("播放").frame(minWidth: 64, alignment: .center)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(AnheButtonStyle(kind: .primary))
                     Spacer()
                     if track.source != "demo" {
                         Button { listening.toggleFavorite(track) } label: {
                             Image(systemName: listening.isFavorite(track) ? "heart.fill" : "heart")
                                 .frame(minWidth: 44, minHeight: 44)
-                        }.buttonStyle(.borderless)
+                        }.buttonStyle(AnheIconButtonStyle())
                             .accessibilityLabel(listening.isFavorite(track) ? "取消收藏" : "收藏歌曲")
                     }
                     Menu { TrackActions(track: track, createPlaylist: createPlaylist) } label: {
@@ -234,7 +234,7 @@ private struct SongDetailsView: View {
                 }
             }
         }
-        .anheLibraryListStyle()
+        .anheSettingsListStyle()
         .navigationTitle("歌曲详情").navigationBarTitleDisplayMode(.inline)
         .task(id: downloads.item(for: track)?.available) { await readFileDetails() }
     }

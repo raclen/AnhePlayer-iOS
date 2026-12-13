@@ -25,6 +25,7 @@ struct ChartsView: View {
         let current = request
         List {
             PublicPlatformBar(platforms: PublicCharts.platforms, selection: $platform)
+                .listRowSeparator(.hidden).listRowBackground(AnheTheme.paper)
             Section("\(platform.title)榜单") {
                 if displayedPlatform == platform {
                     switch result {
@@ -44,6 +45,7 @@ struct ChartsView: View {
                 }
             }
         }
+        .anheLibraryListStyle()
         .navigationTitle("排行榜")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -54,7 +56,7 @@ struct ChartsView: View {
         }
         .task(id: current) { await load(current) }
         .refreshable { await load(request, force: true) }
-        .sheet(item: $selection) { item in PlaylistImportView(chart: item) }
+        .sheet(item: $selection) { item in PlaylistImportView(chart: item).anheSheetStyle() }
     }
 
     private func refresh() { revision &+= 1 }
@@ -86,12 +88,12 @@ private struct ChartRow: View {
             Group {
                 if let image { Image(uiImage: image).resizable().scaledToFill() }
                 else {
-                    RoundedRectangle(cornerRadius: 8).fill(.quaternary)
+                    RoundedRectangle(cornerRadius: AnheShape.small).fill(AnheTheme.panel)
                         .overlay { Image(systemName: "chart.bar").foregroundStyle(.secondary) }
                 }
             }
-            .frame(width: 44, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .frame(width: AppLayout.thumbnail, height: AppLayout.thumbnail)
+            .clipShape(RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.title).foregroundStyle(.primary).lineLimit(2)

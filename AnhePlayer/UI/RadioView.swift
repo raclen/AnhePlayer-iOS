@@ -40,9 +40,9 @@ struct RadioView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Picker("电台目录", selection: $modeKey) {
-                    ForEach(RadioDirectoryMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
-                }.pickerStyle(.segmented)
+                AnheSegmentedPicker(options: RadioDirectoryMode.allCases.map(\.rawValue), selection: $modeKey,
+                                    title: { RadioDirectoryMode(rawValue: $0)?.title ?? $0 })
+                    .accessibilityLabel("电台目录")
                 searchRow
                 if !recent.isEmpty { recentSection }
                 if mode == .domestic {
@@ -65,14 +65,14 @@ struct RadioView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
                 Button(action: exit) { Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44) }
-                    .accessibilityLabel("退出电台")
+                    .buttonStyle(AnheIconButtonStyle()).accessibilityLabel("退出电台")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { show(.init(favorites: true, mode: mode)) } label: { Label("收藏", systemImage: "star") }
                     .accessibilityLabel("电台收藏")
             }
         }
-        .sheet(isPresented: $showRegions) { regionPicker }
+        .sheet(isPresented: $showRegions) { regionPicker.anheSheetStyle() }
     }
 
     private var searchRow: some View {
@@ -81,13 +81,13 @@ struct RadioView: View {
         return layout {
             HStack(spacing: 6) {
                 Button(action: search) { Image(systemName: "magnifyingglass").frame(width: 40, height: 46) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("搜索电台")
+                    .buttonStyle(AnheIconButtonStyle()).foregroundStyle(.secondary).accessibilityLabel("搜索电台")
                 TextField("搜索电台名称", text: $query).focused($searching).submitLabel(.search).onSubmit(search)
                     .onChange(of: query) { value in if value.count > 120 { query = String(value.prefix(120)) } }
             }
             .padding(.trailing, 10)
             .frame(minHeight: 48)
-            .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 15))
+            .anheCardSurface(radius: AnheShape.medium)
             if mode == .domestic { Button { searching = false; showRegions = true } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "location").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -95,9 +95,9 @@ struct RadioView: View {
                     Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
                 .padding(.horizontal, 10).frame(minHeight: 48)
-                .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 15))
+                .anheCardSurface(radius: AnheShape.medium)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AnheButtonStyle(kind: .plain))
             .accessibilityLabel("切换地区，当前\(region)")
             }
         }
@@ -108,7 +108,7 @@ struct RadioView: View {
             RadioGlobalFilters()
             Button { show(.init(mode: .global)) } label: {
                 Label("浏览全球电台", systemImage: "globe").frame(maxWidth: .infinity, minHeight: 48)
-            }.buttonStyle(.borderedProminent).tint(AnheTheme.accent)
+            }.buttonStyle(AnheButtonStyle(kind: .primary)).tint(AnheTheme.accent)
             Text("全球目录包含中国电台。收藏与最近播放按目录独立；不支持 HTTPS 的直播流会标为不可播放。")
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -130,8 +130,8 @@ struct RadioView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(8).frame(minHeight: 62)
-                        .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 15))
-                    }.buttonStyle(.plain)
+                        .anheCardSurface(radius: AnheShape.small)
+                    }.buttonStyle(AnheButtonStyle(kind: .plain))
                 }
             }
         }
@@ -190,7 +190,7 @@ struct RadioView: View {
             .clipShape(RoundedRectangle(cornerRadius: 15))
             .contentShape(RoundedRectangle(cornerRadius: 15))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AnheButtonStyle(kind: .plain))
         .accessibilityHint("收听电台")
         .overlay(alignment: .topTrailing) { RadioFavoriteButton(station: station, tint: .white).padding(.trailing, 2) }
     }
@@ -208,8 +208,8 @@ struct RadioView: View {
                         }
                         .padding(.vertical, 7).padding(.horizontal, 2)
                         .frame(maxWidth: .infinity, minHeight: 63)
-                        .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 13))
-                    }.buttonStyle(.plain)
+                        .anheCardSurface(radius: AnheShape.small)
+                    }.buttonStyle(AnheButtonStyle(kind: .plain))
                 }
             }
         }
@@ -240,7 +240,9 @@ struct RadioView: View {
     }
 
     private func columns(_ count: Int) -> [GridItem] { Array(repeating: GridItem(.flexible(), spacing: 8), count: count) }
-    private func sectionTitle(_ title: String) -> some View { Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader) }
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).font(AnheTypography.title).foregroundStyle(AnheTheme.text).accessibilityAddTraits(.isHeader)
+    }
     private func show(_ route: RadioBrowseRoute) { searching = false; open(route) }
     private func search() { show(.init(region: region, query: query.trimmingCharacters(in: .whitespacesAndNewlines), mode: mode)) }
 
@@ -388,6 +390,7 @@ struct RadioDirectorySettingsView: View {
                 }
             }
         }
+        .anheSettingsListStyle()
         .navigationTitle("电台设置")
         .navigationBarTitleDisplayMode(.inline)
         .tint(AnheTheme.accent)
@@ -501,9 +504,10 @@ private struct GlobalRadioListView: View {
         .sheet(isPresented: $showFilters) {
             NavigationStack {
                 Form { RadioGlobalFilters() }
+                    .anheSettingsListStyle()
                     .navigationTitle("全球电台筛选").navigationBarTitleDisplayMode(.inline)
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showFilters = false } } }
-            }.tint(AnheTheme.accent)
+            }.tint(AnheTheme.accent).anheSheetStyle()
         }
         .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
             // 只有用户向列表末尾拖动才消费一次自动翻页；出现尾部和请求完成不触发请求。

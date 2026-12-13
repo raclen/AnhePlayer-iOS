@@ -37,7 +37,7 @@ struct LyricsFontSizeControl: View {
             Image(systemName: symbol).font(.subheadline.weight(.semibold))
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel(label).disabled(next == current)
+        .buttonStyle(AnheIconButtonStyle()).accessibilityLabel(label).disabled(next == current)
     }
 }
 
@@ -54,45 +54,51 @@ struct PlayerBar: View {
 
     private func bar(_ image: UIImage?) -> some View {
         GeometryReader { area in
-            HStack(spacing: 0) {
+            HStack(spacing: 4) {
                 Button(action: open) {
-                    HStack(spacing: 12) {
-                        PlaybackArtwork(track: track, image: image, cornerRadius: 6)
+                    HStack(spacing: 10) {
+                        PlaybackArtwork(track: track, image: image, cornerRadius: 12)
                             .frame(width: AppLayout.thumbnail, height: AppLayout.thumbnail)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                            Text(player.problem ?? playbackSubtitle(track)).font(.caption)
-                                .foregroundStyle(player.problem == nil ? Color.secondary : Color.red).lineLimit(1)
+                            Text(track.title).font(AnheTypography.main.weight(.semibold))
+                                .foregroundStyle(AnheTheme.text).lineLimit(1)
+                            Text(player.problem ?? playbackSubtitle(track)).font(AnheTypography.sub)
+                                .foregroundStyle(player.problem == nil ? AnheTheme.subText : Color.red).lineLimit(1)
                         }
                     }
+                    .padding(.leading, 8).padding(.trailing, 4)
                     .frame(maxWidth: .infinity, minHeight: AppLayout.miniPlayerHeight, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .contentShape(RoundedRectangle(cornerRadius: AnheShape.medium, style: .continuous))
                 }
+                .buttonStyle(PlaybackContentButtonStyle())
                 .accessibilityHint("展开正在播放页面")
+                // 展开手势只属于封面和文字区域，不让播放按钮同时触发展开。
+                .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
+                    if value.translation.height < -40, abs(value.translation.height) > abs(value.translation.width) { open() }
+                })
                 if area.size.width >= 560 {
                     PlayerControl(symbol: "backward.end.fill", label: "上一首", emphasis: .compact) { player.skip(-1) }
                         .disabled(!player.canGoBack)
                 }
                 PlayerControl(symbol: player.finished ? "arrow.counterclockwise" : player.wantsPlay ? "pause.fill" : "play.fill",
-                              label: player.wantsPlay ? "暂停" : "播放或重试", emphasis: .compact, action: player.toggle)
+                              label: player.wantsPlay ? "暂停" : "播放或重试", emphasis: .compact, highlighted: true, action: player.toggle)
                 PlayerControl(symbol: "forward.end.fill", label: track.isRadio ? "下一个电台" : "下一首", emphasis: .compact) { player.skip(1) }
                     .disabled(!player.canGoForward)
             }
-            .padding(.horizontal, 6)
+            .padding(.trailing, 8)
             .overlay(alignment: .bottomLeading) {
                 if !track.isRadio, player.duration > 0 {
                     Rectangle().fill(AnheTheme.accent)
-                        .frame(width: area.size.width * min(1, max(0, player.elapsed / player.duration)), height: 2)
+                        .frame(width: min(area.size.width, max(0, area.size.width * min(1, max(0, player.elapsed / player.duration)))), height: 2)
+                        .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
         }
         .frame(height: AppLayout.miniPlayerHeight)
-        .background(AnheTheme.dock)
-        .buttonStyle(.plain)
-        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
-            if value.translation.height < -40, abs(value.translation.height) > abs(value.translation.width) { open() }
-        })
+        .clipShape(RoundedRectangle(cornerRadius: AnheShape.medium, style: .continuous))
+        .anheFloatingSurface(radius: AnheShape.medium)
+        .padding(.horizontal, 12)
     }
 
     private func playbackSubtitle(_ track: Track) -> String {
@@ -181,13 +187,12 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showPlaybackLog) {
             NavigationStack {
                 PlaybackLogView()
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showPlaybackLog = false } } }
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { PlayerSheetCloseButton { showPlaybackLog = false } } }
             }
             .preferredColorScheme(.dark)
             .environment(\.colorScheme, .dark)
             .tint(AnheTheme.accent)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            .anheSheetStyle(detents: [.medium, .large])
         }
         .sheet(item: $matchRequest) { request in
             SongMatchPicker(track: request.track, kind: request.kind) { material in
@@ -197,6 +202,7 @@ struct NowPlayingView: View {
                 case .artwork(let value): artworkChoice = Chosen(entryID: request.entryID, value: value)
                 }
             }
+            .anheSheetStyle(detents: [.medium, .large])
         }
         .onChange(of: player.currentEntry?.id) { _ in clearMatch() }
         .onChange(of: canMatch) { enabled in if !enabled { clearMatch() } }
@@ -258,19 +264,19 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showQueue) {
             NavigationStack {
                 QueueView()
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showQueue = false } } }
             }
             // iOS 16 的弹窗需独立同步原生容器与 SwiftUI 外观，避免白字落在浅色列表上。
             .preferredColorScheme(.dark)
             .environment(\.colorScheme, .dark)
             .tint(AnheTheme.accent)
-            .presentationDetents([.large]).presentationDragIndicator(.visible)
+            .anheSheetStyle(detents: [.medium, .large])
         }
         .sheet(isPresented: $showAudioEffects) {
             NavigationStack {
                 AudioEffectsView(effects: player.effects)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showAudioEffects = false } } }
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { PlayerSheetCloseButton { showAudioEffects = false } } }
             }
+            .anheSheetStyle(detents: [.medium, .large])
         }
     }
 
@@ -296,17 +302,18 @@ struct NowPlayingView: View {
             TabView(selection: Binding(get: { showLyrics && supportsLyrics }, set: { showLyrics = $0 })) {
                 VStack(spacing: AppLayout.coverGap) {
                     Button { if supportsLyrics { showLyrics = true } } label: {
-                        PlaybackArtwork(track: entry.track, image: cover?.image, cornerRadius: 8)
+                        PlaybackArtwork(track: entry.track, image: cover?.image, cornerRadius: AnheShape.medium)
                             .frame(width: coverEdge, height: coverEdge)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PlaybackContentButtonStyle(dimsWhenDisabled: false))
+                    .disabled(!supportsLyrics)
                     .accessibilityLabel(supportsLyrics ? "封面，轻点查看歌词" : "播放封面")
                     if supportsLyrics {
                         Button { showLyrics = true } label: {
                             PlaybackLyrics(entryID: entry.id, state: lyricsState, preview: true,
                                             position: draftPosition ?? player.elapsed, textSize: shownPreviewSize, openMatch: nil)
                                 .frame(width: max(coverEdge, size.width - AppLayout.playerInset * 2), height: shownPreviewHeight)
-                        }.buttonStyle(.plain).accessibilityLabel("歌词预览，轻点查看完整歌词")
+                        }.buttonStyle(PlaybackContentButtonStyle()).accessibilityLabel("歌词预览，轻点查看完整歌词")
                     } else {
                         Text(entry.track.isRadio ? "电台直播" : "暂无歌词")
                             .font(.subheadline).foregroundStyle(.secondary).frame(height: shownPreviewHeight)
@@ -328,12 +335,12 @@ struct NowPlayingView: View {
                             if canMatch, lyricsState.lyrics != nil {
                                 Button { openMatch(.lyrics, entry) } label: {
                                     Image(systemName: "magnifyingglass").frame(minWidth: 44, minHeight: 44)
-                                }.accessibilityLabel("查找其他歌词")
+                                }.buttonStyle(AnheIconButtonStyle()).accessibilityLabel("查找其他歌词")
                                 Spacer(minLength: 0)
                             }
                             LyricsFontSizeControl(size: $lyricsFontSize)
                         }
-                        .foregroundStyle(.white.opacity(0.86))
+                        .foregroundStyle(AnheTheme.subText)
                     }
                     .padding(.horizontal, AppLayout.playerInset)
                     .tag(true)
@@ -357,7 +364,6 @@ struct NowPlayingView: View {
             Spacer().frame(height: 10)
         }
         .frame(maxWidth: .infinity)
-        .buttonStyle(.plain)
         .overlay(alignment: .bottom) {
             if let problem = player.problem ?? (entry.track.isRadio ? favorites.problem : (entry.track.isLocal ? localMusic.problem ?? listening.problem : listening.problem)) {
                 Text(problem).font(.caption).foregroundStyle(AnheTheme.color(0xFFBCC6))
@@ -368,7 +374,10 @@ struct NowPlayingView: View {
     }
 
     private var playerHeader: some View {
-        Button { dismiss() } label: { Label("收起播放器", systemImage: "chevron.down").frame(minHeight: 48) }
+        Button { dismiss() } label: {
+            Image(systemName: "chevron.down").frame(width: AppLayout.controlHeight, height: AppLayout.controlHeight)
+        }
+        .buttonStyle(AnheIconButtonStyle()).accessibilityLabel("收起播放器")
     }
 
     @ViewBuilder private func favoriteButton(_ track: Track) -> some View {
@@ -402,23 +411,26 @@ struct NowPlayingView: View {
                 Button {
                     let modes = PlaybackMode.allCases
                     if let index = modes.firstIndex(of: player.mode) { player.setMode(modes[(index + 1) % modes.count]) }
-                } label: { Image(systemName: player.mode.symbol).frame(minWidth: 48, minHeight: 48) }
+                } label: { Image(systemName: player.mode.symbol).frame(width: AppLayout.controlHeight, height: AppLayout.controlHeight) }
+                    .buttonStyle(AnheIconButtonStyle())
                     .accessibilityLabel("播放模式：\(player.mode.title)，轻点切换").frame(maxWidth: .infinity)
             } else {
                 Button {
                     player.leaveRadio()
                     if player.current == nil { dismiss() }
-                } label: { Image(systemName: "arrow.uturn.backward").frame(minWidth: 48, minHeight: 48) }
+                } label: { Image(systemName: "arrow.uturn.backward").frame(width: AppLayout.controlHeight, height: AppLayout.controlHeight) }
+                    .buttonStyle(AnheIconButtonStyle())
                     .accessibilityLabel("返回音乐队列").frame(maxWidth: .infinity)
             }
             SleepTimerMenu().frame(maxWidth: .infinity)
             Button { showAudioEffects = true } label: {
-                Image(systemName: "slider.vertical.3").frame(minWidth: 48, minHeight: 48)
-            }.accessibilityLabel("音效").frame(maxWidth: .infinity)
+                Image(systemName: "slider.vertical.3").frame(width: AppLayout.controlHeight, height: AppLayout.controlHeight)
+            }.buttonStyle(AnheIconButtonStyle()).accessibilityLabel("音效").frame(maxWidth: .infinity)
             Button {
                 AppDiagnostics.shared.record(.player, .queueOpen, count: player.queue.count, index: player.index)
                 showQueue = true
-            } label: { Image(systemName: "list.bullet").frame(minWidth: 48, minHeight: 48) }
+            } label: { Image(systemName: "list.bullet").frame(width: AppLayout.controlHeight, height: AppLayout.controlHeight) }
+                .buttonStyle(AnheIconButtonStyle())
                 .accessibilityLabel(player.isRadio ? "电台队列" : "播放队列").frame(maxWidth: .infinity)
             Menu {
                 if !entry.track.isRadio {
@@ -437,7 +449,8 @@ struct NowPlayingView: View {
                 }
                 Divider()
                 Button("收起播放器") { dismiss() }
-            } label: { Image(systemName: "ellipsis").frame(minWidth: 48, minHeight: 48) }
+            } label: { Image(systemName: "ellipsis").frame(width: AppLayout.controlHeight, height: AppLayout.controlHeight) }
+                .buttonStyle(AnheIconButtonStyle())
                 .accessibilityLabel("更多操作").frame(maxWidth: .infinity)
         }
     }
@@ -456,19 +469,21 @@ private struct PlayerSongHeading: View {
             Button {
                 if let target = details.albumTarget { open?(SongPage(.browse(target))) }
             } label: {
-                Text(details.title).font(.title2.weight(.semibold)).lineLimit(1).foregroundStyle(.white)
+                Text(details.title).font(AnheTypography.title).lineLimit(1).foregroundStyle(AnheTheme.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }.disabled(details.albumTarget == nil)
+            }.buttonStyle(PlaybackContentButtonStyle()).disabled(details.albumTarget == nil)
             if details.artists.count > 1 {
                 Menu {
                     ForEach(details.artists, id: \.self) { name in
                         if let target = details.artistTarget(name) { Button(name) { open?(SongPage(.browse(target))) } }
                     }
                     } label: { artistLabel(details.artist) }
+                    .buttonStyle(PlaybackContentButtonStyle())
             } else {
                 Button {
                     if let name = details.artists.first, let target = details.artistTarget(name) { open?(SongPage(.browse(target))) }
                 } label: { artistLabel(details.artist) }
+                    .buttonStyle(PlaybackContentButtonStyle())
                     .disabled(details.artists.first.flatMap { details.artistTarget($0) } == nil)
             }
             if player.loading { Text(track.isRadio ? "正在连接电台…" : "正在准备播放…").font(.caption).foregroundStyle(.secondary) }
@@ -477,8 +492,8 @@ private struct PlayerSongHeading: View {
     }
 
     private func artistLabel(_ artist: String) -> some View {
-        Text(artist.isEmpty ? "未知歌手" : artist).font(.subheadline).lineLimit(1)
-            .foregroundStyle(.white.opacity(0.6)).frame(maxWidth: .infinity, alignment: .leading)
+        Text(artist.isEmpty ? "未知歌手" : artist).font(AnheTypography.sub).lineLimit(1)
+            .foregroundStyle(AnheTheme.subText).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -501,6 +516,7 @@ struct PlaybackModeMenu: View {
                 Label(player.mode.title, systemImage: player.mode.symbol)
             }
         }
+        .buttonStyle(AnheIconButtonStyle())
         .accessibilityLabel("播放模式")
         .accessibilityValue(player.mode.title)
     }
@@ -518,8 +534,9 @@ private struct SleepTimerMenu: View {
         } label: {
             Image(systemName: player.sleepTimer == nil ? "timer" : "timer.circle.fill")
                 .foregroundStyle(player.sleepTimer == nil ? Color.primary : AnheTheme.accent)
-                .frame(minWidth: 48, minHeight: 48)
+                .frame(width: AppLayout.controlHeight, height: AppLayout.controlHeight)
         }
+        .buttonStyle(AnheIconButtonStyle())
         .accessibilityLabel(player.sleepTimer == nil ? "睡眠定时" : "取消睡眠定时")
         .confirmationDialog("睡眠定时", isPresented: $showChoices, titleVisibility: .visible) { choices }
         .contextMenu { choices }
@@ -580,30 +597,54 @@ private struct PlaybackTimeline: View {
     }
 }
 
+// 文字、封面和列表行保留自己的布局，只共享按压反馈，避免胶囊内边距改变固定高度。
+struct PlaybackContentButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+    var pressedScale: CGFloat = 0.985
+    var dimsWhenDisabled = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(!isEnabled && dimsWhenDisabled ? 0.4 : (configuration.isPressed ? 0.68 : 1))
+            .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+private struct PlayerSheetCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .frame(width: AppLayout.controlHeight, height: AppLayout.controlHeight)
+        }
+        .buttonStyle(AnheIconButtonStyle())
+        .accessibilityLabel("关闭")
+    }
+}
+
 private struct PlayerControl: View {
     enum Emphasis {
         case plain, compact, header, featured
 
         var size: CGFloat {
             switch self {
-            case .featured: return 72
+            case .featured: return 64
             case .plain: return 56
-            case .compact: return 48
-            case .header: return 48
+            case .compact, .header: return AppLayout.controlHeight
             }
         }
 
         var symbolSize: CGFloat {
             switch self {
-            case .featured: return 56
-            case .plain: return 42
-            case .compact: return 22
-            case .header: return 26
+            case .featured: return 28
+            case .plain, .compact, .header: return 20
             }
         }
     }
 
-    @Environment(\.isEnabled) private var isEnabled
     let symbol: String
     let label: String
     var emphasis: Emphasis = .plain
@@ -614,12 +655,12 @@ private struct PlayerControl: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: emphasis.symbolSize, weight: .semibold))
-                .foregroundStyle(highlighted ? AnheTheme.accent : Color.primary)
+                .foregroundStyle(emphasis == .featured ? AnheTheme.playerBase : (highlighted ? AnheTheme.accent : AnheTheme.text))
                 .frame(width: emphasis.size, height: emphasis.size)
-                .background(highlighted ? Color.white.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 13))
-                .contentShape(Rectangle())
+                .background(emphasis == .featured ? AnheTheme.accent : (highlighted ? AnheTheme.accentSurface : Color.clear), in: Circle())
+                .contentShape(Circle())
         }
-        .opacity(isEnabled ? 1 : 0.35)
+        .buttonStyle(AnheIconButtonStyle())
         .accessibilityLabel(label)
     }
 }
@@ -850,8 +891,8 @@ private struct PlaybackLyrics: View {
             } else if state.failed {
                 VStack(spacing: 10) {
                     Text("暂时无法加载歌词").foregroundStyle(.secondary)
-                    Button("重试") { state.retry += 1 }
-                    if let openMatch { Button("查找歌词", action: openMatch) }
+                    Button("重试") { state.retry += 1 }.buttonStyle(AnheButtonStyle(kind: .primary))
+                    if let openMatch { Button("查找歌词", action: openMatch).buttonStyle(AnheButtonStyle(kind: .secondary)) }
                 }.tint(AnheTheme.accent)
             } else if let lyrics = state.lyrics {
                 switch lyrics {
@@ -865,7 +906,7 @@ private struct PlaybackLyrics: View {
             } else {
                 VStack(spacing: 10) {
                     Label(state.offlineLyrics ? "暂无离线歌词" : "暂无歌词", systemImage: "quote.bubble").foregroundStyle(.secondary)
-                    if let openMatch { Button("查找歌词", action: openMatch).tint(AnheTheme.accent) }
+                    if let openMatch { Button("查找歌词", action: openMatch).buttonStyle(AnheButtonStyle(kind: .secondary)) }
                 }
             }
         }
@@ -884,7 +925,7 @@ private struct PlaybackLyrics: View {
                         let index = active + offset
                         Text(lines.indices.contains(index) ? lines[index].text : " ")
                             .font(.system(size: textSize, weight: offset == 0 ? .semibold : .regular))
-                            .foregroundStyle(.white.opacity(offset == 0 ? 1 : 0.45))
+                            .foregroundStyle(.white.opacity(offset == 0 ? 1 : (contrast == .increased ? 0.86 : 0.55)))
                             .lineLimit(1).frame(height: lineHeight)
                     }
                 }
@@ -911,7 +952,7 @@ private struct PlaybackLyrics: View {
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PlaybackContentButtonStyle(pressedScale: 1))
                         .disabled(!player.canSeek)
                         .accessibilityAddTraits(position == active ? .isSelected : [])
                         .id(position)

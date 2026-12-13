@@ -33,10 +33,10 @@ struct QQMusicView: View {
             if let problem = account.problem { Section { Text(problem).foregroundStyle(.secondary) } }
             if account.profile != nil {
                 Section {
-                    Picker("账号内容", selection: $tab) {
-                        ForEach(QQMusicTab.allCases) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented)
+                    AnheSegmentedPicker(options: QQMusicTab.allCases, selection: $tab, title: { $0.rawValue })
+                        .accessibilityLabel("账号内容")
                 }
+                .listRowSeparator(.hidden).listRowBackground(AnheTheme.paper)
                 contentSection
             }
             if let notice { Section { Text(notice).font(.footnote).foregroundStyle(.secondary) } }
