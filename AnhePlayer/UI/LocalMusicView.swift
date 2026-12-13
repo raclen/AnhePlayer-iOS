@@ -11,18 +11,15 @@ struct LocalMusicView: View {
     @State private var selectedGroup: LocalSongGroup.ID?
     @State private var showImporter = false
     @State private var choosingFolder = false
-    @State private var pendingImport: SelectedImport?
+    @State private var choosingMultiple = false
+    @State private var pickerClosed = true
+    @State private var importResultReady = false
     @State private var pickerProblem: String?
     @State private var confirmRemove: [Track]?
     let createPlaylist: (Track) -> Void
     var openFavorites: (() -> Void)? = nil
     var openDownloads: (() -> Void)? = nil
     @State private var showReport = false
-
-    private struct SelectedImport {
-        let urls: [URL]
-        let folder: Bool
-    }
 
     private var tracks: [Track] { library.songs.map(\.track) }
     private var visibleSongs: [LocalSong] {
@@ -37,7 +34,7 @@ struct LocalMusicView: View {
         List {
             if library.busy {
                 HStack {
-                    ProgressView("正在处理本地曲库…")
+                    ProgressView(library.importPhase?.rawValue ?? "正在处理本地曲库…")
                     Spacer()
                     if library.importing { Button("取消导入") { library.cancelImport() } }
                 }
@@ -111,6 +108,7 @@ struct LocalMusicView: View {
                         } label: { Label("多选", systemImage: "checkmark.circle") }
                             .disabled(library.songs.isEmpty)
                         Button { presentImporter(folder: false) } label: { Label("导入音频", systemImage: "waveform") }
+                        Button { presentImporter(folder: false, multiple: true) } label: { Label("批量导入音频", systemImage: "doc.on.doc") }
                         Button { presentImporter(folder: true) } label: { Label("导入文件夹", systemImage: "folder.badge.plus") }
                         Button {
                             pickerProblem = nil
@@ -123,16 +121,20 @@ struct LocalMusicView: View {
             }
         }
         .task { await library.reload() }
-        .sheet(isPresented: $showImporter, onDismiss: importSelection) {
-            LocalMusicFilePicker(importsFolder: choosingFolder) { urls in
+        .sheet(isPresented: $showImporter, onDismiss: {
+            pickerClosed = true
+            AppDiagnostics.shared.record(.library, .filePickerClosed)
+            presentImportResultIfReady()
+        }) {
+            LocalMusicFilePicker(importsFolder: choosingFolder, allowsMultipleSelection: choosingMultiple) { urls, access in
+                let folder = choosingFolder
+                showImporter = false
                 if let urls, !urls.isEmpty {
-                    pendingImport = SelectedImport(urls: urls, folder: choosingFolder)
                     AppDiagnostics.shared.record(.library, .filesSelected, count: urls.count)
+                    importSelection(urls, folder: folder, access: access)
                 } else {
-                    pendingImport = nil
                     AppDiagnostics.shared.record(.library, .cancelled)
                 }
-                showImporter = false
             }
         }
         .sheet(isPresented: $showReport) {
@@ -175,34 +177,40 @@ struct LocalMusicView: View {
         }
     }
 
-    private func presentImporter(folder: Bool) {
-        pickerProblem = nil; pendingImport = nil
+    private func presentImporter(folder: Bool, multiple: Bool = false) {
+        pickerProblem = nil; importResultReady = false
         choosingFolder = folder
+        choosingMultiple = multiple && !folder
+        pickerClosed = false
         AppDiagnostics.shared.record(.library, .chooseFiles)
         showImporter = true
     }
 
-    private func importSelection() {
-        AppDiagnostics.shared.record(.library, .filePickerClosed)
-        guard let selected = pendingImport else { return }
-        pendingImport = nil
+    private func importSelection(_ urls: [URL], folder: Bool, access: LocalMusicImportAccess?) {
         guard !library.busy else {
             pickerProblem = "当前正在处理曲库，请稍后再导入。"
             AppDiagnostics.shared.record(.library, .failure)
             return
         }
-        // 等文件选择窗口完全关闭后再导入，避免确认与结果 sheet 争用展示时机。
-        AppDiagnostics.shared.record(.library, .importFile, count: selected.urls.count)
+        // 文件交接不依赖 sheet.onDismiss；结果仍等选择窗关闭后展示。
+        AppDiagnostics.shared.record(.library, .importFile, count: urls.count)
         Task {
-            await library.importFiles(selected.urls, folder: selected.folder)
+            await library.importFiles(urls, folder: folder, access: access)
             if let report = library.report {
                 AppDiagnostics.shared.record(.library, .success, count: report.added.count)
                 if !report.rejected.isEmpty { AppDiagnostics.shared.record(.library, .failure, count: report.rejected.count) }
-                showReport = true
+                importResultReady = true
+                presentImportResultIfReady()
             } else {
                 AppDiagnostics.shared.record(.library, .failure)
             }
         }
+    }
+
+    private func presentImportResultIfReady() {
+        guard pickerClosed, importResultReady else { return }
+        importResultReady = false
+        showReport = true
     }
 
     private func groupsSection(_ groups: [LocalSongGroup], kind: LocalSongGroup.Kind) -> some View {
@@ -265,14 +273,15 @@ struct LocalMusicView: View {
 
 private struct LocalMusicFilePicker: UIViewControllerRepresentable {
     let importsFolder: Bool
-    let onSelection: ([URL]?) -> Void
+    let allowsMultipleSelection: Bool
+    let onSelection: ([URL]?, LocalMusicImportAccess?) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // 单文件由系统复制到 App 后交付；文件夹保留授权目录，以读取同目录歌词和封面。
+        // 原位打开只取得访问权，不改原文件；应用后台做受控复制，避免大音频在确认前等待系统复制。
         // 文件提供方可能把 MP3/WMA 标记成普通数据；格式、大小及可播放性由 Core 继续严格校验。
         let contentTypes: [UTType] = importsFolder ? [.folder] : [.item]
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: !importsFolder)
-        picker.allowsMultipleSelection = !importsFolder
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
+        picker.allowsMultipleSelection = allowsMultipleSelection && !importsFolder
         picker.delegate = context.coordinator
         return picker
     }
@@ -284,10 +293,10 @@ private struct LocalMusicFilePicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onSelection: onSelection) }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        var onSelection: ([URL]?) -> Void
+        var onSelection: ([URL]?, LocalMusicImportAccess?) -> Void
         private var completed = false
 
-        init(onSelection: @escaping ([URL]?) -> Void) { self.onSelection = onSelection }
+        init(onSelection: @escaping ([URL]?, LocalMusicImportAccess?) -> Void) { self.onSelection = onSelection }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             finish(urls)
@@ -298,7 +307,8 @@ private struct LocalMusicFilePicker: UIViewControllerRepresentable {
         private func finish(_ urls: [URL]?) {
             guard !completed else { return }
             completed = true
-            onSelection(urls)
+            let access = urls.map { LocalMusicImportAccess($0) }
+            onSelection(urls, access)
         }
     }
 }

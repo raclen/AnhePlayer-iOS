@@ -15,6 +15,8 @@ final class AppDiagnostics: ObservableObject {
         case importFile = "导入文件", importLink = "导入链接", activate = "验证音源"
         case chooseFiles = "打开文件选择器", filesSelected = "文件选择已确认"
         case filePickerClosed = "文件选择窗口已关闭"
+        case filePreparing = "准备所选文件", fileCopying = "复制所选音频", audioConverting = "转换所选音频"
+        case audioValidating = "检查音频", audioMetadata = "读取音频资料", localSaving = "保存本地歌曲", libraryRefreshing = "更新本地曲库"
         case play = "请求播放", resolveFailed = "取流失败", playbackFailed = "播放失败", playing = "实际起播"
         case queueOpen = "打开队列", queueRows = "队列数据就绪", queueDrag = "手动滑动队列"
         case pageLoaded = "读取列表", pageFailed = "读取列表失败"

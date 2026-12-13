@@ -455,6 +455,7 @@ enum ProtocolSmoke {
         try checkAudioEffectsSettings()
         try await NeteaseRecommendationsSmoke.run()
         try await NeteaseMyPlaylistsSmoke.run()
+        try await LocalImportDeadlineSmoke.run()
         try await LocalMusicShardSmoke.run()
         checkPlaybackQueueEditing()
         checkListOrdering()

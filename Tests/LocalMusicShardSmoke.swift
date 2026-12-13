@@ -10,8 +10,60 @@ enum LocalMusicShardSmoke {
         defer { try? fm.removeItem(at: temp) }
         try checkTags(in: temp)
         checkMerge()
+        try await checkFilePreparation(in: temp)
         try await checkStorage(workspace: workspace, temp: temp)
         print("本地曲库分片：中文标签、字段合并、离线资料边界与副本删除通过")
+    }
+
+    private static func checkFilePreparation(in temp: URL) async throws {
+        for state in [LocalMusicCloudFile.State.local, .ready] {
+            try await LocalMusicCloudFile.wait(state: { state }, start: { preconditionFailure("本机文件不能触发 iCloud 下载") })
+        }
+        var reads = 0, starts = 0
+        try await LocalMusicCloudFile.wait(pollNanoseconds: 1_000_000, state: {
+            reads += 1
+            return reads >= 3 ? .ready : .waiting
+        }, start: { starts += 1 })
+        precondition(starts == 1 && reads == 3)
+        do {
+            try await LocalMusicCloudFile.wait(state: { .failed }, start: { preconditionFailure("已失败的云文件不应静默重试") })
+            preconditionFailure("云文件失败不能被视作准备成功")
+        } catch let issue as PlayerIssue { precondition(issue.message.contains("下载失败")) }
+        do {
+            try await LocalMusicCloudFile.wait(seconds: 0.01, pollNanoseconds: 1_000_000, state: { .waiting }, start: {})
+            preconditionFailure("云文件等待必须有期限")
+        } catch let issue as PlayerIssue { precondition(issue.message.contains("尚未下载完成")) }
+        let pending = Task {
+            try await LocalMusicCloudFile.wait(seconds: 60, pollNanoseconds: 1_000_000, state: { .waiting }, start: {})
+        }
+        pending.cancel()
+        do { try await pending.value; preconditionFailure("取消应结束云文件等待") }
+        catch is CancellationError {}
+
+        let stagingURL = try { () throws -> URL in
+            let staging = try LocalMusicImportDirectory(root: temp)
+            defer { withExtendedLifetime(staging) {} }
+            try Data("temporary".utf8).write(to: staging.url.appendingPathComponent("audio.mp3"))
+            precondition(FileManager.default.fileExists(atPath: staging.url.path))
+            return staging.url
+        }()
+        precondition(!FileManager.default.fileExists(atPath: stagingURL.path))
+
+        let source = temp.appendingPathComponent("选择原件.MP3")
+        try Data("original".utf8).write(to: source)
+        let access = LocalMusicImportAccess([source, source])
+        withExtendedLifetime(access) { precondition(FileManager.default.fileExists(atPath: source.path)) }
+        let original = try Data(contentsOf: source)
+        precondition(original == Data("original".utf8))
+        let cancellation = LocalMusicImportCancellation()
+        cancellation.cancel()
+        do {
+            try cancellation.commit { try Data("changed".utf8).write(to: source) }
+            preconditionFailure("取消后的任务不能写入正式文件")
+        } catch is CancellationError {}
+        let unchanged = try Data(contentsOf: source)
+        precondition(unchanged == original)
+        print("本地文件准备：本机文件不下载、云文件就绪/失败/超时/取消、暂存清理及原件不变通过")
     }
 
     private static func checkTags(in temp: URL) throws {

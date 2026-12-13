@@ -118,6 +118,14 @@
 			isa = PBXBuildFile;
 			fileRef = 27BB03D2AA174282A72E173C /* LocalMusic.swift */;
 		};
+		6D36C6F5A8114DE5A2A68B81 /* LocalMusicImport.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 9386880B6A574662A0AF8E1A /* LocalMusicImport.swift */;
+		};
+		1B00D0D1782148D4B96E1346 /* LocalImportDeadline.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 172A947BC6174C5F9B3E12B4 /* LocalImportDeadline.swift */;
+		};
 		BA312F7ADCFA48298B22B732 /* OfflineDownloads.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = CFA377EC6407453D88F8FCBA /* OfflineDownloads.swift */;
@@ -360,6 +368,18 @@
 			path = "LocalMusic.swift";
 			sourceTree = "<group>";
 		};
+		9386880B6A574662A0AF8E1A /* LocalMusicImport.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "LocalMusicImport.swift";
+			sourceTree = "<group>";
+		};
+		172A947BC6174C5F9B3E12B4 /* LocalImportDeadline.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "LocalImportDeadline.swift";
+			sourceTree = "<group>";
+		};
 		CFA377EC6407453D88F8FCBA /* OfflineDownloads.swift */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -561,6 +581,8 @@
 				2BFA14C055CE432B9941C67D /* RadioDirectoryCache.swift */,
 				8AD428FECC5A49C8807A7134 /* RadioFavorites.swift */,
 				27BB03D2AA174282A72E173C /* LocalMusic.swift */,
+				9386880B6A574662A0AF8E1A /* LocalMusicImport.swift */,
+				172A947BC6174C5F9B3E12B4 /* LocalImportDeadline.swift */,
 				CFA377EC6407453D88F8FCBA /* OfflineDownloads.swift */,
 				4FFEB6C0A6B54491B2B82A11 /* M3UPlaylistFile.swift */,
 				32EBF8C045AD0DA6EBC47E0D /* LXRuntime.swift */,
@@ -771,6 +793,8 @@
 				D61BAF2AD2184D6AB42CD525 /* RadioDirectoryCache.swift */,
 				5D9E11CFCEAA4E5DB298DB43 /* RadioFavorites.swift */,
 				5E2A1F6032434869B03FCEDA /* LocalMusic.swift */,
+				6D36C6F5A8114DE5A2A68B81 /* LocalMusicImport.swift */,
+				1B00D0D1782148D4B96E1346 /* LocalImportDeadline.swift */,
 				BA312F7ADCFA48298B22B732 /* OfflineDownloads.swift */,
 				9DC4854F7C3E408D9F165293 /* M3UPlaylistFile.swift */,
 				5E9949C039B59BBBBC0B6D30 /* LXRuntime.swift */,
@@ -825,11 +849,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 42;
+				CURRENT_PROJECT_VERSION = 43;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.30;
+				MARKETING_VERSION = 0.1.31;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -848,11 +872,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 42;
+				CURRENT_PROJECT_VERSION = 43;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.30;
+				MARKETING_VERSION = 0.1.31;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
