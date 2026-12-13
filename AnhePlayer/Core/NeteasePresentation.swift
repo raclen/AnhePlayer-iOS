@@ -218,19 +218,50 @@ enum SongArtwork {
             try Task.checkCancellation()
             return try await NeteasePresentation.artwork(for: track, using: transport)
         }
-        guard let text = track.sourceData?.meta.picUrl else { return nil }
         let cover: URL?
         switch platform {
-        case .qq: cover = QQCatalog.coverURL(text)
-        case .kuwo, .kugou: cover = KugouKuwoCatalog.coverURL(text, platform: platform)
-        case .qishui: cover = QishuiCatalog.coverURL(text)
+        case .qq: cover = track.sourceData?.meta.picUrl.flatMap(QQCatalog.coverURL)
+        case .kuwo, .kugou: cover = track.sourceData?.meta.picUrl.flatMap { KugouKuwoCatalog.coverURL($0, platform: platform) }
+        case .qishui: cover = track.sourceData?.meta.picUrl.flatMap(QishuiCatalog.coverURL)
         case .netease: return nil
         }
-        guard let url = cover else { return nil }
+        if let cover, let data = try? await read(cover, platform: platform, using: transport),
+           SongArtworkImage.source(data, maxDimension: 4096) != nil { return data }
+        try Task.checkCancellation()
+        // 酷我缺少有效图片时，只按原歌曲 RID 补查；不复用其他平台或候选曲目的 ID。
+        guard platform == .kuwo, let request = KuwoSongArtwork.request(for: track) else { return nil }
+        let data = try await transport.read(request, failure: "无法读取酷我原歌曲封面资料。")
+        guard let url = try KuwoSongArtwork.parse(data, for: track) else { return nil }
         return try await read(url, platform: platform, using: transport)
     }
 
     private static func read(_ url: URL, platform: MusicPlatform, using transport: SongPresentationTransport) async throws -> Data {
         try await transport.read(URLRequest(url: url, timeoutInterval: 12), image: true, failure: "无法读取\(platform.title)封面。")
+    }
+}
+
+enum KuwoSongArtwork {
+    static func request(for track: Track) -> URLRequest? {
+        guard track.source == "kw", (1...32).contains(track.sourceId.utf8.count),
+              track.sourceId.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        var parts = URLComponents()
+        parts.scheme = "https"; parts.host = "www.kuwo.cn"; parts.path = "/newh5/singles/songinfoandlrc"
+        parts.queryItems = [.init(name: "musicId", value: track.sourceId)]
+        guard let url = parts.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("https://www.kuwo.cn/", forHTTPHeaderField: "Referer")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    static func parse(_ data: Data, for track: Track) throws -> URL? {
+        guard request(for: track) != nil,
+              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              KugouKuwoCatalog.text(root, "status") == "200",
+              let detail = root["data"] as? [String: Any], let song = detail["songinfo"] as? [String: Any],
+              let rid = KugouKuwoCatalog.text(song, "musicId", "rid", "id", "musicrid"),
+              (rid.hasPrefix("MUSIC_") ? String(rid.dropFirst(6)) : rid) == track.sourceId,
+              let image = KugouKuwoCatalog.text(song, "pic", "albumpic", "pic120", "pic500") else { return nil }
+        return KugouKuwoCatalog.coverURL(image, platform: .kuwo)
     }
 }

@@ -6,6 +6,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		EFB098FD700D449CAB110101 /* MP3ArtworkWriter.swift */ = {isa = PBXBuildFile; fileRef = EFB098FD700D449CAB110201 /* MP3ArtworkWriter.swift */; };
 		2B182971A27CF7F9B965FA38 /* NeteaseOfficialLoginView.swift */ = {isa = PBXBuildFile; fileRef = 6AB38946D96A665CE1BC5FAE /* NeteaseOfficialLoginView.swift */; };
 		662A6189B420F25856259C14 /* PublicCollectionPresentation.swift */ = {isa = PBXBuildFile; fileRef = 4F97E520681D24DF8BB93399 /* PublicCollectionPresentation.swift */; };
 		7EB2CA09149112A7A8D860B0 /* QQMusicView.swift */ = {isa = PBXBuildFile; fileRef = DBAE532970B8B0E8B1A4727A /* QQMusicView.swift */; };
@@ -196,6 +197,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		EFB098FD700D449CAB110201 /* MP3ArtworkWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MP3ArtworkWriter.swift; sourceTree = "<group>"; };
 		6AB38946D96A665CE1BC5FAE /* NeteaseOfficialLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeteaseOfficialLoginView.swift; sourceTree = "<group>"; };
 		4F97E520681D24DF8BB93399 /* PublicCollectionPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PublicCollectionPresentation.swift; sourceTree = "<group>"; };
 		DBAE532970B8B0E8B1A4727A /* QQMusicView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QQMusicView.swift; sourceTree = "<group>"; };
@@ -510,6 +512,7 @@
 		8B3DAF8DD2CA9AA2DA38E9A8 /* Core */ = {
 			isa = PBXGroup;
 			children = (
+				EFB098FD700D449CAB110201 /* MP3ArtworkWriter.swift */,
 				4A72ADCB115855C8A38AAA05 /* QQMusicAccount.swift */,
 				C734CDD3E8DA14E6C233596A /* KuwoPublicDiscovery.swift */,
 				B25D5637D0F242E1AA100201 /* WmaTranscoder.swift */,
@@ -699,6 +702,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				EFB098FD700D449CAB110101 /* MP3ArtworkWriter.swift */,
 				2B182971A27CF7F9B965FA38 /* NeteaseOfficialLoginView.swift */,
 				662A6189B420F25856259C14 /* PublicCollectionPresentation.swift */,
 				7EB2CA09149112A7A8D860B0 /* QQMusicView.swift */,
@@ -801,11 +805,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 39;
+				CURRENT_PROJECT_VERSION = 40;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.27;
+				MARKETING_VERSION = 0.1.28;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -824,11 +828,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 39;
+				CURRENT_PROJECT_VERSION = 40;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.27;
+				MARKETING_VERSION = 0.1.28;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

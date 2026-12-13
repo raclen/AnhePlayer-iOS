@@ -509,6 +509,7 @@ enum ProtocolSmoke {
         precondition(m4aLyrics == .timed([.init(seconds: 0.15, text: "M4A fixture lyric")]))
         try await checkSongMetadataMatching(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkOfflineDownloads(bridge: bridgeURL, tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await MP3ArtworkSmoke.run()
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkSupport()

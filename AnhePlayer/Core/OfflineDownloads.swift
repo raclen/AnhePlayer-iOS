@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import CryptoKit
+import Darwin
 import Foundation
 
 struct OfflineDownload: Codable, Identifiable {
@@ -135,6 +136,73 @@ struct OfflineDownloadFiles: Sendable {
         let entry = root.appendingPathComponent(key, isDirectory: true)
         guard try readItem(in: entry, key: key).record.id == record.id else { throw PlayerIssue("离线记录不匹配。") }
         try FileManager.default.removeItem(at: entry)
+    }
+
+    struct PresentationUpdate {
+        let presentation: OfflineSongPresentation.Update
+        let item: Item
+        // nil 表示非 MP3；true 只来自实际 APIC 回读，绝不由 sidecar 推断。
+        let mp3Embedded: Bool?
+    }
+
+    func fillPresentation(for track: Track, using transport: SongPresentationTransport) async throws -> PresentationUpdate {
+        guard let key = Self.storageKey(track) else { throw PlayerIssue("无法识别离线记录。") }
+        let entry = try root().appendingPathComponent(key, isDirectory: true)
+        let original = try readItem(in: entry, key: key)
+        guard original.available, original.id == track.id else { throw PlayerIssue("离线副本不可用。") }
+        let saved = OfflineSongPresentation(directory: entry)
+        let audio = media(in: entry, format: original.record.format)
+        let embedded = original.record.format == .mp3 ? (try? MP3ArtworkWriter.artwork(at: audio)) : nil
+        // 同曲已有内嵌图优先，缺少时才走原平台入口，不进行跨曲匹配。
+        let presentation = try await saved.fill(for: original.record.track, using: transport, existingArtwork: embedded)
+        if original.record.format != .mp3 {
+            return PresentationUpdate(presentation: presentation, item: original, mp3Embedded: nil)
+        }
+        if embedded != nil { return PresentationUpdate(presentation: presentation, item: original, mp3Embedded: true) }
+        guard let cover = saved.artwork() else {
+            return PresentationUpdate(presentation: presentation, item: original, mp3Embedded: false)
+        }
+        do {
+            let item = try await embedArtwork(cover, in: entry, key: key, original: original)
+            return PresentationUpdate(presentation: presentation, item: item, mp3Embedded: true)
+        } catch {
+            try Task.checkCancellation()
+            // 暂存失败不改原音频和大小记录，独立封面仍可离线查看。
+            return PresentationUpdate(presentation: presentation, item: original, mp3Embedded: false)
+        }
+    }
+
+    private func embedArtwork(_ cover: Data, in entry: URL, key: String, original: Item) async throws -> Item {
+        let fm = FileManager.default
+        let metadata = try Data(contentsOf: entry.appendingPathComponent("song.json"))
+        // 复制之前拒绝符号链接及子目录，只处理应用自己保存的普通文件。
+        for file in try fm.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil) {
+            let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true else { throw CocoaError(.fileReadCorruptFile) }
+        }
+        let stage = entry.deletingLastPathComponent().appendingPathComponent(Self.stagePrefix + UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: stage) }
+        try fm.copyItem(at: entry, to: stage)
+        let audio = media(in: stage, format: .mp3)
+        let output = stage.appendingPathComponent(".artwork-\(UUID().uuidString).mp3")
+        let count = try MP3ArtworkWriter.prepare(at: audio, jpeg: cover, to: output)
+        try fm.removeItem(at: audio); try fm.moveItem(at: output, to: audio)
+        try await Self.validateAudio(audio, expectedSeconds: original.record.track.seconds)
+        let record = OfflineDownload(track: original.record.track, format: .mp3, byteCount: count, savedAt: original.record.savedAt)
+        let data = try JSONEncoder().encode(record)
+        guard data.count <= Self.maximumRecordSize else { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: stage.appendingPathComponent("song.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let updated = try readItem(in: stage, key: key)
+        guard updated.available, try MP3ArtworkWriter.artwork(at: audio) == cover,
+              try readItem(in: entry, key: key).available,
+              try Data(contentsOf: entry.appendingPathComponent("song.json")) == metadata else { throw CocoaError(.fileReadCorruptFile) }
+        try Task.checkCancellation()
+        // Apple 的同卷目录交换是单一原子操作：音频与 song.json 大小记录同时可见。
+        // 交换后 stage 指向旧副本，由 defer 清理；失败时原目录完全不变。
+        guard renamex_np(stage.path, entry.path, UInt32(RENAME_SWAP)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return updated
     }
 
     private func transfer(_ url: URL, to output: URL, using session: URLSession,
@@ -419,16 +487,26 @@ final class OfflineDownloads: ObservableObject {
     }
 
     private func savePresentation(for track: Track, showResult: Bool = false) async {
-        guard !Task.isCancelled, let saved = files.presentation(for: track) else { return }
+        guard !Task.isCancelled, files.presentation(for: track) != nil else { return }
         do {
-            let update = try await saved.fill(for: track, using: presentationTransport)
-            if update.changed { presentationVersions[track.id] = UUID() }
+            let files = files, transport = presentationTransport
+            let worker = Task.detached(priority: .utility) { try await files.fillPresentation(for: track, using: transport) }
+            let result = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            let update = result.presentation
+            let oldCount = item(for: track)?.record.byteCount
+            if let index = items.firstIndex(where: { $0.id == track.id }) { items[index] = result.item }
+            if update.changed || result.item.record.byteCount != oldCount {
+                presentationVersions[track.id] = UUID()
+            }
             if showResult && !Task.isCancelled {
                 switch (update.hasLyrics, update.hasArtwork) {
                 case (true, true): presentationMessage = "歌词和封面均可离线查看。"
                 case (true, false): presentationMessage = "歌词已可离线查看，未能保存封面。"
                 case (false, true): presentationMessage = "封面已可离线查看，未能保存歌词。"
                 case (false, false): presentationMessage = "未能保存歌词或封面，可稍后重试。音频不受影响。"
+                }
+                if let embedded = result.mp3Embedded {
+                    presentationMessage = (presentationMessage ?? "") + (embedded ? " MP3 内嵌封面已回读确认。" : " MP3 未内嵌封面，原音频和已有独立资料保留。")
                 }
             }
         } catch { }

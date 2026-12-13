@@ -29,12 +29,17 @@ struct OfflineSongPresentation: Sendable {
         return data
     }
 
-    func fill(for track: Track, using transport: SongPresentationTransport) async throws -> Update {
+    func fill(for track: Track, using transport: SongPresentationTransport, existingArtwork: Data? = nil) async throws -> Update {
         try Task.checkCancellation()
         let oldLyrics = lyrics() != nil, oldArtwork = artwork() != nil
         let transport = SongPresentationTransport(session: transport.session, forOfflineStorage: true)
         async let newLyrics: SongLyrics? = oldLyrics ? nil : (try? await SongLyrics.load(for: track, using: transport))
-        async let newArtwork: Data? = oldArtwork ? nil : (try? await SongArtwork.load(for: track, using: transport))
+        func artworkCandidate() async -> Data? {
+            if oldArtwork { return nil }
+            if let existingArtwork { return existingArtwork }
+            return try? await SongArtwork.load(for: track, using: transport)
+        }
+        async let newArtwork = artworkCandidate()
         let (fetchedLyrics, fetchedArtwork) = await (newLyrics, newArtwork)
         let cover = fetchedArtwork.flatMap(SongArtworkImage.jpegThumbnail)
         try Task.checkCancellation()
