@@ -483,6 +483,7 @@ enum ProtocolSmoke {
         try await checkKugouKuwoCatalog(bridge: bridgeURL)
         try await checkKugouKuwoLyrics()
         try await checkQishuiCatalog(bridge: bridgeURL, legacy: info)
+        try await checkSynchronousSourceInitialization(bridge: bridgeURL)
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkWebDAV(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
@@ -2655,6 +2656,51 @@ enum ProtocolSmoke {
         do { _ = try await alreadyCancelled.value; preconditionFailure("预先取消的解析不应成功") }
         catch is CancellationError { }
         print("原生 Task 取消与解析超时清理所属 HTTP/定时器，并行取流和后续请求不受影响：通过")
+    }
+
+    private static func checkSynchronousSourceInitialization(bridge: URL) async throws {
+        let bootstrap = try String(contentsOf: bridge, encoding: .utf8)
+        let script = """
+        const { EVENT_NAMES, on, send, utils } = globalThis.lx;
+        const device = utils.buffer.bufToString(utils.crypto.randomBytes(16), 'hex');
+        if (device.length !== 32 || utils.crypto.md5('') !== 'd41d8cd98f00b204e9800998ecf8427e') {
+            throw Error('原生工具回调未正确桥接');
+        }
+        on(EVENT_NAMES.request, () => 'https://fixture.invalid/song');
+        send(EVENT_NAMES.inited, { sources: {
+            kw: { type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k', 'flac', 'flac24bit'] },
+            kg: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] },
+            tx: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] },
+            wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] }
+        } });
+        """
+        for _ in 0..<24 {
+            let runtime = LXRuntime(); defer { runtime.close() }
+            try await runtime.start(script: script, name: "同步协议样例", bootstrap: bootstrap)
+        }
+        for (incomplete, stage) in [
+            ("lx.on('request', () => 'https://fixture.invalid/song');", "等待脚本发送 inited 就绪声明"),
+            ("lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'] } } });", "等待脚本注册 request 解析回调")
+        ] {
+            let runtime = LXRuntime(); defer { runtime.close() }
+            do {
+                try await runtime.start(script: incomplete, name: "未完成初始化样例", bootstrap: bootstrap)
+                preconditionFailure("未完成初始化的脚本不应被启用")
+            } catch let issue as PlayerIssue {
+                precondition(issue.message.contains("阶段：\(stage)") && !issue.message.contains("检查网络"))
+            }
+        }
+        let broken = bootstrap.replacingOccurrences(of: "(function (host, meta) {",
+                                                    with: "(function (host, meta) { host = { ...host, finish: {} };")
+        precondition(broken != bootstrap)
+        let runtime = LXRuntime(); defer { runtime.close() }
+        do {
+            try await runtime.start(script: script, name: "原生桥失败样例", bootstrap: broken)
+            preconditionFailure("不可调用的原生桥接口不应被启用")
+        } catch let issue as PlayerIssue {
+            precondition(issue.message == "内置音源桥初始化失败。")
+        }
+        print("原生 block 回调、随机字节与解构同步初始化：连续 24 次通过；无效桥接口立即失败；初始化超时阶段可区分")
     }
 
     @MainActor

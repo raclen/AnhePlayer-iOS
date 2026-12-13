@@ -1,6 +1,10 @@
 // 此函数返回给原生端；导入的脚本只得到 lx，不得到文件、界面或系统账户对象。
 (function (host, meta) {
   'use strict'
+  // 原生互操作失败应在执行用户脚本前明确报错，不能被 async send 转成笼统超时。
+  for (const name of ['finish', 'http', 'cancel', 'timer', 'md5', 'random', 'aes']) {
+    if (!host || typeof host[name] !== 'function') throw new Error('原生音源桥接口不可调用')
+  }
   const events = Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' })
   const callbacks = new Map(), timers = new Map(), resolutions = new Map(), platforms = new Map([
     ['wy', '网易云'], ['tx', 'QQ 音乐'], ['kw', '酷我'], ['kg', '酷狗'], ['qs', '汽水音乐'], ['qishui', '汽水音乐']
@@ -146,6 +150,10 @@
   globalThis.clearTimeout = id => { if (timers.delete(String(id))) host.cancel(String(id)) }
   return {
     ready() { return !!capabilities && typeof handler === 'function' },
+    initializationState() {
+      if (!capabilities) return 'waiting-declaration'
+      return typeof handler === 'function' ? 'ready' : 'waiting-handler'
+    },
     cancelOwner(owner) {
       const operation = resolutions.get(owner)
       if (operation) { operation.cancelled = true; resolutions.delete(owner) }

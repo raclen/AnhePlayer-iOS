@@ -95,7 +95,7 @@
 - 「设置 → 日志与错误排查」可复制本次运行的脱敏轨迹，不上传日志、不保存崩溃堆栈。「关于」显示安装版本，可手动检查已发布的侧载包。
 
 - `AnhePlayer/Core`：目录解析、音源配置、JavaScriptCore 与 HTTPS 传输。`AnhePlayer/Playback`：系统播放会话与队列。`AnhePlayer/UI`：搜索首页、迷你播放器、正在播放、队列、音源管理。
-- Windows 可用 `node --test Tests/bridge.test.cjs` 检查脚本协议；此测试使用固定响应，不声称某个外部音源可用。两段原创试听 AAC 已随包提供，不需要安装 ffmpeg；如要重新生成，可运行 `python scripts/make-samples.py`。
+- Windows 可用 `node --test Tests/bridge.test.cjs` 检查脚本协议；此测试使用固定响应，不声称某个外部音源可用。音源初始化超时会显示固定阶段，反馈时请附该提示、音源版本及 iOS 版本；文件读取、脚本初始化与实际取流分别排查，不把重试成功或协议测试通过当作真机稳定性验收。两段原创试听 AAC 已随包提供，不需要安装 ffmpeg；如要重新生成，可运行 `python scripts/make-samples.py`。
 - macOS 工作流额外运行 `Tests/ProtocolSmoke.swift`，检查音源文件校验、链接导入及失败保留、JavaScriptCore 取流、本地收藏、歌单与队列快照、封面地址及歌词解析。随后进行 Release 真机构建，检查 arm64、后台音频、文档打开声明和必需资源。只有手动运行时才生成、校验并上传 IPA。**工程语法检查、CI 编译、真机出声是三个不同的验证步骤**。
 - WMA 使用 `native/wma` 中的共用 FFmpeg 8.1.4 组件。`scripts/build-ipa.sh` 在真机编译前构建 `ios-arm64` 静态库。手动使用 Xcode 编译模拟器前，需先运行 `bash native/wma/build.sh ios-simulator-arm64`，Intel 模拟器使用 `ios-simulator-x64`。CI 会执行 macOS 样本和导入回归，并在手动打包时上传 `anhe-wma-source-ffmpeg-8.1.4.tar.xz`。应用内 `WMA-Licenses` 目录包含组件声明及 LGPL 3.0、GPL 3.0 许可文本。
 - 图标取自 [AnhePlayer-Mobile](https://github.com/raclen/AnhePlayer-Mobile) 的 `app_logo.png`，适配为不透明 iOS 图标；协议映射参考同一项目。许可证见 `LICENSE`。

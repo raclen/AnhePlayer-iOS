@@ -16,8 +16,30 @@ final class LXRuntime {
     private var timerOwners: [String: String] = [:]
     private typealias Reply = (Result<String, Error>) -> Void
     private var pending: [String: Reply] = [:]
+    private var initializationProgress: InitializationProgress?
 
     init(session: URLSession = Web.session()) { self.session = session }
+
+    private final class InitializationProgress {
+        enum Stage: String {
+            case waitingWorker = "等待音源工作队列"
+            case creatingEnvironment = "创建脚本运行环境"
+            case installingBridge = "安装原生音源桥"
+            case executingScript = "执行音源脚本"
+            case executingCallback = "执行初始化异步回调"
+            case waitingDeclaration = "等待脚本发送 inited 就绪声明"
+            case waitingHandler = "等待脚本注册 request 解析回调"
+            case confirmingReady = "确认脚本就绪通知"
+        }
+        private let lock = NSLock()
+        private var stage: Stage = .waitingWorker
+        func update(_ stage: Stage) { lock.lock(); self.stage = stage; lock.unlock() }
+        var timeoutMessage: String {
+            lock.lock(); let current = stage; lock.unlock()
+            // 只返回固定阶段，不读取 JSValue，也不回显脚本、网络地址或凭据。
+            return "音源初始化超过 15 秒（阶段：\(current.rawValue)）。可重试；若反复出现，请反馈此阶段、音源版本及 iOS 版本。"
+        }
+    }
 
     private final class Once {
         private let lock = NSLock()
@@ -37,14 +59,15 @@ final class LXRuntime {
         }
     }
 
-    private func perform(id: String, seconds: TimeInterval, work: @escaping (LXRuntime) throws -> Void) async throws -> String {
+    private func perform(id: String, seconds: TimeInterval, initialization: InitializationProgress? = nil,
+                         work: @escaping (LXRuntime) throws -> Void) async throws -> String {
         let once = Once()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
                 once.connect { continuation.resume(with: $0) }
                 // 即使用户导入的脚本同步卡住，也不要让界面无限等待。
                 let timeout = DispatchWorkItem { [weak self] in
-                    let message = id == "init" ? "脚本未在 15 秒内完成初始化。请检查网络，或换用兼容洛雪移动端的音源。" : "音源解析超时，请重试或更换脚本。"
+                    let message = initialization?.timeoutMessage ?? "音源解析超时，请重试或更换脚本。"
                     let error = PlayerIssue(message)
                     once.send(.failure(error))
                     self?.queue.async { [weak self] in self?.finishOwner(id, .failure(error)) }
@@ -66,6 +89,7 @@ final class LXRuntime {
 
     private func finishOwner(_ owner: String, _ result: Result<String, Error>) {
         pending.removeValue(forKey: owner)?(result)
+        if owner == "init" { initializationProgress = nil }
         // 不能关闭共享 session：下一首预取和下载可同时使用同一个脚本运行时。
         for id in requestOwners.compactMap({ $0.value == owner ? $0.key : nil }) {
             requestOwners[id] = nil; requests.removeValue(forKey: id)?.cancel()
@@ -78,7 +102,10 @@ final class LXRuntime {
     }
 
     func start(script: String, name: String, bootstrap: String) async throws {
-        _ = try await perform(id: "init", seconds: 15) { runtime in
+        let progress = InitializationProgress()
+        _ = try await perform(id: "init", seconds: 15, initialization: progress) { runtime in
+            runtime.initializationProgress = progress
+            progress.update(.creatingEnvironment)
             guard let js = JSContext() else { throw PlayerIssue("无法创建音源运行环境。") }
             runtime.context = js
             // 顶层脚本执行完再确认 init，防止先发 inited 后抛错的脚本被持久化。
@@ -86,9 +113,11 @@ final class LXRuntime {
                 runtime?.queue.async { [weak runtime] in
                     guard let runtime, runtime.pending[id] != nil else { return }
                     if id == "init", ok {
+                        progress.update(.confirmingReady)
                         if runtime.bridge?.invokeMethod("ready", withArguments: [])?.toBool() == true {
                             // 不能因初始化成功取消脚本已经安排的后台预热。
                             runtime.pending.removeValue(forKey: id)?(.success(value))
+                            runtime.initializationProgress = nil
                         } else {
                             runtime.finishOwner(id, .failure(PlayerIssue("此音源没有注册歌曲解析回调。")))
                         }
@@ -120,13 +149,19 @@ final class LXRuntime {
                 return Data(bytes).base64EncodedString()
             }
             let aes: @convention(block) (String, String, String, String) -> String = { encryptAES($0, $1, $2, $3) }
-            let host: [String: Any] = ["finish": finish, "http": http, "cancel": cancel, "timer": timer, "md5": md5, "random": random, "aes": aes]
+            // 显式交付 Objective-C block，避免回调经 Any 集合装箱后丢失可调用类型。
+            let host: [String: AnyObject] = ["finish": finish as AnyObject, "http": http as AnyObject,
+                                           "cancel": cancel as AnyObject, "timer": timer as AnyObject,
+                                           "md5": md5 as AnyObject, "random": random as AnyObject, "aes": aes as AnyObject]
             let meta = ["name": name, "description": annotation("description", script), "version": annotation("version", script),
                         "author": annotation("author", script), "homepage": annotation("homepage", script), "rawScript": script]
+            progress.update(.installingBridge)
             runtime.bridge = js.evaluateScript(bootstrap)?.call(withArguments: [host, meta])
             guard js.exception == nil, runtime.bridge?.isObject == true else { throw PlayerIssue("内置音源桥初始化失败。") }
+            progress.update(.executingScript)
             js.evaluateScript(script)
             guard js.exception == nil else { throw PlayerIssue("脚本加载时出错，请确认它是兼容的洛雪移动端音源。") }
+            runtime.updateInitializationProgress()
         }
     }
 
@@ -145,18 +180,32 @@ final class LXRuntime {
             self.timers.values.forEach { $0.cancel() }; self.timers.removeAll()
             self.requestOwners.removeAll(); self.timerOwners.removeAll()
             self.pending.values.forEach { $0(.failure(CancellationError())) }; self.pending.removeAll()
+            self.initializationProgress = nil
             self.bridge = nil; self.context = nil
         }
     }
 
     private func invoke(_ name: String, _ args: [Any], owner: String) {
+        if owner == "init" { initializationProgress?.update(.executingCallback) }
         let result = bridge?.invokeMethod(name, withArguments: args)
         // reply/tick 返回 false 表示 JS 已拦住同步异常；原生调用异常也只结束其所属等待。
         let failed = context?.exception != nil || result == nil || (result?.isBoolean == true && result?.toBool() == false)
         context?.exception = nil
-        guard failed, !owner.isEmpty else { return }
+        guard failed, !owner.isEmpty else {
+            if owner == "init" { updateInitializationProgress() }
+            return
+        }
         let message = owner == "init" ? "脚本在初始化回调中出错，请检查音源版本或兼容性。" : "音源回调出错，请重试或更换脚本。"
         finishOwner(owner, .failure(PlayerIssue(message)))
+    }
+
+    private func updateInitializationProgress() {
+        guard let progress = initializationProgress else { return }
+        switch bridge?.invokeMethod("initializationState", withArguments: [])?.toString() {
+        case "waiting-handler": progress.update(.waitingHandler)
+        case "ready": progress.update(.confirmingReady)
+        default: progress.update(.waitingDeclaration)
+        }
     }
 
     private func http(_ id: String, _ url: String, _ json: String, owner: String) {

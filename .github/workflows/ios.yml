@@ -38,7 +38,7 @@ jobs:
         run: |
           set -o pipefail
           case "$(uname -m)" in arm64) target=macos-arm64 ;; x86_64) target=macos-x64 ;; *) exit 1 ;; esac
-          xcrun --sdk macosx swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" -I Config/AnheZlib -I Config/AnheWMA AnhePlayer/Core/*.swift Tests/ProtocolSmoke.swift Tests/NeteaseRecommendationsSmoke.swift Tests/NeteaseMyPlaylistsSmoke.swift Tests/LocalMusicShardSmoke.swift "native/wma/.build/$target/lib/libanhe_wma.a" -lz -lbz2 -liconv -o build/wma-protocol-smoke
+          xcrun --sdk macosx swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" -I Config/AnheZlib -I Config/AnheWMA AnhePlayer/Core/*.swift Tests/ProtocolSmoke.swift Tests/NeteaseRecommendationsSmoke.swift Tests/NeteaseMyPlaylistsSmoke.swift Tests/LocalMusicShardSmoke.swift "native/wma/.build/$target/lib/libanhe_wma.a" -lz -lbz2 -liconv -o build/wma-protocol-smoke
           build/wma-protocol-smoke 2>&1 | tee build/wma-protocol-smoke.log
       - name: 上传 WMA 非发布验证记录
         if: always() && github.event_name != 'workflow_dispatch'

@@ -2,6 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const vm = require('node:vm')
 const fs = require('node:fs')
+const crypto = require('node:crypto')
 const path = require('node:path')
 const read = p => fs.readFileSync(path.join(__dirname, p), 'utf8')
 const bootstrap = read('../AnhePlayer/Resources/lx-bridge.js')
@@ -15,7 +16,10 @@ function runtime(extra = {}) {
     finish: (...args) => finished.push(args),
     http: (...args) => { http.push(args); owners.set(args[0], args[3]) },
     timer: (id, _, owner) => { ticks.push(id); owners.set(id, owner) },
-    cancel: id => cancelled.push(id), ...extra
+    cancel: id => cancelled.push(id),
+    md5: value => crypto.createHash('md5').update(value).digest('hex'),
+    random: size => crypto.randomBytes(size).toString('base64'),
+    aes: () => '!', ...extra
   }, { name: '测试', rawScript: fixture })
   const bridge = {
     ...js,
@@ -24,6 +28,41 @@ function runtime(extra = {}) {
   }
   return { bridge, ctx, finished, http, ticks, cancelled, run: code => vm.runInContext(code, ctx) }
 }
+
+test('原生桥接口不可调用时立即失败，不执行用户脚本或等待初始化超时', () => {
+  for (const name of ['finish', 'http', 'cancel', 'timer', 'md5', 'random', 'aes']) {
+    for (const value of [undefined, null, {}, 'private-token']) {
+      assert.throws(() => runtime({ [name]: value }), /原生音源桥接口不可调用/)
+    }
+  }
+})
+
+test('解构 on/send、原生随机字节与同步初始化不依赖网络或定时器', () => {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const r = runtime()
+    assert.equal(r.bridge.initializationState(), 'waiting-declaration')
+    r.run(`
+      const { EVENT_NAMES, on, send, utils } = globalThis.lx
+      const device = utils.buffer.bufToString(utils.crypto.randomBytes(16), 'hex')
+      if (device.length !== 32) throw Error('随机字节长度无效')
+      on(EVENT_NAMES.request, () => 'https://fixture.invalid/song')
+      send(EVENT_NAMES.inited, { sources: {
+        kw: { type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k', 'flac', 'flac24bit'] },
+        kg: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] },
+        tx: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] },
+        wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] }
+      } })
+    `)
+    assert.equal(r.bridge.initializationState(), 'ready')
+    assert.deepEqual(r.finished, [['init', true, '']])
+    assert.equal(r.http.length, 0)
+    assert.equal(r.ticks.length, 0)
+  }
+  const r = runtime()
+  r.run("lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'] } } })")
+  assert.equal(r.bridge.initializationState(), 'waiting-handler')
+  assert.equal(r.finished.length, 0)
+})
 
 test('异步初始化、网易云参数、音质交集、请求/回调以及 musicUrl 返回值', async () => {
   const r = runtime(); r.run(fixture)

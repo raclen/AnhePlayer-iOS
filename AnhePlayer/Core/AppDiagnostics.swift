@@ -13,6 +13,7 @@ final class AppDiagnostics: ObservableObject {
     enum Event: String {
         case page = "打开页面", start = "开始", success = "成功", failure = "失败", cancelled = "取消"
         case importFile = "导入文件", importLink = "导入链接", activate = "验证音源"
+        case chooseFiles = "打开文件选择器", filesSelected = "文件选择已确认"
         case play = "请求播放", resolveFailed = "取流失败", playbackFailed = "播放失败", playing = "实际起播"
         case queueOpen = "打开队列", queueRows = "队列数据就绪", queueDrag = "手动滑动队列"
         case pageLoaded = "读取列表", pageFailed = "读取列表失败"
