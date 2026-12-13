@@ -9,7 +9,8 @@ private final class MP3ArtworkFixture: URLProtocol {
               request.value(forHTTPHeaderField: "Authorization") == nil else { preconditionFailure("封面请求必须隔离且使用 HTTPS") }
         var headers = ["Content-Type": "application/json"]
         let data: Data
-        switch (url.host, url.path) {
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        switch (components?.host, components?.percentEncodedPath) {
         case ("mp3.fixture.invalid", "/tagged.mp3"), ("mp3.fixture.invalid", "/embedded-cover.mp3"):
             data = try! Data(contentsOf: URL(fileURLWithPath: "Tests/fixtures/local" ).appendingPathComponent(url.lastPathComponent))
             headers["Content-Length"] = "\(data.count)"
