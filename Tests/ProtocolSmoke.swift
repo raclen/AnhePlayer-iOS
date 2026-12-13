@@ -1,5 +1,6 @@
 import AVFoundation
 import CryptoKit
+import Darwin
 import Foundation
 
 private struct WmaFixtureConverter: WmaConverting {
@@ -442,6 +443,9 @@ private actor QishuiFixture {
 @main
 enum ProtocolSmoke {
     static func main() async throws {
+        // Release 优化下断言可能直接 trap；保留实时阶段输出用于定位非 UI 回归。
+        setbuf(stdout, nil)
+        print("原生协议 smoke 开始")
         checkPlaybackOrder()
         checkOnlineMusicProgress()
         checkExpiredAudioLink()
@@ -508,7 +512,9 @@ enum ProtocolSmoke {
         let m4aLyrics = try EmbeddedSongLyrics.readTags(at: file("Tests/fixtures/local/embedded-lyrics.m4a"))
         precondition(m4aLyrics == .timed([.init(seconds: 0.15, text: "M4A fixture lyric")]))
         try await checkSongMetadataMatching(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        print("既有离线下载回归开始")
         try await checkOfflineDownloads(bridge: bridgeURL, tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        print("MP3 封面回归开始")
         try await MP3ArtworkSmoke.run()
         try await checkLXPlaylistFile(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaybackQuality(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))

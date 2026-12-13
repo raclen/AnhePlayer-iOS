@@ -40,7 +40,9 @@ enum MP3ArtworkSmoke {
         let existing = workspace.appendingPathComponent("Tests/fixtures/local/embedded-cover.mp3")
         let image = try Data(contentsOf: workspace.appendingPathComponent("AnhePlayer/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
         let cover = SongArtworkImage.jpegThumbnail(image)!
+        print("MP3 writer 保留与拒绝边界")
         try checkWriter(tagged: tagged, existing: existing, cover: cover, temp: temp, workspace: workspace)
+        print("MP3 下载与原子资料发布")
         try await checkDownloads(tagged: tagged, existing: existing, cover: cover, temp: temp)
         try checkKuwo()
         print("MP3 封面：v2.3/v2.4/裸流、原标签与音频保持、APIC 回读、原子大小记录、补齐幂等、失败回退及原 RID 校验通过")
@@ -54,6 +56,7 @@ enum MP3ArtworkSmoke {
             Data(id.utf8) + MP3ArtworkWriter.encodeSize(bytes.count, syncSafe: version == 4) + Data([0, 0]) + bytes
         }
         for version in [UInt8(3), UInt8(4)] {
+            print("MP3 ID3 v2.\(version)")
             let tags = frame("TIT2", Data([3]) + Data("中文标题".utf8), version: version)
                 + frame("TXXX", Data([3, 0]) + Data("未知资料保留".utf8), version: version) + Data(repeating: 0, count: 19)
             let input = temp.appendingPathComponent("v\(version).mp3"), output = temp.appendingPathComponent("v\(version)-written.mp3")
@@ -66,6 +69,7 @@ enum MP3ArtworkSmoke {
             precondition(before.suffix(tail.count) == tail, "输入文件绝不能被改写")
         }
         let raw = temp.appendingPathComponent("raw.mp3"), written = temp.appendingPathComponent("raw-written.mp3")
+        print("MP3 裸流与已有封面")
         try tail.write(to: raw)
         _ = try MP3ArtworkWriter.prepare(at: raw, jpeg: cover, to: written)
         let rawRead = try MP3ArtworkWriter.readTag(at: written), rawBytes = try Data(contentsOf: written)
@@ -81,6 +85,7 @@ enum MP3ArtworkSmoke {
             precondition(after == before && !fm.fileExists(atPath: output.path))
         }
         try rejected(existing)
+        print("MP3 拒绝错误容器与复杂标签")
         try rejected(tagged, jpeg: Data("not-an-image".utf8))
         try rejected(workspace.appendingPathComponent("AnhePlayer/Resources/dawn.m4a"))
         try rejected(workspace.appendingPathComponent("Tests/fixtures/local/sample.flac"))
@@ -118,8 +123,10 @@ enum MP3ArtworkSmoke {
             return try files.commit(staged)
         }
         let original = try await download(first)
+        print("MP3 首次下载提交完成")
         let input = files.address(for: first)!.url, before = try Data(contentsOf: input)
         let update = try await files.fillPresentation(for: first, using: transport)
+        print("MP3 补齐结果 embedded=\(String(describing: update.mp3Embedded)) available=\(update.item.available)")
         let read = try MP3ArtworkWriter.readTag(at: input), after = try Data(contentsOf: input)
         precondition(update.mp3Embedded == true && update.item.available && update.item.record.byteCount == after.count)
         precondition(update.item.record.savedAt == original.record.savedAt && update.item.record.track == first && after.count > before.count)
@@ -131,6 +138,7 @@ enum MP3ArtworkSmoke {
         let common = try await LocalMusicFiles.asset(at: input).load(.commonMetadata)
         let artworkItem = AVMetadataItem.metadataItems(from: common, filteredByIdentifier: .commonIdentifierArtwork).first
         let nativeArtwork = try await artworkItem?.load(.dataValue)
+        print("MP3 Apple 原生封面回读=\(nativeArtwork != nil)")
         precondition(nativeArtwork == read.artwork, "Apple 原生读回必须识别新增 APIC")
         let restarted = OfflineDownloadFiles(directory: root), scan = try restarted.scan()
         precondition(scan.items[0].available && scan.items[0].record.byteCount == after.count && restarted.address(for: first) != nil)

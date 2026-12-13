@@ -34,7 +34,7 @@ struct OfflineSongPresentation: Sendable {
         let oldLyrics = lyrics() != nil, oldArtwork = artwork() != nil
         let transport = SongPresentationTransport(session: transport.session, forOfflineStorage: true)
         async let newLyrics: SongLyrics? = oldLyrics ? nil : (try? await SongLyrics.load(for: track, using: transport))
-        func artworkCandidate() async -> Data? {
+        @Sendable func artworkCandidate() async -> Data? {
             if oldArtwork { return nil }
             if let existingArtwork { return existingArtwork }
             return try? await SongArtwork.load(for: track, using: transport)
