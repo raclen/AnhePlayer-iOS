@@ -31,7 +31,7 @@ struct PlaybackLogView: View {
                                 .foregroundStyle(tint(step.status)).padding(.top, 2)
                         }
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(step.platform.title).font(.headline)
+                            Text((step.sourceName.map { "\($0) · " } ?? "") + step.platform.title).font(.headline)
                             Text(statusTitle(step.status)).font(.subheadline).foregroundStyle(tint(step.status))
                             if !step.failures.isEmpty {
                                 Text("曾失败：" + step.failures.map(failureTitle).joined(separator: "、"))
@@ -44,6 +44,10 @@ struct PlaybackLogView: View {
             Section {
                 Text("仅记录当前曲目的播放过程，不展示播放地址或账号信息。获取地址成功不代表已经起播。")
                     .font(.caption).foregroundStyle(.secondary)
+                if let save = log.defaultSave {
+                    Text(save == .saved ? "成功起播后已保存为默认音源。" : "默认音源保存失败，已保留当前播放。")
+                        .font(.caption).foregroundStyle(save == .saved ? .secondary : .red)
+                }
             }
         }
         .navigationTitle("播放日志")
@@ -67,6 +71,7 @@ struct PlaybackLogView: View {
 
     private func failureTitle(_ failure: PlaybackLogFailure) -> String {
         switch failure {
+        case .initialize: return "音源初始化失败"
         case .search: return "搜索失败"
         case .resolve: return "获取播放地址失败"
         case .media: return "音频加载或播放失败"

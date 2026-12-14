@@ -204,6 +204,21 @@ test('先声明能力，后异步注册解析回调，只在两者都就绪时�
   assert.equal(r.finished.length, 1)
 })
 
+test('只导出已就绪且声明 musicUrl 的平台，保持 bridge 能力顺序', () => {
+  const r = runtime()
+  r.run(`
+    lx.on('request', () => 'https://fixture.invalid/song')
+    lx.send('inited', { sources: {
+      qs: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] },
+      tx: { type: 'radio', actions: ['musicUrl'], qualitys: ['128k'] },
+      kg: { type: 'music', actions: ['search'], qualitys: ['128k'] },
+      wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] },
+      kw: { type: 'music', actions: ['musicUrl'], qualitys: ['flac'] }
+    } })
+  `)
+  assert.deepEqual(Array.from(r.bridge.supportedPlatforms()), ['wy', 'kw', 'qs'])
+})
+
 test('错误平台或初始化失败不能成为已启用音源', () => {
   for (const init of [{ sources: { mg: { type: 'music', actions: ['musicUrl'] } } }, { status: false, sources: { wy: { type: 'music', actions: ['musicUrl'] } } }, { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['unknown'] } } }]) {
     const r = runtime(); r.run(`lx.send('inited', ${JSON.stringify(init)})`); assert.equal(r.finished[0][1], false); assert.equal(r.bridge.ready(), false)

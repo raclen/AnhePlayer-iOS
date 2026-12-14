@@ -17,6 +17,7 @@ final class LXRuntime {
     private typealias Reply = (Result<String, Error>) -> Void
     private var pending: [String: Reply] = [:]
     private var initializationProgress: InitializationProgress?
+    private(set) var supportedPlatforms: Set<MusicPlatform> = []
 
     init(session: URLSession = Web.session()) { self.session = session }
 
@@ -162,6 +163,10 @@ final class LXRuntime {
             js.evaluateScript(script)
             guard js.exception == nil else { throw PlayerIssue("脚本加载时出错，请确认它是兼容的洛雪移动端音源。") }
             runtime.updateInitializationProgress()
+            let declared = runtime.bridge?.invokeMethod("supportedPlatforms", withArguments: [])?.toArray() as? [String] ?? []
+            runtime.supportedPlatforms = Set(declared.compactMap { raw in
+                raw == "qishui" ? .qishui : MusicPlatform(rawValue: raw)
+            })
         }
     }
 

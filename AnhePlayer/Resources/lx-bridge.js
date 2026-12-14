@@ -150,6 +150,7 @@
   globalThis.clearTimeout = id => { if (timers.delete(String(id))) host.cancel(String(id)) }
   return {
     ready() { return !!capabilities && typeof handler === 'function' },
+    supportedPlatforms() { return capabilities ? [...capabilities.keys()] : [] },
     initializationState() {
       if (!capabilities) return 'waiting-declaration'
       return typeof handler === 'function' ? 'ready' : 'waiting-handler'

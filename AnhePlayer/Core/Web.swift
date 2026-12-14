@@ -1,6 +1,6 @@
 import Foundation
 
-struct PlaybackAddress {
+struct PlaybackAddress: Sendable {
     let url: URL
     let upgradedToHTTPS: Bool
 }

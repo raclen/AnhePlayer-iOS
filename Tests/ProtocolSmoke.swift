@@ -492,6 +492,7 @@ enum ProtocolSmoke {
         try await checkQishuiCatalog(bridge: bridgeURL, legacy: info)
         try await checkSynchronousSourceInitialization(bridge: bridgeURL)
         try await checkSourceActivation(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
+        try await checkSourceLeaseOwnership(bridge: bridgeURL, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true), track: rows[0])
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkWebDAV(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
@@ -2803,6 +2804,75 @@ enum ProtocolSmoke {
         await afterReset.restore()
         precondition(!afterReset.unreadableStore && afterReset.savedSources.isEmpty)
         print("多音源保存与去重 → 离线恢复和切换 → 移除 → HTTPS 播放地址：通过")
+    }
+
+    @MainActor
+    private static func checkSourceLeaseOwnership(bridge: URL, temp: URL, track: Track) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let firstID = UUID(), lazyID = UUID(), thirdID = UUID()
+        func script(_ name: String, _ body: String) -> SourceScript { SourceScript(name: name, script: body) }
+        let first = script("首选", "lx.on('request', () => 'https://media.invalid/first'); lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })")
+        let lazy = script("延迟源", "const marker = lx.utils.buffer.bufToString(lx.utils.crypto.randomBytes(8), 'hex'); lx.on('request', () => new Promise(resolve => setTimeout(() => resolve('https://media.invalid/' + marker), 300))); lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })")
+        let third = script("手选源", "lx.on('request', () => 'https://media.invalid/third'); lx.send('inited', { sources: { wy: { type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })")
+        let storage = temp.appendingPathComponent("sources.json")
+        let document: [String: Any] = [
+            "version": 1,
+            "entries": [
+                ["id": firstID.uuidString, "source": try JSONSerialization.jsonObject(with: JSONEncoder().encode(first))],
+                ["id": lazyID.uuidString, "source": try JSONSerialization.jsonObject(with: JSONEncoder().encode(lazy))],
+                ["id": thirdID.uuidString, "source": try JSONSerialization.jsonObject(with: JSONEncoder().encode(third))]
+            ],
+            "activeID": firstID.uuidString
+        ]
+        try JSONSerialization.data(withJSONObject: document).write(to: storage)
+        let sources = SourceLibrary(storageURL: storage, bridgeURL: bridge)
+        await sources.restore()
+        let initialRevision = sources.defaultRevision
+        let leaseA = sources.reserveLease(for: lazyID)!, leaseB = sources.reserveLease(for: lazyID)!
+        let routeTask = Task { try await sources.playbackRoute(for: track, sourceID: lazyID, resolveTimeout: 4) }
+        let parallelTask = Task { try await sources.downloadAddress(for: track, quality: .high, lease: leaseA) }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        await sources.select(thirdID)
+        let manuallySelectedRevision = sources.defaultRevision
+        precondition(manuallySelectedRevision > initialRevision && sources.activeID == thirdID)
+        let frozenRoute = try await routeTask.value
+        let parallelAddress = try await parallelTask.value
+        precondition(frozenRoute.defaultRevision == initialRevision,
+                     "取流完成时不得把旧音源地址贴上手选源的新 revision")
+        precondition(frozenRoute.address.url == parallelAddress.url,
+                     "同一脚本 ID 的并发 lease 应复用单个懒加载 Runtime")
+        precondition(!sources.promoteDefault(sourceID: lazyID, fingerprint: frozenRoute.fingerprint,
+                                             expectedRevision: frozenRoute.defaultRevision),
+                     "手选音源之后的旧起播结果不能覆盖默认选择")
+        let confirmedRoute = try await sources.playbackRoute(for: track, sourceID: lazyID, resolveTimeout: 4)
+        let beforePromotion = sources.defaultRevision
+        precondition(sources.promoteDefault(sourceID: lazyID, fingerprint: confirmedRoute.fingerprint,
+                                            expectedRevision: confirmedRoute.defaultRevision))
+        precondition(sources.activeID == lazyID && sources.defaultRevision > beforePromotion,
+                     "当前 revision 且脚本指纹匹配时应原子保存默认音源")
+
+        let survivorLease = sources.reserveLease(for: lazyID)!
+        let cancelledLease = sources.reserveLease(for: lazyID)!
+        let cancelled = Task {
+            defer { sources.release(cancelledLease) }
+            return try await sources.downloadAddress(for: track, quality: .high, lease: cancelledLease)
+        }
+        let survivor = Task {
+            defer { sources.release(survivorLease) }
+            return try await sources.downloadAddress(for: track, quality: .high, lease: survivorLease)
+        }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        sources.remove(lazyID)
+        cancelled.cancel()
+        do { _ = try await cancelled.value; preconditionFailure("已取消 owner 不应返回播放地址") }
+        catch is CancellationError { }
+        let survivingAddress = try await survivor.value
+        precondition(survivingAddress.url == frozenRoute.address.url,
+                     "移除脚本及取消另一个 owner 不得关闭仍被 lease 保活的 Runtime")
+        sources.release(leaseA); sources.release(leaseB)
+        print("SourceLibrary leases: lazy Runtime sharing, frozen revision, manual selection priority, removal and owner cancellation passed")
     }
 
     private static func checkSourceFile(_ fixture: URL, temp: URL) throws -> SourceScript {

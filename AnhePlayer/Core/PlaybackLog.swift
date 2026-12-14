@@ -41,10 +41,11 @@ enum PlaybackLogStatus: Equatable, Sendable {
 }
 
 enum PlaybackLogFailure: Equatable, Sendable {
-    case search, resolve, media, startupTimeout, stallTimeout
+    case initialize, search, resolve, media, startupTimeout, stallTimeout
 
     var title: String {
         switch self {
+        case .initialize: return "音源初始化失败"
         case .search: return "搜索失败"
         case .resolve: return "取址失败"
         case .media: return "原生播放失败"
@@ -55,34 +56,43 @@ enum PlaybackLogFailure: Equatable, Sendable {
 }
 
 struct PlaybackLogStep: Equatable, Sendable {
+    let sourceID: UUID?
+    let sourceName: String?
     let platform: PlaybackLogPlatform
     var status: PlaybackLogStatus
     var failures: [PlaybackLogFailure] = []
 }
 
 struct PlaybackLogState: Equatable, Sendable {
+    enum DefaultSave: Equatable, Sendable { case saved, failed }
     private(set) var entryID: UUID?
     private(set) var originalPlatform: PlaybackLogPlatform = .unknown
     private(set) var currentPlatform: PlaybackLogPlatform?
     private(set) var originalTitle = ""
     private(set) var originalArtist = ""
     private(set) var steps: [PlaybackLogStep] = []
+    private(set) var defaultSave: DefaultSave?
 
     mutating func select(entryID: UUID?, track: Track?) {
         guard self.entryID != entryID else { return }
         self.entryID = entryID
         originalPlatform = PlaybackLogPlatform(source: track?.source ?? "")
         originalTitle = track?.title ?? ""; originalArtist = track?.artist ?? ""
-        currentPlatform = nil; steps = []
+        currentPlatform = nil; steps = []; defaultSave = nil
     }
 
     mutating func record(_ platform: PlaybackLogPlatform, status: PlaybackLogStatus,
-                         failure: PlaybackLogFailure? = nil, newAttempt: Bool = false) {
+                         failure: PlaybackLogFailure? = nil, newAttempt: Bool = false,
+                         sourceID: UUID? = nil, sourceName: String? = nil) {
         guard entryID != nil else { return }
-        if newAttempt || steps.last?.platform != platform || steps.isEmpty {
-            // 3 个备用平台各 2 候选及原平台刷新，保留有界的有序轨迹。
-            if steps.count == 32 { steps.removeFirst() }
-            steps.append(PlaybackLogStep(platform: platform, status: status))
+        let previous = steps.last
+        let effectiveSourceID = sourceID ?? previous?.sourceID
+        let effectiveSourceName = sourceName ?? previous?.sourceName
+        if newAttempt || previous?.platform != platform || previous?.sourceID != effectiveSourceID || steps.isEmpty {
+            // 最多 8 个脚本及各平台候选，保留有界的有序轨迹。
+            if steps.count == 128 { steps.removeFirst() }
+            steps.append(PlaybackLogStep(sourceID: effectiveSourceID, sourceName: effectiveSourceName,
+                                         platform: platform, status: status))
         } else { steps[steps.count - 1].status = status }
         if let failure, !steps[steps.count - 1].failures.contains(failure) {
             steps[steps.count - 1].failures.append(failure)
@@ -91,4 +101,6 @@ struct PlaybackLogState: Equatable, Sendable {
         if status == .playing { currentPlatform = platform }
         else if status != .paused { currentPlatform = nil }
     }
+
+    mutating func recordDefaultSave(_ result: DefaultSave) { defaultSave = result }
 }

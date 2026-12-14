@@ -431,16 +431,17 @@ final class OfflineDownloads: ObservableObject {
     @discardableResult func start(_ track: Track) -> Bool {
         guard canStart, item(for: track) == nil, OfflineDownloadFiles.canDownload(track) else { return false }
         let active = Job(track: track), id = active.id, quality = sources.downloadQuality
+        guard let lease = sources.reserveLease() else { return false }
         job = active
         AppDiagnostics.shared.record(.downloads, .start)
         failure = nil
         presentationMessage = nil
         task = Task { [weak self] in
             guard let self else { return }
-            defer { self.task = nil; self.job = nil }
+            defer { self.sources.release(lease); self.task = nil; self.job = nil }
             do {
                 try Task.checkCancellation()
-                let staged = try await self.stageRefreshingOnce(track, quality: quality, jobID: id)
+                let staged = try await self.stageRefreshingOnce(track, quality: quality, lease: lease, jobID: id)
                 defer { self.files.discard(staged) }
                 let item = try self.files.commit(staged)
                 self.items.insert(item, at: 0)
@@ -459,10 +460,11 @@ final class OfflineDownloads: ObservableObject {
         return true
     }
 
-    private func stageRefreshingOnce(_ track: Track, quality: PlaybackQuality, jobID: UUID) async throws -> OfflineDownloadFiles.Staged {
+    private func stageRefreshingOnce(_ track: Track, quality: PlaybackQuality, lease: SourceLibrary.SourceLease,
+                                     jobID: UUID) async throws -> OfflineDownloadFiles.Staged {
         for attempt in 0..<2 {
             try Task.checkCancellation()
-            let address = try await sources.downloadAddress(for: track, quality: quality)
+            let address = try await sources.downloadAddress(for: track, quality: quality, lease: lease)
             try Task.checkCancellation()
             do {
                 return try await files.stage(track, from: address.url, using: session) { [weak self] progress in

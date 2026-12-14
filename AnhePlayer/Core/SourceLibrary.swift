@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 
 enum PlaybackQuality: String, CaseIterable, Identifiable {
@@ -26,10 +27,30 @@ final class SourceLibrary: ObservableObject {
     @Published private(set) var downloadQuality: PlaybackQuality
     var busy: Bool { activity != nil }
     var activeID: UUID? { name == nil ? nil : store.activeID }
+    @Published private(set) var defaultRevision = 0
     var savedSources: [SourceSummary] {
         store.entries.map { SourceSummary(id: $0.id, name: $0.source.name, version: annotation("version", $0.source.script)) }
     }
-    private var runtime: LXRuntime?
+    private final class RuntimeSlot {
+        let id = UUID()
+        let fingerprint: String
+        let sourceID: UUID
+        let name: String
+        let script: String
+        var runtime: LXRuntime?
+        var preparing: Task<LXRuntime, Error>?
+        var owners = Set<UUID>()
+        var removed = false
+
+        init(sourceID: UUID, source: SourceScript) {
+            self.sourceID = sourceID; self.name = source.name; self.script = source.script
+            fingerprint = source.fingerprint
+        }
+    }
+
+    // currentSlots 只指向每个脚本 ID 的当前版本；slots 保留被删除或换指纹的旧代，供在途 lease 继续使用。
+    private var currentSlots: [UUID: RuntimeSlot] = [:]
+    private var slots: [UUID: RuntimeSlot] = [:]
     private var restored = false
     private var restoration: Task<Void, Never>?
     private let storageURL: URL?
@@ -43,6 +64,30 @@ final class SourceLibrary: ObservableObject {
     struct SourceSummary: Identifiable {
         let id: UUID
         let name, version: String
+    }
+
+    struct SourceDescriptor: Equatable, Sendable {
+        let id: UUID
+        let name: String
+        let fingerprint: String
+    }
+
+    struct SourceLease: Equatable, Sendable {
+        fileprivate let sourceID: UUID
+        fileprivate let slotID: UUID
+        fileprivate let fingerprint: String
+        fileprivate let ownerID: UUID
+        fileprivate let name: String
+        fileprivate let script: String
+        fileprivate let defaultRevision: Int
+    }
+
+    struct PlaybackRoute: Sendable {
+        let address: PlaybackAddress
+        let sourceID: UUID
+        let sourceName: String
+        let fingerprint: String
+        let defaultRevision: Int
     }
 
     private struct Entry: Codable {
@@ -125,11 +170,12 @@ final class SourceLibrary: ObservableObject {
             unreadableStore = true; reportFailure("无法读取已保存的音源；原数据未更改。"); return
         }
         store = saved
+        defaultRevision &+= 1
         guard let entry = saved.entries.first(where: { $0.id == saved.activeID }) else { return }
         activity = .validating; defer { activity = nil }
         do {
-            let candidate = try await prepare(entry.source)
-            install(candidate, name: entry.source.name)
+            _ = try await ensureRuntime(for: entry.id, source: entry.source)
+            name = entry.source.name
         } catch { reportFailure((error as? PlayerIssue)?.message ?? "已保存的音源无法恢复，可移除后重新导入。") }
     }
 
@@ -149,6 +195,7 @@ final class SourceLibrary: ObservableObject {
         await restore()
         guard !busy else { reportFailure("当前正在处理另一个音源，请稍后重试。"); return }
         guard !unreadableStore else { reportFailure("音源列表不可读取，请先处理损坏的音源数据。"); return }
+        defaultRevision &+= 1
         feedback = nil; activity = initialActivity; defer { activity = nil }
         AppDiagnostics.shared.record(.source, initialActivity == .reading ? .importFile : .importLink)
         do {
@@ -185,8 +232,120 @@ final class SourceLibrary: ObservableObject {
         } catch { candidate.close(); throw error }
     }
 
-    private func install(_ candidate: LXRuntime?, name: String?) {
-        runtime?.close(); runtime = candidate; self.name = name
+    private func ensureRuntime(for id: UUID, source: SourceScript) async throws -> RuntimeSlot {
+        if let current = currentSlots[id], current.fingerprint == source.fingerprint, !current.removed {
+            return try await ensureRuntime(in: current, source: source)
+        }
+        let slot = RuntimeSlot(sourceID: id, source: source)
+        currentSlots[id] = slot; slots[slot.id] = slot
+        return try await ensureRuntime(in: slot, source: source)
+    }
+
+    private func ensureRuntime(in slot: RuntimeSlot, source: SourceScript) async throws -> RuntimeSlot {
+        if let runtime = slot.runtime { return slot }
+        if let preparing = slot.preparing {
+            let runtime = try await preparing.value
+            if slot.removed && slot.owners.isEmpty {
+                runtime.close(); throw CancellationError()
+            }
+            slot.runtime = runtime
+            slot.preparing = nil
+            return slot
+        }
+        let task = Task { try await self.prepare(source) }
+        slot.preparing = task
+        do {
+            let runtime = try await task.value
+            if slot.removed && slot.owners.isEmpty {
+                runtime.close(); throw CancellationError()
+            }
+            slot.runtime = runtime
+            slot.preparing = nil
+            return slot
+        } catch {
+            slot.preparing = nil
+            if slot.owners.isEmpty {
+                if currentSlots[slot.sourceID]?.id == slot.id { currentSlots[slot.sourceID] = nil }
+                slots[slot.id] = nil
+            }
+            throw error
+        }
+    }
+
+    private func sourceEntry(_ id: UUID) -> Entry? {
+        store.entries.first { $0.id == id }
+    }
+
+    func sourceDescriptors() -> [SourceDescriptor] {
+        let ordered = store.activeID.flatMap { active in
+            store.entries.first { $0.id == active }.map { [$0] } ?? []
+        } ?? []
+        let rest = store.entries.filter { $0.id != store.activeID }
+        return (ordered + rest).map { .init(id: $0.id, name: $0.source.name, fingerprint: $0.source.fingerprint) }
+    }
+
+    func sourceDescriptor(for id: UUID) -> SourceDescriptor? {
+        sourceDescriptors().first { $0.id == id }
+    }
+
+    func reserveLease(for id: UUID? = nil) -> SourceLease? {
+        guard let id = id ?? store.activeID, let entry = sourceEntry(id) else { return nil }
+        let slot: RuntimeSlot
+        if let current = currentSlots[id], current.fingerprint == entry.source.fingerprint, !current.removed { slot = current }
+        else {
+            slot = RuntimeSlot(sourceID: id, source: entry.source)
+            currentSlots[id] = slot; slots[slot.id] = slot
+        }
+        let lease = SourceLease(sourceID: id, slotID: slot.id, fingerprint: entry.source.fingerprint, ownerID: UUID(),
+                                name: entry.source.name, script: entry.source.script, defaultRevision: defaultRevision)
+        slot.owners.insert(lease.ownerID)
+        return lease
+    }
+
+    func release(_ lease: SourceLease) {
+        guard let slot = slots[lease.slotID], slot.fingerprint == lease.fingerprint else { return }
+        slot.owners.remove(lease.ownerID)
+        if slot.removed, slot.owners.isEmpty {
+            slot.preparing?.cancel(); slot.preparing = nil
+            slot.runtime?.close(); slot.runtime = nil
+            slots[slot.id] = nil
+        }
+    }
+
+    private func runtime(for lease: SourceLease) async throws -> RuntimeSlot {
+        guard let slot = slots[lease.slotID], slot.fingerprint == lease.fingerprint,
+              slot.owners.contains(lease.ownerID) else { throw PlayerIssue("音源调用已失效。") }
+        let source = SourceScript(name: lease.name, script: lease.script)
+        _ = try await ensureRuntime(in: slot, source: source)
+        slot.owners.insert(lease.ownerID)
+        return slot
+    }
+
+    func supportedPlatforms(for lease: SourceLease, timeout: TimeInterval = 15) async throws -> [MusicPlatform] {
+        let slot = try await withTimeout(timeout) { try await self.runtime(for: lease) }
+        return MusicPlatform.allCases.filter { slot.runtime?.supportedPlatforms.contains($0) == true }
+    }
+
+    func supportedPlatforms(for sourceID: UUID, timeout: TimeInterval = 15) async throws -> [MusicPlatform] {
+        guard let lease = reserveLease(for: sourceID) else { throw PlayerIssue("已保存的音源不存在。") }
+        defer { release(lease) }
+        return try await supportedPlatforms(for: lease, timeout: timeout)
+    }
+
+    func promoteDefault(sourceID: UUID, fingerprint: String, expectedRevision: Int) -> Bool {
+        guard !busy, defaultRevision == expectedRevision,
+              let entry = sourceEntry(sourceID), entry.source.fingerprint == fingerprint else { return false }
+        guard store.activeID != sourceID else { return true }
+        var updated = store; updated.activeID = sourceID
+        do {
+            try persist(updated)
+            name = entry.source.name
+            return true
+        } catch { return false }
+    }
+
+    func containsSource(_ sourceID: UUID, fingerprint: String) -> Bool {
+        sourceEntry(sourceID)?.source.fingerprint == fingerprint
     }
 
     private func persist(_ updated: Store) throws {
@@ -195,15 +354,17 @@ final class SourceLibrary: ObservableObject {
     }
 
     private func activate(_ source: SourceScript, saving updated: Store) async throws {
-        let candidate = try await prepare(source)
+        let id = updated.activeID ?? UUID()
+        _ = try await ensureRuntime(for: id, source: source)
         do { try persist(updated) }
-        catch { candidate.close(); throw error }
-        install(candidate, name: source.name)
+        catch { throw error }
+        name = source.name
     }
 
     func select(_ id: UUID) async {
         await restore()
         guard !busy, id != activeID, let entry = store.entries.first(where: { $0.id == id }) else { return }
+        defaultRevision &+= 1
         feedback = nil; activity = .validating; defer { activity = nil }
         do {
             var updated = store
@@ -215,19 +376,29 @@ final class SourceLibrary: ObservableObject {
 
     func remove(_ id: UUID) {
         guard !busy, store.entries.contains(where: { $0.id == id }) else { return }
+        defaultRevision &+= 1
         var updated = store
         updated.entries.removeAll { $0.id == id }
         let wasActive = updated.activeID == id
         if wasActive { updated.activeID = nil }
         do {
             try persist(updated)
-            if wasActive { install(nil, name: nil) }
+            if wasActive {
+                name = nil
+            }
+            if let slot = currentSlots.removeValue(forKey: id) {
+                slot.removed = true
+                if slot.owners.isEmpty {
+                    slot.runtime?.close(); slot.runtime = nil; slots[slot.id] = nil
+                }
+            }
             feedback = nil
         } catch { reportFailure("无法移除已保存的音源。") }
     }
 
     func resetUnreadableStore() {
         guard !busy, unreadableStore else { return }
+        defaultRevision &+= 1
         do {
             try persist(Store())
             unreadableStore = false; feedback = nil
@@ -241,14 +412,44 @@ final class SourceLibrary: ObservableObject {
             return PlaybackAddress(url: url, upgradedToHTTPS: false)
         }
         // 播放取流与原生起播分开计时；下载仍沿用默认解析预算，不因播放检测缩短。
-        return try await resolveOnline(track, quality: preferredQuality, timeout: resolveTimeout)
+        let route = try await playbackRoute(for: track, resolveTimeout: resolveTimeout)
+        return route.address
     }
 
     func downloadAddress(for track: Track, quality: PlaybackQuality) async throws -> PlaybackAddress {
-        try await resolveOnline(track, quality: quality)
+        await restore()
+        let lease = reserveLease()
+        guard let lease else { throw PlayerIssue("请先在「洛雪音源」启用音源脚本。") }
+        defer { release(lease) }
+        return try await resolveOnline(track, quality: quality, timeout: 35, lease: lease)
     }
 
-    private func resolveOnline(_ track: Track, quality: PlaybackQuality, timeout: TimeInterval = 35) async throws -> PlaybackAddress {
+    func playbackRoute(for track: Track, resolveTimeout: TimeInterval = 10, lease: SourceLease? = nil) async throws -> PlaybackRoute {
+        await restore()
+        let revision = lease?.defaultRevision ?? defaultRevision
+        let ownLease = lease == nil ? reserveLease() : nil
+        guard let current = lease ?? ownLease else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入音源脚本。") }
+        defer { if let ownLease { release(ownLease) } }
+        let address = try await resolveOnline(track, quality: preferredQuality, timeout: resolveTimeout, lease: current)
+        return PlaybackRoute(address: address, sourceID: current.sourceID, sourceName: current.name, fingerprint: current.fingerprint,
+                             defaultRevision: revision)
+    }
+
+    func playbackRoute(for track: Track, sourceID: UUID, resolveTimeout: TimeInterval = 10) async throws -> PlaybackRoute {
+        guard let lease = reserveLease(for: sourceID) else { throw PlayerIssue("已保存的音源不存在。") }
+        defer { release(lease) }
+        let revision = lease.defaultRevision
+        let address = try await resolveOnline(track, quality: preferredQuality, timeout: resolveTimeout, lease: lease)
+        return PlaybackRoute(address: address, sourceID: lease.sourceID, sourceName: lease.name, fingerprint: lease.fingerprint,
+                             defaultRevision: revision)
+    }
+
+    func downloadAddress(for track: Track, quality: PlaybackQuality, lease: SourceLease) async throws -> PlaybackAddress {
+        try await resolveOnline(track, quality: quality, timeout: 35, lease: lease)
+    }
+
+    private func resolveOnline(_ track: Track, quality: PlaybackQuality, timeout: TimeInterval = 35,
+                               lease: SourceLease) async throws -> PlaybackAddress {
         guard let info = track.sourceData, info.source == track.source, let platform = MusicPlatform(rawValue: info.source) else {
             throw PlayerIssue("无法识别歌曲来源。")
         }
@@ -258,20 +459,31 @@ final class SourceLibrary: ObservableObject {
             guard time > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。") }
             return time
         }
-        await restore()
         try Task.checkCancellation()
-        guard let runtime else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入支持\(platform.title)的音源脚本。") }
-        do { return try await runtime.resolve(info, preferredQuality: quality, timeout: try remaining()) }
-        catch {
-            // 切换关闭旧运行时可能取消正在取流的请求；如果仍需播放，用新的音源再解析一次。
-            guard !Task.isCancelled, let replacement = self.runtime, replacement !== runtime else { throw error }
-            return try await replacement.resolve(info, preferredQuality: quality, timeout: try remaining())
+        let slot = try await runtime(for: lease)
+        guard slot.runtime?.supportedPlatforms.contains(platform) == true else {
+            throw PlayerIssue("当前音源不支持\(platform.title)播放。")
+        }
+        guard let runtime = slot.runtime else { throw PlayerIssue("音源运行时尚未就绪。") }
+        return try await runtime.resolve(info, preferredQuality: quality, timeout: try remaining())
+    }
+
+    private func withTimeout<T>(_ seconds: TimeInterval, operation: @escaping () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+                throw PlayerIssue("音源初始化超时，请重试或更换脚本。")
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
         }
     }
 }
 
 struct SourceScript: Codable {
     let name, script: String
+    var fingerprint: String { SHA256.hash(data: Data(script.utf8)).map { String(format: "%02x", $0) }.joined() }
     private static let maximumSize = 2 * 1024 * 1024
 
     static func accepts(_ url: URL) -> Bool {
