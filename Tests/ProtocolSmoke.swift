@@ -2852,6 +2852,9 @@ enum ProtocolSmoke {
                                             expectedRevision: confirmedRoute.defaultRevision))
         precondition(sources.activeID == lazyID && sources.defaultRevision > beforePromotion,
                      "当前 revision 且脚本指纹匹配时应原子保存默认音源")
+        precondition(!sources.promoteDefault(sourceID: lazyID, fingerprint: confirmedRoute.fingerprint,
+                                             expectedRevision: confirmedRoute.defaultRevision),
+                     "默认音源提交后必须递增 revision，拒绝同一旧起播结果再次提交")
 
         let survivorLease = sources.reserveLease(for: lazyID)!
         let cancelledLease = sources.reserveLease(for: lazyID)!

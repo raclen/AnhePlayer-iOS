@@ -340,6 +340,7 @@ final class SourceLibrary: ObservableObject {
         do {
             try persist(updated)
             name = entry.source.name
+            defaultRevision &+= 1
             return true
         } catch { return false }
     }
