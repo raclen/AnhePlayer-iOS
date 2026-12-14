@@ -200,7 +200,7 @@ final class OnlinePlaybackRecovery {
         }
     }
 
-    init(entryID: UUID, original: Track, now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    convenience init(entryID: UUID, original: Track, now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          search: @escaping Search, resolve: @escaping LegacyResolve,
          stage: @escaping Stage = { _, _, _ in }) {
         self.init(entryID: entryID, original: original, sources: [], now: now, search: search,
