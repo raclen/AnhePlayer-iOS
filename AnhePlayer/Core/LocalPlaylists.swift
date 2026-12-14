@@ -82,7 +82,7 @@ final class OnlinePlaylistFavorites: ObservableObject {
 
     @discardableResult
     func toggle(_ item: PlaylistSearch.Item, artwork: String? = nil) -> Bool {
-        let artwork = artwork.flatMap { value in
+        let artwork = artwork.flatMap { value -> String? in
             guard value.utf8.count <= 2048, let url = URL(string: value), url.scheme?.lowercased() == "https" else { return nil }
             return value
         }

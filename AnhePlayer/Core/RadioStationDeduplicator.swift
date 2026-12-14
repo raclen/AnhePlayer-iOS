@@ -6,12 +6,16 @@ enum RadioStationDeduplicator {
     struct Candidate: Sendable {
         let station: RadioStation
         fileprivate let streamIdentity: String?
+        fileprivate let countryCode: String?
+        fileprivate let state: String?
 
-        init(station: RadioStation, streamURL: String?) {
+        init(station: RadioStation, streamURL: String?, countryCode: String? = nil, state: String? = nil) {
             self.station = station
             streamIdentity = streamURL.flatMap(Self.streamKey).map { key in
                 SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
             }
+            self.countryCode = countryCode
+            self.state = state
         }
 
         fileprivate static func streamKey(_ value: String) -> String? { RadioStationDeduplicator.streamKey(value) }
@@ -20,6 +24,7 @@ enum RadioStationDeduplicator {
     struct State: Sendable {
         var uuids = Set<String>()
         var streams = Set<String>()
+        var regionalNames = Set<String>()
         init() {}
     }
 
@@ -28,6 +33,7 @@ enum RadioStationDeduplicator {
         let state: State
     }
 
+    private static let noState = "*"
     private static let volatileQueryParameters: Set<String> = [
         "access_token", "auth", "authorization", "cachebuster", "expires", "expiry", "nonce",
         "session", "sessionid", "sig", "signature", "token",
@@ -49,14 +55,41 @@ enum RadioStationDeduplicator {
             let uuid = station.id.uuidString.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             let uuidKey = uuid.isEmpty ? nil : "uuid:\(uuid)"
             let stream = candidate.streamIdentity
-            let duplicate = uuidKey.map(state.uuids.contains) == true || stream.map(state.streams.contains) == true
+            let name = regionalNameKey(candidate)
+            let duplicate = uuidKey.map(state.uuids.contains) == true || stream.map(state.streams.contains) == true ||
+                name.map(state.regionalNames.contains) == true
 
-            // 被 UUID 去掉的记录也贡献直播线路，以识别不同 UUID 共用同一线路的重复项。
+            // 被更强键去掉的记录也贡献其它键，以识别不同别名之间的传递重复关系。
             if let uuidKey { state.uuids.insert(uuidKey) }
             if let stream { state.streams.insert(stream) }
+            if let name { state.regionalNames.insert(name) }
             if !duplicate { stations.append(station) }
         }
         return .init(stations: stations, state: state)
+    }
+
+    private static func regionalNameKey(_ candidate: Candidate) -> String? {
+        let station = candidate.station
+        let region: String?
+        if let code = candidate.countryCode?.uppercased(), code.utf8.count == 2,
+           code.utf8.allSatisfy({ (65...90).contains($0) }) {
+            region = "code:\(code)"
+        } else {
+            region = station.country.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                .map(normalizeName).flatMap { $0.isEmpty ? nil : "country:\($0)" }
+        }
+        guard let region else { return nil }
+        let state = candidate.state.map(normalizeName).flatMap { $0.isEmpty ? nil : $0 } ?? noState
+        let name = normalizeName(station.name)
+        guard !name.isEmpty else { return nil }
+        return "name:\(region):\(state):\(name)"
+    }
+
+    private static func normalizeName(_ value: String) -> String {
+        var tokens = value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        while tokens.last == "radio" { tokens.removeLast() }
+        return tokens.joined()
     }
 
     private static func streamKey(_ value: String) -> String? {

@@ -98,7 +98,8 @@ enum RadioBrowser {
                 // 不支持 HTTPS 的台仍展示，明确禁播；不能为了填满一页改变原始偏移量。
                 let resolved = (row["url_resolved"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let stream = (resolved.isEmpty ? row["url"] as? String : resolved)
-                return .init(station: metadata(row, id: id), streamURL: stream)
+                return .init(station: metadata(row, id: id), streamURL: stream,
+                             countryCode: row["countrycode"] as? String, state: row["state"] as? String)
             }
             let result = RadioStationDeduplicator.deduplicate(candidates)
             let next = offset + min(rows.count, pageSize)

@@ -1321,11 +1321,12 @@ enum ProtocolSmoke {
         let oldFilters = try RadioBrowser.searchQuery(.init(country: "jp", name: "测试"), offset: 0)
         precondition(!oldFilters.keys.contains(where: { ["language", "bitrateMin", "bitrateMax", "tag"].contains($0) }))
         let globalPage = try await RadioBrowser.search(filter, using: globalSession)
-        precondition(globalPage.stations.map(\.id) == [GlobalRadioFixture.secureID, GlobalRadioFixture.insecureID,
-                                                       GlobalRadioFixture.duplicateNameID])
+        precondition(globalPage.stations.map(\.id) == [GlobalRadioFixture.secureID, GlobalRadioFixture.insecureID])
         precondition(globalPage.stations[0].isGlobal && globalPage.stations[0].canPlay && !globalPage.stations[1].canPlay)
+        precondition(globalPage.candidates.contains { $0.station.id == GlobalRadioFixture.duplicateNameID })
         precondition(globalPage.candidates.contains { $0.station.id == GlobalRadioFixture.duplicateStreamID })
         precondition(!globalPage.stations.contains { $0.id == GlobalRadioFixture.duplicateStreamID })
+        precondition(!globalPage.stations.contains { $0.id == GlobalRadioFixture.duplicateNameID })
         precondition(globalPage.nextOffset == RadioBrowser.pageSize && globalPage.canCache)
         let more = try await RadioBrowser.search(filter, offset: globalPage.nextOffset!, using: globalSession)
         precondition(more.stations.map(\.id) == [GlobalRadioFixture.secureID, GlobalRadioFixture.nextID] && more.nextOffset == nil)
@@ -1333,7 +1334,37 @@ enum ProtocolSmoke {
         precondition(continued.stations.map(\.id) == [GlobalRadioFixture.nextID])
         let mergedStations = globalPage.stations + continued.stations
         precondition(mergedStations.map(\.id) == [GlobalRadioFixture.secureID, GlobalRadioFixture.insecureID,
-                                                  GlobalRadioFixture.duplicateNameID, GlobalRadioFixture.nextID])
+                                                  GlobalRadioFixture.nextID])
+        let regionalIDs = (0..<5).map { _ in UUID() }
+        let regionalStations = regionalIDs.map {
+            RadioStation(id: $0, name: "City Radio", country: "美国", language: "", codec: "", bitrate: 0,
+                         origin: RadioStation.globalOrigin)
+        }
+        let regionalCandidates = [
+            RadioStationDeduplicator.Candidate(station: regionalStations[0], streamURL: "https://us-ca.example/live",
+                                               countryCode: "us", state: "California"),
+            RadioStationDeduplicator.Candidate(station: regionalStations[1], streamURL: "https://hk.example/live",
+                                               countryCode: "HK", state: "California"),
+            RadioStationDeduplicator.Candidate(station: regionalStations[2], streamURL: "https://us-tx.example/live",
+                                               countryCode: "US", state: "Texas"),
+            RadioStationDeduplicator.Candidate(station: regionalStations[3], streamURL: "https://us-ca-alt.example/live",
+                                               countryCode: "US", state: " california "),
+            RadioStationDeduplicator.Candidate(station: regionalStations[4], streamURL: "https://us-unknown.example/live",
+                                               countryCode: "US", state: nil),
+        ]
+        var normalizedRegional = regionalStations[3]
+        normalizedRegional = .init(id: normalizedRegional.id, name: "City Radio Radio", country: "美国", language: "",
+                                   codec: "", bitrate: 0, origin: RadioStation.globalOrigin)
+        let regionalCandidatesWithVariant = [
+            regionalCandidates[0],
+            regionalCandidates[1],
+            regionalCandidates[2],
+            RadioStationDeduplicator.Candidate(station: normalizedRegional, streamURL: "https://us-ca-alt.example/live",
+                                               countryCode: "US", state: "California"),
+            regionalCandidates[4],
+        ]
+        precondition(RadioStationDeduplicator.deduplicate(regionalCandidatesWithVariant).stations.map(\.id) ==
+                     [regionalIDs[0], regionalIDs[1], regionalIDs[2], regionalIDs[4]])
         let globalAddress = try await RadioCatalog.resolve(globalPage.stations[0].track, using: globalSession)
         precondition(globalAddress.url.absoluteString == GlobalRadioFixture.stream)
         do {
