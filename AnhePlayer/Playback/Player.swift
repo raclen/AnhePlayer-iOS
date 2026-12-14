@@ -983,8 +983,8 @@ final class Player: ObservableObject {
             guard let self, !Task.isCancelled, self.wantsPlay, self.currentEntry?.id == id,
                   self.musicRecoveryTask != nil else { return }
             self.playbackLog.record(PlaybackLogPlatform(source: platform.rawValue), status: status, failure: failure,
-                                    sourceID: sourceID, sourceName: sourceName,
-                                    newAttempt: status == .searching || status == .resolving && self.playbackLog.steps.last?.status == .failed)
+                                    newAttempt: status == .searching || status == .resolving && self.playbackLog.steps.last?.status == .failed,
+                                    sourceID: sourceID, sourceName: sourceName)
         }
         musicRecovery?.setSourcePlatformsLoader { [weak self] sourceID in
             guard let self else { throw CancellationError() }
