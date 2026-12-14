@@ -15,6 +15,7 @@ struct PopularPlaylistsView: View {
         let revision: Int
     }
 
+    @AppStorage(PopularPlaylistFilterHistory.storageKey) private var filterHistoryData = Data()
     @State private var filter = Filter()
     @State private var offset = 0
     @State private var revision = 0
@@ -30,6 +31,10 @@ struct PopularPlaylistsView: View {
     @State private var selectedPlaylist: PlaylistSearch.Item?
     @State private var loading: Request?
     @State private var failedOffset: Int?
+
+    private var filterHistory: [PopularPlaylists.Category] {
+        PopularPlaylistFilterHistory.restore(from: filterHistoryData, platform: filter.platform)
+    }
 
     private var request: Request { .init(filter: filter, offset: offset, revision: revision) }
     private var categoryRequest: CategoryRequest { .init(platform: filter.platform, revision: categoryRevision) }
@@ -87,6 +92,18 @@ struct PopularPlaylistsView: View {
                     if filter.category == nil { Label("全部分类", systemImage: "checkmark") }
                     else { Text("全部分类") }
                 }
+                if !filterHistory.isEmpty {
+                    Menu("筛选历史") {
+                        ForEach(filterHistory) { category in
+                            Button { selectCategory(category) } label: {
+                                if filter.category == category { Label(category.title, systemImage: "checkmark") }
+                                else { Text(category.title) }
+                            }
+                        }
+                        Divider()
+                        Button("清空历史", role: .destructive) { clearFilterHistory() }
+                    }
+                }
                 if categoriesCompleted == current {
                     ForEach(groups) { group in
                         Menu(group.title) {
@@ -101,6 +118,43 @@ struct PopularPlaylistsView: View {
                 }
             } label: {
                 Label(filter.category?.title ?? "全部分类", systemImage: "line.3.horizontal.decrease.circle")
+            }
+            if !filterHistory.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("筛选历史", systemImage: "clock")
+                            .font(AnheTypography.sub)
+                            .foregroundStyle(AnheTheme.subText)
+                        Spacer()
+                        Button("清空") { clearFilterHistory() }
+                            .font(AnheTypography.sub)
+                            .buttonStyle(AnheButtonStyle(kind: .plain))
+                            .accessibilityLabel("清空筛选历史")
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(filterHistory) { category in
+                                let isSelected = filter.category == category
+                                Button { selectCategory(category) } label: {
+                                    Text(category.title)
+                                        .font(AnheTypography.sub.weight(isSelected ? .semibold : .regular))
+                                        .lineLimit(1).fixedSize()
+                                        .foregroundStyle(isSelected ? AnheTheme.accent : AnheTheme.text)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(isSelected ? AnheTheme.accentSurface : AnheTheme.paper, in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .stroke(isSelected ? AnheTheme.accent.opacity(0.45) : AnheTheme.stroke, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(AnheButtonStyle(kind: .plain))
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
             }
             if categoriesCompleted != current {
                 ProgressView("正在读取分类…")
@@ -118,8 +172,15 @@ struct PopularPlaylistsView: View {
     }
 
     private func selectCategory(_ category: PopularPlaylists.Category?) {
+        if let category {
+            filterHistoryData = PopularPlaylistFilterHistory.record(category, in: filterHistoryData)
+        }
         guard category != filter.category else { return }
         updateFilter(.init(platform: filter.platform, category: category))
+    }
+
+    private func clearFilterHistory() {
+        filterHistoryData = PopularPlaylistFilterHistory.clear(platform: filter.platform, in: filterHistoryData)
     }
 
     private func updateFilter(_ newFilter: Filter) {

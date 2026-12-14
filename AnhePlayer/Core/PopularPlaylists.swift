@@ -1,7 +1,7 @@
 import Foundation
 
 enum PopularPlaylists {
-    struct Category: Identifiable, Hashable {
+    struct Category: Identifiable, Hashable, Codable {
         let platform: MusicPlatform
         let sourceID, title: String
         var id: String { "\(platform.rawValue)_\(sourceID)" }
@@ -155,4 +155,55 @@ enum PopularPlaylists {
 
     private static func unsupported(_ platform: MusicPlatform) -> PlayerIssue { PlayerIssue("暂不支持\(platform.title)热门歌单。") }
     private static func invalid(_ platform: MusicPlatform, _ scope: String) -> PlayerIssue { PlayerIssue("\(platform.title)未返回有效的热门歌单\(scope)，请稍后重试。") }
+}
+
+enum PopularPlaylistFilterHistory {
+    static let storageKey = "popular-playlists-filter-history"
+    static let maxEntries = 12
+
+    static func restore(from data: Data, platform: MusicPlatform) -> [PopularPlaylists.Category] {
+        let all = decodeAll(from: data)
+        return all[platform.rawValue] ?? []
+    }
+
+    static func record(_ category: PopularPlaylists.Category, in data: Data) -> Data {
+        let sourceID = category.sourceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = category.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sourceID.isEmpty, !title.isEmpty else { return data }
+        var all = decodeAll(from: data)
+        let sanitized = PopularPlaylists.Category(platform: category.platform, sourceID: sourceID, title: title)
+        let existing = (all[category.platform.rawValue] ?? []).filter { $0.sourceID != sourceID }
+        all[category.platform.rawValue] = Array(([sanitized] + existing).prefix(maxEntries))
+        return (try? JSONEncoder().encode(all)) ?? data
+    }
+
+    static func clear(platform: MusicPlatform, in data: Data) -> Data {
+        var all = decodeAll(from: data)
+        all.removeValue(forKey: platform.rawValue)
+        if all.isEmpty { return Data() }
+        return (try? JSONEncoder().encode(all)) ?? Data()
+    }
+
+    private static func decodeAll(from data: Data) -> [String: [PopularPlaylists.Category]] {
+        guard !data.isEmpty,
+              let decoded = try? JSONDecoder().decode([String: [PopularPlaylists.Category]].self, from: data)
+        else { return [:] }
+        var result: [String: [PopularPlaylists.Category]] = [:]
+        for (rawPlatform, items) in decoded {
+            guard let platform = MusicPlatform(rawValue: rawPlatform) else { continue }
+            var seen = Set<String>()
+            var clean: [PopularPlaylists.Category] = []
+            for item in items where item.platform == platform {
+                let sourceID = item.sourceID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !sourceID.isEmpty, !title.isEmpty, seen.insert(sourceID).inserted else { continue }
+                clean.append(.init(platform: platform, sourceID: sourceID, title: title))
+                if clean.count >= maxEntries { break }
+            }
+            if !clean.isEmpty {
+                result[rawPlatform] = clean
+            }
+        }
+        return result
+    }
 }

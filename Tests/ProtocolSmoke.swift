@@ -1358,7 +1358,20 @@ enum ProtocolSmoke {
         catch is PlayerIssue { }
         do { _ = try await PopularPlaylists.list(.qq, category: nil, offset: 1, using: session); preconditionFailure("不能请求无效偏移量") }
         catch is PlayerIssue { }
-        print("热门歌单：三平台分类、全部分类、分页与公开歌单预览通过")
+        var historyData = Data()
+        for index in 1...15 {
+            historyData = PopularPlaylistFilterHistory.record(.init(platform: .netease, sourceID: "cat_\(index)", title: "分类\(index)"), in: historyData)
+        }
+        let wyHistory = PopularPlaylistFilterHistory.restore(from: historyData, platform: .netease)
+        precondition(wyHistory.count == PopularPlaylistFilterHistory.maxEntries && wyHistory.first?.sourceID == "cat_15")
+        historyData = PopularPlaylistFilterHistory.record(.init(platform: .netease, sourceID: "cat_10", title: "分类10"), in: historyData)
+        precondition(PopularPlaylistFilterHistory.restore(from: historyData, platform: .netease).first?.sourceID == "cat_10")
+        historyData = PopularPlaylistFilterHistory.record(.init(platform: .qq, sourceID: "100", title: "流行"), in: historyData)
+        precondition(PopularPlaylistFilterHistory.restore(from: historyData, platform: .qq).map(\.sourceID) == ["100"])
+        historyData = PopularPlaylistFilterHistory.clear(platform: .netease, in: historyData)
+        precondition(PopularPlaylistFilterHistory.restore(from: historyData, platform: .netease).isEmpty)
+        precondition(PopularPlaylistFilterHistory.restore(from: historyData, platform: .qq).map(\.sourceID) == ["100"])
+        print("热门歌单：三平台分类、全部分类、分页、筛选历史与公开歌单预览通过")
     }
 
     private static func checkKuwoPublicDiscovery() throws {
