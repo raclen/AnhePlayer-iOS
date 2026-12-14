@@ -46,7 +46,7 @@ struct PlaybackLogView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 if let save = log.defaultSave {
                     Text(save == .saved ? "成功起播后已保存为默认音源。" : "默认音源保存失败，已保留当前播放。")
-                        .font(.caption).foregroundStyle(save == .saved ? .secondary : .red)
+                        .font(.caption).foregroundStyle(save == .saved ? Color.secondary : Color.red)
                 }
             }
         }
