@@ -76,25 +76,7 @@ struct PublicCollectionHeader<Actions: View>: View {
     }
 }
 
-struct PublicPlaylistRow: View {
-    let item: PlaylistSearch.Item
-    let artwork: URL?
-
-    var body: some View {
-        HStack(spacing: 12) {
-            PublicCollectionArtwork(artwork: artwork, symbol: "music.note.list", size: 48)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(2)
-                let subtitle = [item.creator, item.songCount.map { "\($0) 首" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-                if !subtitle.isEmpty { Text(subtitle).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(1) }
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
-        }.frame(minHeight: AppLayout.rowHeight).contentShape(Rectangle())
-    }
-}
-
-private struct PublicCollectionArtwork: View {
+struct PublicCollectionArtwork: View {
     let artwork: URL?
     let symbol: String
     let size: CGFloat
@@ -126,5 +108,23 @@ private struct PublicCollectionArtwork: View {
                   ] as CFDictionary) else { return }
             image = UIImage(cgImage: thumbnail)
         }
+    }
+}
+
+struct PublicPlaylistRow: View {
+    let item: PlaylistSearch.Item
+    let artwork: URL?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            PublicCollectionArtwork(artwork: artwork, symbol: "music.note.list", size: 48)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(2)
+                let subtitle = [item.creator, item.songCount.map { "\($0) 首" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !subtitle.isEmpty { Text(subtitle).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(1) }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+        }.frame(minHeight: AppLayout.rowHeight).contentShape(Rectangle())
     }
 }

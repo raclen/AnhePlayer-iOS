@@ -308,6 +308,9 @@ private final class OfflineAudioFixture: URLProtocol {
 private final class GlobalRadioFixture: URLProtocol {
     static let secureID = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
     static let insecureID = UUID(uuidString: "11111111-2222-4333-8444-555555555556")!
+    static let duplicateNameID = UUID(uuidString: "11111111-2222-4333-8444-555555555557")!
+    static let duplicateStreamID = UUID(uuidString: "11111111-2222-4333-8444-555555555558")!
+    static let nextID = UUID(uuidString: "11111111-2222-4333-8444-555555555559")!
     static let stream = "https://fixture.radio.net/listen.m3u8?sig=not-stored"
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -320,19 +323,32 @@ private final class GlobalRadioFixture: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
         }
         let first: [String: Any] = ["stationuuid": Self.secureID.uuidString, "name": "全球测试台",
-            "country": "日本", "language": "日语", "lastcheckok": 1, "url_resolved": Self.stream, "bitrate": 320]
+            "country": "日本", "countrycode": "JP", "state": "Tokyo", "language": "日语", "lastcheckok": 1,
+            "url_resolved": Self.stream, "bitrate": 320]
         let second: [String: Any] = ["stationuuid": Self.insecureID.uuidString, "name": "明文台",
             "lastcheckok": 1, "url": Self.stream, "url_resolved": "http://fixture.radio.net/direct"]
+        let sameName: [String: Any] = ["stationuuid": Self.duplicateNameID.uuidString, "name": "全球测试台 Radio",
+            "country": "日本", "countrycode": "JP", "state": "Tokyo", "lastcheckok": 1,
+            "url_resolved": "https://fixture.radio.net/other.m3u8"]
+        let sameStream: [String: Any] = ["stationuuid": Self.duplicateStreamID.uuidString, "name": "别名全球电台",
+            "country": "美国", "countrycode": "US", "lastcheckok": 1,
+            "url_resolved": "http://fixture.radio.net:80/listen.m3u8?sig=rotated"]
+        let nextPageStation: [String: Any] = ["stationuuid": Self.nextID.uuidString, "name": "后一页新增台",
+            "country": "韩国", "countrycode": "KR", "lastcheckok": 1,
+            "url_resolved": "https://fixture.radio.net/next.m3u8"]
         let rows: [[String: Any]]
         switch url.path {
         case "/json/stations/search":
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            guard query.contains(.init(name: "countrycode", value: "JP")), query.contains(.init(name: "language", value: "japanese")),
-                  query.contains(.init(name: "bitrateMin", value: "320")), query.contains(.init(name: "name", value: "测试")) else {
+            guard query.contains(.init(name: "countrycode", value: "JP")),
+                  query.contains(.init(name: "name", value: "测试")),
+                  !query.contains(where: { ["language", "bitrateMin", "bitrateMax", "tag"].contains($0.name) }) else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
             }
             if query.contains(.init(name: "offset", value: "0")) {
-                rows = [first, second] + Array(repeating: first, count: RadioBrowser.pageSize - 2)
+                rows = [first, second, sameName, sameStream] + Array(repeating: first, count: RadioBrowser.pageSize - 4)
+            } else if query.contains(.init(name: "offset", value: String(RadioBrowser.pageSize))) {
+                rows = [first, nextPageStation]
             } else { rows = [] }
         case "/json/stations/byuuid/\(Self.secureID.uuidString.lowercased())": rows = [first]
         case "/json/stations/byuuid/\(Self.insecureID.uuidString.lowercased())": rows = [second]
@@ -496,6 +512,7 @@ enum ProtocolSmoke {
         try await checkListeningLibrary(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkWebDAV(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLocalPlaylists(tracks: rows, temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
+        try await checkOnlinePlaylistFavorites(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaylistBrowsing(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkPlaylistBatchEditing(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
         try await checkLibraryBatchSelection(temp: file("temp").appendingPathComponent(UUID().uuidString, isDirectory: true))
@@ -1297,13 +1314,26 @@ enum ProtocolSmoke {
 
         let globalConfig = URLSessionConfiguration.ephemeral; globalConfig.protocolClasses = [GlobalRadioFixture.self]
         let globalSession = URLSession(configuration: globalConfig); defer { globalSession.invalidateAndCancel() }
-        let filter = RadioBrowser.Filter(country: "jp", language: " JAPANESE ", bitrate: .max, name: " 测试 ")
+        let filter = RadioBrowser.Filter(country: "jp", name: " 测试 ")
+        let filteredQuery = try RadioBrowser.searchQuery(.init(country: "jp", name: "测试"), offset: 0)
+        let allCountriesQuery = try RadioBrowser.searchQuery(.init(country: "", name: "测试"), offset: 0)
+        precondition(filteredQuery["countrycode"] == "JP" && allCountriesQuery["countrycode"] == nil)
+        let oldFilters = try RadioBrowser.searchQuery(.init(country: "jp", name: "测试"), offset: 0)
+        precondition(!oldFilters.keys.contains(where: { ["language", "bitrateMin", "bitrateMax", "tag"].contains($0) }))
         let globalPage = try await RadioBrowser.search(filter, using: globalSession)
-        precondition(globalPage.stations.map(\.id) == [GlobalRadioFixture.secureID, GlobalRadioFixture.insecureID])
+        precondition(globalPage.stations.map(\.id) == [GlobalRadioFixture.secureID, GlobalRadioFixture.insecureID,
+                                                       GlobalRadioFixture.duplicateNameID])
         precondition(globalPage.stations[0].isGlobal && globalPage.stations[0].canPlay && !globalPage.stations[1].canPlay)
+        precondition(globalPage.candidates.contains { $0.station.id == GlobalRadioFixture.duplicateStreamID })
+        precondition(!globalPage.stations.contains { $0.id == GlobalRadioFixture.duplicateStreamID })
         precondition(globalPage.nextOffset == RadioBrowser.pageSize && globalPage.canCache)
         let more = try await RadioBrowser.search(filter, offset: globalPage.nextOffset!, using: globalSession)
-        precondition(more.stations.isEmpty && more.nextOffset == nil)
+        precondition(more.stations.map(\.id) == [GlobalRadioFixture.secureID, GlobalRadioFixture.nextID] && more.nextOffset == nil)
+        let continued = RadioStationDeduplicator.deduplicate(more.candidates, continuing: globalPage.deduplicationState)
+        precondition(continued.stations.map(\.id) == [GlobalRadioFixture.nextID])
+        let mergedStations = globalPage.stations + continued.stations
+        precondition(mergedStations.map(\.id) == [GlobalRadioFixture.secureID, GlobalRadioFixture.insecureID,
+                                                  GlobalRadioFixture.duplicateNameID, GlobalRadioFixture.nextID])
         let globalAddress = try await RadioCatalog.resolve(globalPage.stations[0].track, using: globalSession)
         precondition(globalAddress.url.absoluteString == GlobalRadioFixture.stream)
         do {
@@ -1314,6 +1344,12 @@ enum ProtocolSmoke {
         let globalHistoryData = try JSONEncoder().encode(globalHistory)
         precondition(RadioRecentHistory.restore(globalHistoryData).isEmpty)
         precondition(RadioRecentHistory.restore(globalHistoryData, global: true) == globalHistory)
+        let tenHistory = (0..<RadioRecentHistory.limit + 3).map { offset in
+            RadioRecentEntry(station: RadioStation.domestic("qtfm:\(offset + 1)", name: "最近 \(offset)", region: "中国"),
+                             playedAt: now.addingTimeInterval(Double(offset)))
+        }
+        let tenHistoryData = try JSONEncoder().encode(tenHistory)
+        precondition(RadioRecentHistory.restore(tenHistoryData).count == RadioRecentHistory.limit)
         let globalFavoritesFile = temp.appendingPathComponent("global.json")
         let globalFavorites = RadioFavorites(storageURL: globalFavoritesFile)
         globalFavorites.toggle(globalPage.stations[0])
@@ -2219,6 +2255,27 @@ enum ProtocolSmoke {
         let unchanged = try Data(contentsOf: url)
         precondition(unchanged == invalid)
         print("本地歌单创建、添加去重、重命名、重新打开及防覆盖：通过")
+    }
+
+    @MainActor
+    private static func checkOnlinePlaylistFavorites(temp: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let url = temp.appendingPathComponent("online-playlist-favorites.json")
+        let favorites = OnlinePlaylistFavorites(storageURL: url)
+        let item = PlaylistSearch.Item(platform: .netease, sourceID: "123", title: "公开歌单", creator: "创建者", songCount: 8)
+        let other = PlaylistSearch.Item(platform: .netease, sourceID: "456", title: "另一歌单", creator: "创建者", songCount: nil)
+        precondition(favorites.items.isEmpty && !favorites.contains(item))
+        precondition(favorites.toggle(item, artwork: "https://img.invalid/cover.jpg"))
+        precondition(favorites.contains(item) && favorites.items.count == 1)
+        precondition(favorites.toggle(item) && favorites.items.isEmpty)
+        precondition(favorites.toggle(item) && favorites.toggle(other))
+        let restored = OnlinePlaylistFavorites(storageURL: url)
+        precondition(restored.items.map(\.id) == [item.id, other.id])
+        precondition(restored.remove(restored.items[0]) && restored.items.map(\.id) == [other.id])
+        precondition(!restored.contains(item))
+        print("在线歌单收藏独立持久化、去重、取消与重启恢复：通过")
     }
 
     @MainActor

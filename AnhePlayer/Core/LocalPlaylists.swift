@@ -7,6 +7,101 @@ struct PlaylistImportPreview {
     let total: Int
 }
 
+/// 公开在线歌单收藏。与本地歌曲歌单、WebDAV 备份完全分离，只保存可重新读取目录所需的公开元数据。
+struct OnlinePlaylistFavorite: Codable, Identifiable, Equatable {
+    let platform: MusicPlatform
+    let sourceID: String
+    var title: String
+    var creator: String
+    var songCount: Int?
+    var artwork: String?
+
+    var id: String { "\(platform.rawValue)_\(sourceID)" }
+    var artworkURL: URL? {
+        guard let artwork, artwork.utf8.count <= 2048, let url = URL(string: artwork),
+              url.scheme?.lowercased() == "https", url.host != nil else { return nil }
+        return url
+    }
+    var item: PlaylistSearch.Item {
+        .init(platform: platform, sourceID: sourceID, title: title, creator: creator, songCount: songCount)
+    }
+}
+
+@MainActor
+final class OnlinePlaylistFavorites: ObservableObject {
+    nonisolated static let limit = 500
+    @Published private(set) var items: [OnlinePlaylistFavorite] = []
+    @Published private(set) var problem: String?
+    private let storageURL: URL?
+    private var loaded = false
+
+    init(storageURL: URL? = nil) {
+        self.storageURL = storageURL
+        do { try readIfNeeded() }
+        catch { problem = "无法读取收藏的在线歌单；原数据未更改。" }
+    }
+
+    private func location() throws -> URL {
+        if let storageURL { return storageURL }
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("online-playlist-favorites.json")
+    }
+
+    private func readIfNeeded() throws {
+        guard !loaded else { return }
+        do {
+            let decoded = try JSONDecoder().decode([OnlinePlaylistFavorite].self, from: Data(contentsOf: location()))
+            guard decoded.count <= Self.limit, Set(decoded.map(\.id)).count == decoded.count else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            items = decoded
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { }
+        loaded = true
+    }
+
+    private func edit(_ change: (inout [OnlinePlaylistFavorite]) throws -> Void) -> Bool {
+        do {
+            try readIfNeeded()
+            var updated = items
+            try change(&updated)
+            if updated != items {
+                try JSONEncoder().encode(updated).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                items = updated
+            }
+            problem = nil
+            return true
+        } catch {
+            problem = "无法保存在线歌单收藏；原数据未更改。"
+            return false
+        }
+    }
+
+    func contains(_ item: PlaylistSearch.Item) -> Bool {
+        items.contains { $0.platform == item.platform && $0.sourceID == item.sourceID }
+    }
+
+    @discardableResult
+    func toggle(_ item: PlaylistSearch.Item, artwork: String? = nil) -> Bool {
+        let artwork = artwork.flatMap { value in
+            guard value.utf8.count <= 2048, let url = URL(string: value), url.scheme?.lowercased() == "https" else { return nil }
+            return value
+        }
+        if contains(item) {
+            return edit { $0.removeAll { $0.id == item.id } }
+        }
+        return edit {
+            guard $0.count < Self.limit else { throw PlayerIssue("收藏的在线歌单最多保存 500 个。") }
+            $0.append(.init(platform: item.platform, sourceID: item.sourceID, title: item.title,
+                            creator: item.creator, songCount: item.songCount, artwork: artwork))
+        }
+    }
+
+    @discardableResult
+    func remove(_ item: OnlinePlaylistFavorite) -> Bool {
+        edit { $0.removeAll { $0.id == item.id } }
+    }
+}
+
 struct PlaylistTrackBrowsing {
     enum Order: CaseIterable, Hashable {
         case original, titleAscending, titleDescending, artistAscending, artistDescending

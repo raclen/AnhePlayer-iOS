@@ -143,10 +143,15 @@ struct RadioRecentEntry: Codable, Identifiable, Equatable {
     var id: UUID { station.id }
     let station: RadioStation
     let playedAt: Date
+
+    init(station: RadioStation, playedAt: Date) {
+        self.station = station
+        self.playedAt = playedAt
+    }
 }
 
 enum RadioRecentHistory {
-    private static let limit = 20
+    static let limit = 10
 
     static func restore(_ data: Data?, global: Bool = false) -> [RadioRecentEntry] {
         guard let data, data.count <= 128 * 1024, let decoded = try? JSONDecoder().decode([RadioRecentEntry].self, from: data) else { return [] }

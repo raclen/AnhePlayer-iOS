@@ -45,33 +45,15 @@ enum RadioDirectoryMode: String, CaseIterable, Hashable, Sendable {
 
 // 全球检索和按 UUID 取流复用 v0.1.14 的 Radio Browser 协议；URL 仅在取流调用内存中使用。
 enum RadioBrowser {
-    enum Bitrate: Int, CaseIterable, Hashable, Sendable {
-        case all = 0, standard = 128, high = 192, max = 320
-        var title: String {
-            switch self {
-            case .all: return "全部码率"
-            case .standard, .high: return "≥ \(rawValue) kbps"
-            case .max: return "320 kbps"
-            }
-        }
-    }
-
     struct Filter: Hashable, Sendable {
         var country = "CN"
-        var language = "chinese"
-        var bitrate: Bitrate = .all
         var name = ""
-        var tag = ""
 
         var normalized: Self {
             let region = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let tongue = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let genre = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return .init(country: region.utf8.count == 2 && region.utf8.allSatisfy { (65...90).contains($0) } ? region : "",
-                         language: (1...32).contains(tongue.utf8.count) && tongue.utf8.allSatisfy { (97...122).contains($0) } ? tongue : "",
-                         bitrate: bitrate, name: String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
-                            .trimmingCharacters(in: .whitespacesAndNewlines),
-                         tag: RadioBrowser.genres.contains(where: { $0.code == genre }) ? genre : "")
+                         name: String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+                            .trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }
 
@@ -79,12 +61,11 @@ enum RadioBrowser {
         let stations: [RadioStation]
         let nextOffset: Int?
         let canCache: Bool
+        let deduplicationState: RadioStationDeduplicator.State
+        let candidates: [RadioStationDeduplicator.Candidate]
     }
 
     static let countryKey = "global-radio-country"
-    static let languageKey = "global-radio-language"
-    static let bitrateKey = "global-radio-bitrate"
-    static let genreKey = "global-radio-genre"
     static let pageSize = 40
     static let maxOffset = 8_000
     static let countries: [(code: String, title: String)] = [
@@ -94,17 +75,6 @@ enum RadioBrowser {
         ("TH", "泰国"), ("ES", "西班牙"), ("IT", "意大利"), ("NL", "荷兰"), ("SE", "瑞典"),
         ("CH", "瑞士"), ("BR", "巴西"), ("IN", "印度")
     ]
-    static let languages: [(code: String, title: String)] = [
-        ("", "全部语言"), ("chinese", "中文"), ("mandarin", "普通话"), ("cantonese", "粤语"), ("english", "英语"),
-        ("japanese", "日语"), ("korean", "韩语"), ("french", "法语"), ("german", "德语"), ("spanish", "西班牙语"),
-        ("russian", "俄语"), ("italian", "意大利语"), ("portuguese", "葡萄牙语"), ("arabic", "阿拉伯语"), ("thai", "泰语")
-    ]
-    static let genres: [(code: String, title: String)] = [
-        ("", "全部流派"), ("mixed", "综合"), ("pop", "流行"), ("news", "新闻谈话"), ("rock", "摇滚"),
-        ("electronic", "电子"), ("world", "地方与世界"), ("religious", "宗教"), ("classical", "古典"),
-        ("jazz", "爵士蓝调"), ("country", "乡村民谣"), ("hip hop", "嘻哈")
-    ]
-
     private static let mirrors = ["de1.api.radio-browser.info", "nl1.api.radio-browser.info", "all.api.radio-browser.info"]
     private static let transport = Web.session(allowsRedirects: false, resourceTimeout: 10)
     private static let invalidDirectory = PlayerIssue("全球电台目录返回了无效数据。")
@@ -115,11 +85,7 @@ enum RadioBrowser {
         let filter = filter.normalized
         var query = ["hidebroken": "true", "limit": String(pageSize), "offset": String(offset), "order": "clickcount", "reverse": "true"]
         if !filter.country.isEmpty { query["countrycode"] = filter.country }
-        if !filter.language.isEmpty { query["language"] = filter.language }
-        if filter.bitrate != .all { query["bitrateMin"] = String(filter.bitrate.rawValue) }
-        if filter.bitrate == .max { query["bitrateMax"] = String(filter.bitrate.rawValue) }
         if !filter.name.isEmpty { query["name"] = filter.name }
-        if !filter.tag.isEmpty { query["tag"] = filter.tag }
         return query
     }
 
@@ -127,15 +93,17 @@ enum RadioBrowser {
         let query = try searchQuery(filter, offset: offset)
         return try await read("/json/stations/search", query: query, using: session) { data, response in
             let rows = try decode(data)
-            var seen = Set<UUID>()
-            let stations = rows.prefix(pageSize).compactMap { value -> RadioStation? in
-                guard let row = value as? Object, let id = id(in: row), seen.insert(id).inserted else { return nil }
+            let candidates = rows.prefix(pageSize).compactMap { value -> RadioStationDeduplicator.Candidate? in
+                guard let row = value as? Object, let id = id(in: row) else { return nil }
                 // 不支持 HTTPS 的台仍展示，明确禁播；不能为了填满一页改变原始偏移量。
-                return metadata(row, id: id)
+                let resolved = (row["url_resolved"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let stream = (resolved.isEmpty ? row["url"] as? String : resolved)
+                return .init(station: metadata(row, id: id), streamURL: stream)
             }
+            let result = RadioStationDeduplicator.deduplicate(candidates)
             let next = offset + min(rows.count, pageSize)
-            return .init(stations: stations, nextOffset: rows.count >= pageSize && next <= maxOffset ? next : nil,
-                         canCache: canStore(response))
+            return .init(stations: result.stations, nextOffset: rows.count >= pageSize && next <= maxOffset ? next : nil,
+                         canCache: canStore(response), deduplicationState: result.state, candidates: candidates)
         }
     }
 

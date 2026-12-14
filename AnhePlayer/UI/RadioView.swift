@@ -5,9 +5,11 @@ struct RadioBrowseRoute: Hashable {
     var region = RadioCatalog.nationwide
     var query = ""
     var favorites = false
+    var recent = false
     var mode: RadioDirectoryMode = .domestic
 
     var title: String {
+        if recent { return mode == .global ? "全球最近播放" : "国内最近播放" }
         if mode == .global { return favorites ? "全球电台收藏" : "全球电台" }
         if favorites { return "国内电台收藏" }
         if let category { return category.title }
@@ -17,7 +19,7 @@ struct RadioBrowseRoute: Hashable {
 
     var isNetworkDirectory: Bool { region == RadioCatalog.networkRegion }
     var usesOnlineDirectory: Bool {
-        mode == .domestic && !favorites && !isNetworkDirectory && region != "央广" && RadioCatalog.usesOnlineDirectory(category)
+        mode == .domestic && !favorites && !recent && !isNetworkDirectory && region != "央广" && RadioCatalog.usesOnlineDirectory(category)
     }
 }
 
@@ -29,6 +31,7 @@ struct RadioView: View {
     @State private var query = ""
     @State private var region = RadioCatalog.nationwide
     @State private var showRegions = false
+    @State private var confirmClearRecent = false
     @AppStorage(RadioDirectoryMode.preferenceKey) private var modeKey = RadioDirectoryMode.domestic.rawValue
     let open: (RadioBrowseRoute) -> Void
     let exit: () -> Void
@@ -109,15 +112,21 @@ struct RadioView: View {
             Button { show(.init(mode: .global)) } label: {
                 Label("浏览全球电台", systemImage: "globe").frame(maxWidth: .infinity, minHeight: 48)
             }.buttonStyle(AnheButtonStyle(kind: .primary)).tint(AnheTheme.accent)
-            Text("全球目录包含中国电台。收藏与最近播放按目录独立；不支持 HTTPS 的直播流会标为不可播放。")
+            Text("全球目录包含中国电台。搜索只按所选国家与台名；收藏与最近播放按目录独立；不支持 HTTPS 的直播流会标为不可播放。")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
 
     private var recentSection: some View {
-        let history = Array(recent.prefix(2))
+        let history = Array(recent.prefix(4))
         return VStack(alignment: .leading, spacing: 9) {
-            sectionTitle("最近播放")
+            HStack {
+                sectionTitle("最近播放")
+                Spacer()
+                Button { show(.init(recent: true, mode: mode)) } label: {
+                    Text("查看全部").font(.subheadline).foregroundStyle(AnheTheme.accent)
+                }
+            }
             LazyVGrid(columns: columns(dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
                 ForEach(history) { entry in
                     Button { player.playRadio(history.map(\.station), at: entry.id, origin: .directory) } label: {
@@ -132,8 +141,23 @@ struct RadioView: View {
                         .padding(8).frame(minHeight: 62)
                         .anheCardSurface(radius: AnheShape.small)
                     }.buttonStyle(AnheButtonStyle(kind: .plain))
+                        .contextMenu {
+                            Button(role: .destructive) { player.removeRecentRadio(entry.id, global: entry.station.isGlobal) } label: {
+                                Label("移除记录", systemImage: "trash")
+                            }
+                        }
                 }
             }
+            if !recent.isEmpty {
+                Button("清空最近播放", role: .destructive) { confirmClearRecent = true }
+                    .font(.subheadline).buttonStyle(AnheButtonStyle(kind: .plain))
+            }
+        }
+        .confirmationDialog("清空最近播放？", isPresented: $confirmClearRecent, titleVisibility: .visible) {
+            Button("清空", role: .destructive) { player.clearRecentRadio(global: mode == .global) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只清除当前\(mode.title)的最近播放，不影响收藏、播放队列和另一目录。")
         }
     }
 
@@ -266,6 +290,7 @@ struct RadioListView: View {
     @State private var cached = false
     @State private var failed = false
     @State private var reload = 0
+    @State private var confirmClearRecent = false
 
     init(route: RadioBrowseRoute) {
         self.route = route
@@ -275,7 +300,8 @@ struct RadioListView: View {
 
     var body: some View {
         Group {
-            if route.mode == .global { GlobalRadioListView(route: route) }
+            if route.recent { recentList }
+            else if route.mode == .global { GlobalRadioListView(route: route) }
             else { domesticBody }
         }
     }
@@ -316,6 +342,37 @@ struct RadioListView: View {
             }
         }
         .task(id: reload) { await load(force: reload != 0) }
+    }
+
+    private var recentList: some View {
+        let entries = route.mode == .global ? player.recentGlobalRadio : player.recentRadio
+        return List {
+            if entries.isEmpty { Text("还没有最近播放的电台").foregroundStyle(.secondary) }
+            ForEach(entries) { entry in
+                HStack {
+                    Button { player.playRadio(entries.map(\.station), at: entry.id, origin: .directory) } label: {
+                        VStack(alignment: .leading) {
+                            Text(entry.station.name).font(.body.weight(.semibold))
+                            Text(entry.playedAt, style: .relative).font(.caption).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    Button(role: .destructive) { player.removeRecentRadio(entry.id, global: route.mode == .global) } label: {
+                        Image(systemName: "trash")
+                    }.buttonStyle(.borderless).accessibilityLabel("移除记录")
+                }.frame(minHeight: 44)
+            }
+        }.anheLibraryListStyle().navigationTitle(route.title).toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("清空", role: .destructive) { confirmClearRecent = true }
+                    .disabled(entries.isEmpty)
+            }
+        }
+        .confirmationDialog("清空\(route.title)？", isPresented: $confirmClearRecent, titleVisibility: .visible) {
+            Button("清空", role: .destructive) { player.clearRecentRadio(global: route.mode == .global) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只清除当前目录的最近播放，不影响收藏、播放队列和另一目录。")
+        }
     }
 
     private var emptyMessage: String {
@@ -399,24 +456,11 @@ struct RadioDirectorySettingsView: View {
 
 private struct RadioGlobalFilters: View {
     @AppStorage(RadioBrowser.countryKey) private var country = "CN"
-    @AppStorage(RadioBrowser.languageKey) private var language = "chinese"
-    @AppStorage(RadioBrowser.bitrateKey) private var bitrate = RadioBrowser.Bitrate.all.rawValue
-    @AppStorage(RadioBrowser.genreKey) private var genre = ""
 
     var body: some View {
         Picker("国家和地区", selection: $country) {
             ForEach(RadioBrowser.countries, id: \.code) { Text($0.title).tag($0.code) }
             if !RadioBrowser.countries.contains(where: { $0.code == country }) { Text(country).tag(country) }
-        }
-        Picker("语言", selection: $language) {
-            ForEach(RadioBrowser.languages, id: \.code) { Text($0.title).tag($0.code) }
-            if !RadioBrowser.languages.contains(where: { $0.code == language }) { Text(language).tag(language) }
-        }
-        Picker("码率", selection: $bitrate) {
-            ForEach(RadioBrowser.Bitrate.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
-        }
-        Picker("流派", selection: $genre) {
-            ForEach(RadioBrowser.genres, id: \.code) { Text($0.title).tag($0.code) }
         }
     }
 }
@@ -425,12 +469,10 @@ private struct GlobalRadioListView: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var favorites: RadioFavorites
     @AppStorage(RadioBrowser.countryKey) private var country = "CN"
-    @AppStorage(RadioBrowser.languageKey) private var language = "chinese"
-    @AppStorage(RadioBrowser.bitrateKey) private var bitrate = RadioBrowser.Bitrate.all.rawValue
-    @AppStorage(RadioBrowser.genreKey) private var genre = ""
     let route: RadioBrowseRoute
     @State private var query: String
     @State private var directory: [RadioStation] = []
+    @State private var deduplicationState = RadioStationDeduplicator.State()
     @State private var loadedFilter: RadioBrowser.Filter?
     @State private var loading = false
     @State private var loadingMore = false
@@ -445,8 +487,7 @@ private struct GlobalRadioListView: View {
 
     private struct Request: Equatable { let filter: RadioBrowser.Filter; let reload: Int }
     private var filter: RadioBrowser.Filter {
-        RadioBrowser.Filter(country: country, language: language, bitrate: RadioBrowser.Bitrate(rawValue: bitrate) ?? .all,
-                            name: query, tag: genre).normalized
+        RadioBrowser.Filter(country: country, name: query).normalized
     }
     private var stations: [RadioStation] {
         if !route.favorites { return directory }
@@ -539,7 +580,7 @@ private struct GlobalRadioListView: View {
         let requested = filter
         let changed = loadedFilter != requested
         moreID = nil; loadingMore = false; failedMore = false
-        if changed { directory = []; nextOffset = nil; cached = false }
+        if changed { directory = []; deduplicationState = .init(); nextOffset = nil; cached = false }
         loadedFilter = requested; loading = true; failed = false
         do {
             if changed { try await Task.sleep(for: .milliseconds(300)) }
@@ -548,7 +589,8 @@ private struct GlobalRadioListView: View {
             if let snapshot = await cache.snapshot(for: requested) {
                 try Task.checkCancellation()
                 guard loadedFilter == requested, filter == requested else { return }
-                directory = snapshot.page.stations; nextOffset = snapshot.page.nextOffset; cached = true
+                directory = snapshot.page.stations; deduplicationState = snapshot.page.deduplicationState
+                nextOffset = snapshot.page.nextOffset; cached = true
                 if !force && snapshot.isFresh() { loading = false; return }
             }
             let page = try await RadioBrowser.search(requested)
@@ -556,7 +598,9 @@ private struct GlobalRadioListView: View {
             await cache.store(page, for: requested)
             try Task.checkCancellation()
             guard loadedFilter == requested, filter == requested else { return }
-            directory = page.stations; nextOffset = page.nextOffset; cached = false; loading = false
+            directory = page.stations
+            deduplicationState = page.deduplicationState
+            nextOffset = page.nextOffset; cached = false; loading = false
         } catch {
             guard !Task.isCancelled, loadedFilter == requested, filter == requested else { return }
             loading = false; failed = true
@@ -573,17 +617,15 @@ private struct GlobalRadioListView: View {
         failedMore = false
         do {
             let cache = GlobalRadioDirectoryCache.shared
-            let page: RadioBrowser.Page
-            if let snapshot = await cache.snapshot(for: requested, offset: offset), snapshot.isFresh() { page = snapshot.page }
-            else {
-                page = try await RadioBrowser.search(requested, offset: offset)
-                try Task.checkCancellation()
-                await cache.store(page, for: requested, offset: offset)
-            }
+            let page = try await RadioBrowser.search(requested, offset: offset)
+            try Task.checkCancellation()
+            await cache.store(page, for: requested, offset: offset)
             try Task.checkCancellation()
             guard moreID == token, loadedFilter == requested, filter == requested, nextOffset == offset else { return }
-            var seen = Set(directory.map(\.id))
-            directory += page.stations.filter { seen.insert($0.id).inserted }
+            // 翻页按上游原始 offset 推进，去重只影响展示，不改变下一页游标。
+            let result = RadioStationDeduplicator.deduplicate(page.candidates, continuing: deduplicationState)
+            directory += result.stations
+            deduplicationState = result.state
             nextOffset = page.nextOffset; loadingMore = false
         } catch {
             guard !Task.isCancelled, moreID == token, loadedFilter == requested, filter == requested else { return }

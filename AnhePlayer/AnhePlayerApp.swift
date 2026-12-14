@@ -5,6 +5,7 @@ private final class AppState: ObservableObject {
     let sources: SourceLibrary
     let listening: ListeningLibrary
     let playlists: LocalPlaylists
+    let onlinePlaylistFavorites: OnlinePlaylistFavorites
     let radioFavorites: RadioFavorites
     let localMusic = LocalMusic()
     let downloads: OfflineDownloads
@@ -16,6 +17,7 @@ private final class AppState: ObservableObject {
         let playlists = LocalPlaylists(), radioFavorites = RadioFavorites()
         self.sources = sources; self.listening = listening
         self.playlists = playlists; self.radioFavorites = radioFavorites
+        self.onlinePlaylistFavorites = OnlinePlaylistFavorites()
         let downloads = OfflineDownloads(sources: sources)
         self.downloads = downloads
         player = Player(sources: sources, listening: listening, localMusic: localMusic.files, offlineDownloads: downloads.files)
@@ -32,6 +34,7 @@ struct AnhePlayerApp: App {
         WindowGroup {
             LibraryView().environmentObject(state.sources).environmentObject(state.player).environmentObject(state.listening)
                 .environmentObject(state.playlists).environmentObject(state.radioFavorites).environmentObject(state.localMusic)
+                .environmentObject(state.onlinePlaylistFavorites)
                 .environmentObject(state.downloads).environmentObject(state.webDAV).environmentObject(state.netease)
                 .onReceive(state.radioFavorites.$stations) { state.player.updateRadioFavorites($0) }
                 .onReceive(state.downloads.$presentationVersions) { state.player.updateDownloadedArtworkVersions($0) }

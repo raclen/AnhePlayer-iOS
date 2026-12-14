@@ -43,6 +43,25 @@ final class Player: ObservableObject {
     var isRadio: Bool { suspendedMusic != nil }
     var hasMusicToRestore: Bool { !(suspendedMusic?.entries.isEmpty ?? true) }
     var currentRadioStation: RadioStation? { current.flatMap { radioStations[$0.id] } }
+
+    func removeRecentRadio(_ id: UUID, global: Bool) {
+        let current = global ? recentGlobalRadio : recentRadio
+        let updated = current.filter { $0.id != id }
+        guard updated.count != current.count else { return }
+        let key = global ? "global-radio-recent" : "domestic-radio-recent"
+        if updated.isEmpty { UserDefaults.standard.removeObject(forKey: key) }
+        else {
+            guard let data = try? JSONEncoder().encode(updated) else { return }
+            UserDefaults.standard.set(data, forKey: key)
+        }
+        if global { recentGlobalRadio = updated } else { recentRadio = updated }
+    }
+
+    func clearRecentRadio(global: Bool) {
+        let key = global ? "global-radio-recent" : "domestic-radio-recent"
+        UserDefaults.standard.removeObject(forKey: key)
+        if global { recentGlobalRadio = [] } else { recentRadio = [] }
+    }
     var canGoBack: Bool { skipTarget(-1) != nil }
     var canGoForward: Bool { skipTarget(1) != nil }
     private var entryIDs: [UUID] { queue.map(\.id) }

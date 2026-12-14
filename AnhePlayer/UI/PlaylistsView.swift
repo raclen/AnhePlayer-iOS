@@ -2,8 +2,23 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct PlaylistsView: View {
+    private enum Sheet: Identifiable {
+        case importPlaylist
+        case favorite(OnlinePlaylistFavorite)
+
+        var id: String {
+            switch self {
+            case .importPlaylist: return "import"
+            case .favorite(let item): return "favorite:\(item.id)"
+            }
+        }
+    }
+
     @EnvironmentObject private var playlists: LocalPlaylists
-    @State private var showImport = false
+    @EnvironmentObject private var onlineFavorites: OnlinePlaylistFavorites
+    @State private var sheet: Sheet?
+    @State private var removal: OnlinePlaylistFavorite?
+    @State private var removedTitle = ""
     let open: (UUID) -> Void
     let create: () -> Void
     var openFavorites: (() -> Void)? = nil
@@ -15,6 +30,30 @@ struct PlaylistsView: View {
             }
             if let problem = playlists.problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+            }
+            if let problem = onlineFavorites.problem {
+                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+            }
+            if !onlineFavorites.items.isEmpty {
+                Section("收藏的在线歌单") {
+                    ForEach(onlineFavorites.items) { item in
+                        Button { sheet = .favorite(item) } label: {
+                            HStack(spacing: 8) {
+                                PublicCollectionArtwork(artwork: item.artworkURL, symbol: "music.note.list", size: 48)
+                                LibraryEntryLabel(title: item.title, symbol: "music.note.list",
+                                                  detail: [item.platform.title, item.songCount.map { "\($0) 首" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("打开在线歌单：\(item.title)")
+                        .contextMenu {
+                            Button(role: .destructive) { removal = item } label: {
+                                Label("取消收藏", systemImage: "star.slash")
+                            }
+                        }
+                    }
+                }
             }
             if playlists.lists.isEmpty {
                 LibraryEntryLabel(title: "还没有歌单", symbol: "music.note.list", detail: "可以新建歌单，也可以导入已有歌单。")
@@ -34,12 +73,32 @@ struct PlaylistsView: View {
         .navigationTitle("歌单").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { showImport = true } label: { Label("导入歌单", systemImage: "square.and.arrow.down") }
+                Button { sheet = .importPlaylist } label: { Label("导入歌单", systemImage: "square.and.arrow.down") }
                 Button(action: create) { Label("新建歌单", systemImage: "plus") }
             }
         }
         .tint(AnheTheme.accent)
-        .sheet(isPresented: $showImport) { PlaylistImportView().anheSheetStyle() }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .importPlaylist:
+                PlaylistImportView().anheSheetStyle()
+            case .favorite(let favorite):
+                PlaylistImportView(onlineItem: favorite.item,
+                                   metadata: .init(artwork: favorite.artworkURL)).anheSheetStyle()
+            }
+        }
+        .confirmationDialog("取消收藏这个在线歌单？", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible) {
+            Button("取消收藏", role: .destructive) {
+                if let removal { _ = onlineFavorites.remove(removal) }
+                removal = nil
+            }
+            Button("保留", role: .cancel) { removal = nil }
+        } message: {
+            Text("只会删除“\(removedTitle)”的本机收藏入口，不改动本地歌单、WebDAV 或原平台歌单。")
+        }
+        .onChange(of: removal) { value in if let value { removedTitle = value.title } }
     }
 }
 
@@ -73,6 +132,9 @@ struct PlaylistImportView: View {
         var isChart: Bool {
             switch self { case .chart: return true; case .playlist: return false }
         }
+        var item: PlaylistSearch.Item? {
+            switch self { case .playlist(let item): return item; case .chart: return nil }
+        }
 
         func browse(offset: Int) async throws -> OnlineCollectionPage {
             switch self {
@@ -83,6 +145,7 @@ struct PlaylistImportView: View {
     }
 
     @EnvironmentObject private var playlists: LocalPlaylists
+    @EnvironmentObject private var onlineFavorites: OnlinePlaylistFavorites
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var localMusic: LocalMusic
     @Environment(\.dismiss) private var dismiss
@@ -122,6 +185,18 @@ struct PlaylistImportView: View {
                                                symbol: onlineItem.isChart ? "chart.bar" : "music.note.list") {
                             if let preview, !preview.tracks.isEmpty {
                                 PlaylistPlayButton { play(preview.tracks, at: 0) }
+                            }
+                            if !onlineItem.isChart {
+                                Button {
+                                    if let item = onlineItem.item {
+                                        _ = onlineFavorites.toggle(item, artwork: (metadata.artwork ?? onlineItem.artwork)?.absoluteString)
+                                    }
+                                } label: {
+                                    let starred = onlineItem.item.map { onlineFavorites.contains($0) } ?? false
+                                    Label(starred ? "取消收藏歌单" : "收藏歌单", systemImage: starred ? "star.fill" : "star")
+                                }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.white)
                             }
                         }
                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
