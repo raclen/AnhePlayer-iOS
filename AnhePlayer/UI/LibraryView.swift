@@ -526,6 +526,9 @@ struct PlaybackSettingsView: View {
     @EnvironmentObject private var player: Player
     @AppStorage(Player.radioReconnectKey) private var radioReconnect = true
     @AppStorage(LyricsFontSize.preferenceKey) private var lyricsFontSize = LyricsFontSize.defaultValue
+    @AppStorage(LyricsLineSpacing.preferenceKey) private var lyricsLineSpacing = LyricsLineSpacing.defaultValue
+    @AppStorage(AudioFade.enabledKey) private var audioFadeEnabled = true
+    @AppStorage(AudioFade.durationKey) private var audioFadeDurationMs = AudioFade.defaultDurationMs
     @ScaledMetric(relativeTo: .title2) private var lyricSampleSize: CGFloat = 22
     @State private var showMixingError = false
 
@@ -545,9 +548,25 @@ struct PlaybackSettingsView: View {
                 Text("开启后，歌曲和电台可以与其他应用同时出声。锁屏仍可收听，但 AnhePlayer 的播放卡片可能不显示，耳机按键由系统分配。")
             }
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            Section {
+                Toggle("启用音频淡入淡出", isOn: $audioFadeEnabled)
+                Picker("淡入淡出时长", selection: $audioFadeDurationMs) {
+                    ForEach(AudioFade.durationOptions, id: \.self) { value in
+                        Text("\(value) 毫秒").tag(value)
+                    }
+                }
+                .disabled(!audioFadeEnabled)
+            } header: {
+                Text("音频淡入淡出")
+            } footer: {
+                Text("音乐起播、切歌时淡入，暂停时淡出；直播电台不变速也不淡入淡出。")
+            }
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             Section("歌词显示") {
                 LyricsFontSizeControl(size: $lyricsFontSize)
-                Text("歌词字号预览")
+                LyricsLineSpacingControl(spacing: $lyricsLineSpacing)
+                Text("歌词字号与行距预览\n第二行歌词预览")
+                    .lineSpacing(CGFloat(LyricsLineSpacing.clamped(lyricsLineSpacing)))
                     .font(.system(size: lyricSampleSize * CGFloat(LyricsFontSize.clamped(lyricsFontSize)) / CGFloat(LyricsFontSize.defaultValue)))
             }
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))

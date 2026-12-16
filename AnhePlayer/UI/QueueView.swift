@@ -10,6 +10,7 @@ struct QueueView: View {
     @State private var selection = PlaybackQueueSelection()
     @State private var editMode: EditMode = .inactive
     @State private var pendingRemoval: Set<UUID>?
+    @State private var showClearConfirm = false
     @State private var status: String?
     @State private var locateRequest = 0
     @State private var loggedDrag = false
@@ -110,6 +111,12 @@ struct QueueView: View {
                     Text("只从队列移除所选条目，不会删除音频、收藏或歌单，也不会重播当前项。")
                 }
             }
+            .confirmationDialog("清空播放队列？", isPresented: $showClearConfirm, titleVisibility: .visible) {
+                Button("清空播放队列", role: .destructive) { clearQueue() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("确定要清空当前播放队列并停止播放吗？不会删除音频、收藏或歌单。")
+            }
         }
     }
 
@@ -185,6 +192,11 @@ struct QueueView: View {
                                 .disabled(player.queue.isEmpty)
                             Button { editMode = .active } label: { Label("调整顺序", systemImage: "line.3.horizontal") }
                                 .disabled(!canReorder)
+                            Divider()
+                            Button(role: .destructive) { showClearConfirm = true } label: {
+                                Label("清空播放队列", systemImage: "trash")
+                            }
+                            .disabled(player.queue.isEmpty)
                         } label: {
                             Image(systemName: "ellipsis")
                                 .frame(width: AppLayout.controlHeight, height: AppLayout.controlHeight)
@@ -291,6 +303,15 @@ struct QueueView: View {
             status = "已从播放队列移除 \(count) 项。"
         } else {
             status = "队列已变化，没有移除任何条目。"
+        }
+    }
+
+    private func clearQueue() {
+        endSelection()
+        editMode = .inactive
+        query = ""
+        if player.clearQueue() {
+            status = "已清空播放队列。"
         }
     }
 

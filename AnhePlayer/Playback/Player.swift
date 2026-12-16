@@ -3,6 +3,33 @@ import Combine
 import MediaPlayer
 import UIKit
 
+enum PlaybackRate {
+    static let preferenceKey = "player-playback-rate"
+    static let options: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+    static func clamped(_ value: Double) -> Double {
+        guard value.isFinite, value > 0 else { return 1 }
+        return min(2, max(0.5, value))
+    }
+
+    static func label(_ value: Double) -> String {
+        let rate = clamped(value)
+        return rate == rate.rounded() ? String(format: "%.1fx", rate) : String(format: "%gx", rate)
+    }
+}
+
+enum AudioFade {
+    static let enabledKey = "player-audio-fade-enabled"
+    static let durationKey = "player-audio-fade-duration"
+    static let defaultDurationMs = 500
+    static let durationOptions = [300, 500, 1000, 2000]
+
+    // 与安卓 AudioFadeMath 一致，缺失或非法值回退到默认时长。
+    static func clampedDuration(_ value: Int) -> Int {
+        value <= 0 ? defaultDurationMs : min(5000, max(100, value))
+    }
+}
+
 @MainActor
 final class Player: ObservableObject {
     typealias QueueEntry = PlaybackQueueEntry
@@ -16,10 +43,16 @@ final class Player: ObservableObject {
         case directory, favorites
     }
 
+    private enum VolumeFadeCurve {
+        case fadeIn, fadeOut
+    }
+
     nonisolated static let radioReconnectKey = "radio-auto-reconnect"
+    nonisolated static let playbackRateKey = PlaybackRate.preferenceKey
     private static let audioMixingKey = "allow-audio-mixing"
 
     @Published private(set) var allowsAudioMixing: Bool
+    @Published private(set) var playbackRate: Double
     @Published private(set) var queue: [QueueEntry] = []
     @Published private(set) var index = 0
     @Published private(set) var wantsPlay = false
@@ -146,15 +179,23 @@ final class Player: ObservableObject {
     private var artworkTask: Task<Void, Never>?
     private var artworkVersions: [String: UUID] = [:]
     private var localArtworkVersions: [String: UUID] = [:]
+    private var fadeTask: Task<Void, Never>?
+    private var fadeToken = UUID()
+    private var audioFadeEnabled: Bool { UserDefaults.standard.object(forKey: AudioFade.enabledKey) as? Bool ?? true }
+    private var audioFadeDuration: TimeInterval {
+        Double(AudioFade.clampedDuration(UserDefaults.standard.integer(forKey: AudioFade.durationKey))) / 1000
+    }
 
     var canSleepAfterTrack: Bool { !isRadio && currentEntry != nil && !finished && problem == nil }
 
     init(sources: SourceLibrary, listening: ListeningLibrary, localMusic: LocalMusicFiles, offlineDownloads: OfflineDownloadFiles) {
         allowsAudioMixing = UserDefaults.standard.bool(forKey: Self.audioMixingKey)
+        playbackRate = PlaybackRate.clamped(UserDefaults.standard.double(forKey: Self.playbackRateKey))
         self.sources = sources
         self.listening = listening
         offlineFiles = OfflinePlaybackFiles(local: localMusic, downloads: offlineDownloads)
         audio.actionAtItemEnd = .advance
+        audio.defaultRate = Float(playbackRate)
         observations.append(audio.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.itemChanged() }
         })
@@ -301,6 +342,7 @@ final class Player: ObservableObject {
         }
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
         resumeSeekID = UUID()
+        cancelVolumeFade()
         audio.pause(); audio.removeAllItems(); queue = entries; index = position; nextToLoad = currentEntry?.id
         playbackLog.select(entryID: currentEntry?.id, track: current)
         pendingSeek = nil; elapsed = seconds; finished = false; problem = nil; deferredError = nil; resumeAfterInterruption = false
@@ -397,6 +439,29 @@ final class Player: ObservableObject {
             loadQueue(removal.entries, at: position, autoplay: wantsPlay && removal.shouldAutoplay)
         }
         return count
+    }
+
+    @discardableResult
+    func clearQueue() -> Bool {
+        guard !isRadio, !queue.isEmpty else { return false }
+        syncCurrentIndex()
+        cancelRadioRecovery()
+        cancelMusicWatchdog()
+        cancelOnlineRecovery(reset: true)
+        cancelVolumeFade()
+        cancelSleepTimer()
+        generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
+        pendingSeek = nil; resumePoint = nil; deferredError = nil; refreshingLinkBefore = nil
+        audio.pause(); audio.removeAllItems(); audio.volume = 1
+        queue = []; index = 0
+        order = PlaybackOrder(order.mode, ids: [], current: nil)
+        offlineOnly = false
+        wantsPlay = false; loading = false; finished = false; problem = nil
+        elapsed = 0; duration = 0; canSeek = false; isActuallyPlaying = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        updateStatus()
+        savePlaybackPosition()
+        return true
     }
 
     func removeLocalCopies(_ trackIDs: Set<String>) {
@@ -513,7 +578,12 @@ final class Player: ObservableObject {
     }
     func toggle() { wantsPlay ? pause() : resume() }
     func pause() {
-        resumeAfterInterruption = false; wantsPlay = false; audio.pause()
+        resumeAfterInterruption = false; wantsPlay = false
+        if audioFadeEnabled, !isRadio, audio.timeControlStatus == .playing {
+            fadeOutAndPause()
+        } else {
+            cancelVolumeFade(); audio.pause()
+        }
         resumeSeekID = UUID(); resumePoint?.inFlight = false
         cancelOnlineRecovery(reset: false)
         if let step = playbackLog.steps.last {
@@ -607,6 +677,112 @@ final class Player: ObservableObject {
         try session.setCategory(.playback, mode: .default, options: mixing ? [.mixWithOthers] : [])
     }
 
+    func setPlaybackRate(_ value: Double) {
+        let rate = PlaybackRate.clamped(value)
+        guard rate != playbackRate else { return }
+        playbackRate = rate
+        UserDefaults.standard.set(rate, forKey: Self.playbackRateKey)
+        applyPlaybackRate()
+    }
+
+    private func applyPlaybackRate() {
+        let rate = Float(isRadio ? 1 : playbackRate)
+        audio.defaultRate = rate
+        if wantsPlay, audio.currentItem != nil { audio.rate = rate }
+    }
+
+    // 直播流保持原速原声；音乐起播或切歌时从零淡入，暂停时先淡出再暂停。
+    private func startAudioPlayback() {
+        let rate = Float(isRadio ? 1 : playbackRate)
+        audio.defaultRate = rate
+        if audioFadeEnabled, !isRadio {
+            if audio.timeControlStatus == .playing {
+                cancelVolumeFade()
+                startFadeIn()
+            } else {
+                cancelVolumeFade()
+                audio.volume = 0
+            }
+        } else {
+            cancelVolumeFade()
+            audio.volume = 1
+        }
+        audio.play()
+        if audio.rate > 0, audio.rate != rate { audio.rate = rate }
+    }
+
+    private func cancelVolumeFade() {
+        fadeToken = UUID()
+        fadeTask?.cancel()
+        fadeTask = nil
+    }
+
+    private func startFadeIn() {
+        guard audioFadeEnabled, !isRadio else { cancelVolumeFade(); audio.volume = 1; return }
+        let start = min(1, max(0, audio.volume))
+        guard start < 0.999 else { return }
+        rampVolume(from: start, to: 1, duration: audioFadeDuration * Double(1 - start), curve: .fadeIn)
+    }
+
+    private func fadeOutAndPause() {
+        let start = min(1, max(0, audio.volume))
+        guard audioFadeEnabled, !isRadio, audio.timeControlStatus == .playing, start > 0.001 else {
+            cancelVolumeFade(); audio.pause(); return
+        }
+        rampVolume(from: start, to: 0, duration: audioFadeDuration * Double(start), curve: .fadeOut) { [weak self] in
+            guard let self, !self.wantsPlay else { return }
+            self.audio.pause()
+            self.updateStatus()
+        }
+    }
+
+    private func rampVolume(from start: Float, to target: Float, duration: TimeInterval, curve: VolumeFadeCurve,
+                            completion: (@MainActor () -> Void)? = nil) {
+        cancelVolumeFade()
+        let token = UUID()
+        fadeToken = token
+        guard duration > 0.01, abs(target - start) > 0.001 else {
+            audio.volume = target
+            completion?()
+            return
+        }
+        fadeTask = Task { [weak self] in
+            let begin = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                guard let self, self.fadeToken == token else { return }
+                if self.isRadio {
+                    self.audio.volume = 1
+                    self.fadeTask = nil
+                    return
+                }
+                if !self.audioFadeEnabled {
+                    // 中途关闭淡入淡出时立即落到目标音量，淡出仍要完成暂停。
+                    self.audio.volume = target
+                    self.fadeTask = nil
+                    completion?()
+                    return
+                }
+                let progress = Float(min(1, (ProcessInfo.processInfo.systemUptime - begin) / duration))
+                let eased: Float
+                switch curve {
+                case .fadeIn:
+                    eased = progress * progress
+                case .fadeOut:
+                    let inverse = 1 - progress
+                    eased = 1 - inverse * inverse
+                }
+                self.audio.volume = min(1, max(0, start + (target - start) * eased))
+                if progress >= 1 {
+                    self.audio.volume = target
+                    self.fadeTask = nil
+                    completion?()
+                    return
+                }
+                do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return }
+            }
+        }
+    }
+
     private func seekableRanges(for item: AVPlayerItem) -> [ClosedRange<Double>] {
         guard !isRadio, item.status == .readyToPlay, resumePoint == nil, !finished, problem == nil else { return [] }
         let endOfItem = item.duration.seconds
@@ -646,9 +822,9 @@ final class Player: ObservableObject {
 
     private func startCurrentItem() {
         guard wantsPlay, let item = audio.currentItem else { return }
-        guard let point = resumePoint else { audio.play(); return }
+        guard let point = resumePoint else { startAudioPlayback(); return }
         guard resolved[ObjectIdentifier(item)]?.entryID == point.entry else {
-            resumePoint = nil; audio.play(); return
+            resumePoint = nil; startAudioPlayback(); return
         }
         guard item.status == .readyToPlay, !point.inFlight else { return }
         resumePoint?.inFlight = true
@@ -794,6 +970,10 @@ final class Player: ObservableObject {
                 cancelOnlineRecovery(reset: true)
                 playbackLog.select(entryID: entry.entryID, track: current)
                 playbackLog.record(entry.platform, status: .loading)
+                if wantsPlay, audioFadeEnabled, !isRadio {
+                    cancelVolumeFade()
+                    audio.volume = 0
+                }
             }
             itemStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                 Task { @MainActor in
@@ -938,6 +1118,7 @@ final class Player: ObservableObject {
         refreshingLinkBefore = nil
         generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
         pendingSeek = nil; resumePoint?.inFlight = false
+        cancelVolumeFade(); audio.volume = 1
         audio.pause(); audio.removeAllItems(); problem = message; wantsPlay = false; loading = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         updateStatus()
@@ -1023,6 +1204,7 @@ final class Player: ObservableObject {
         cancelMusicWatchdog()
         generation = UUID(); fetch?.cancel(); fetch = nil; itemStatus = nil
         resumeSeekID = UUID()
+        cancelVolumeFade()
         audio.pause(); audio.removeAllItems(); resolved.removeAll()
         lastActiveAttempt = nil; pendingSeek = nil; deferredError = nil
         elapsed = seconds; resumePoint = currentEntry.flatMap { seconds > 0 ? ($0.id, seconds, false) : nil }
@@ -1376,6 +1558,10 @@ final class Player: ObservableObject {
         let actuallyPlaying = wantsPlay && problem == nil && item != nil && audio.timeControlStatus == .playing && !needsConfirmation &&
             pendingSeek == nil && resumePoint == nil
         if isActuallyPlaying != actuallyPlaying { isActuallyPlaying = actuallyPlaying }
+        if wantsPlay, problem == nil, item != nil, !isRadio, audio.timeControlStatus == .playing,
+           fadeTask == nil, audio.volume < 0.999 {
+            startFadeIn()
+        }
         if let item, let entry = resolved[ObjectIdentifier(item)], problem == nil, entry.entryID == currentEntry?.id {
             playbackLog.record(entry.platform, status: actuallyPlaying ? .playing : (wantsPlay ? .loading : .paused),
                                sourceID: entry.sourceID, sourceName: entry.sourceName)
