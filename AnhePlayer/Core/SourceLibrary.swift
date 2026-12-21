@@ -550,7 +550,7 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
                 candidate.close()
             }
             updated.entries.append(.init(id: old?.id ?? UUID(), source: source,
-                                         companionVersion: entry.value["version"] as? String,
+                                         companionVersion: (entry.value["version"] as? String) ?? "",
                                          companionAddedAt: WebDAVCompanion.integer(entry.value["addedAt"]),
                                          companionURL: WebDAVCompanion.cleanUpdateURL(entry.value["url"] as? String)))
         }

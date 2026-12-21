@@ -41,6 +41,14 @@ enum WebDAVSourceSmoke {
         try WebDAVLocalWrite.apply(urlWrite.map { [$0] } ?? [])
         let exported = try source.companionSnapshot()
         precondition(exported.map(\.key) == withURL.map(\.key) && source.activeID == secondID)
+        var noVersion = row("目录版本 v1.0")
+        noVersion["script"] = (noVersion["script"] as! String) + "\n// @version 1.0"
+        let versionless = WebDAVCompanion.parse(exported.map(\.value) + [noVersion], section: .lxSources).entries
+        let versionWrite = try await source.prepareCompanionWrite(versionless)
+        try WebDAVLocalWrite.apply(versionWrite.map { [$0] } ?? [])
+        let versionSnapshot = try source.companionSnapshot()
+        precondition(versionSnapshot.map(\.key) == versionless.map(\.key))
+        precondition(versionSnapshot.last?.value["version"] == nil)
         await source.select(firstID)
         var delayed = row("第一音源")
         delayed["script"] = "lx.on('request',()=> 'https://fixture.invalid/song'); setTimeout(()=>lx.send('inited',{sources:{wy:{type:'music',actions:['musicUrl'],qualitys:['128k']}}}),200);"

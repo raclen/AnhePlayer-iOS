@@ -49,9 +49,12 @@ enum ArtistSearchSmoke {
         precondition(request.httpMethod == "POST" && request.url?.host == "u.y.qq.com")
         precondition(req["method"] as? String == "GetSingerSongList" && body["singerMid"] as? String == "SingerAbC")
         precondition(body["begin"] as? Int == 30 && body["num"] as? Int == 30)
-        precondition(params(try ArtistSearch.tracksRequest(for: artist(.netease), offset: 7))["offset"] == "7")
-        precondition(params(try ArtistSearch.tracksRequest(for: artist(.kugou), offset: 30))["page"] == "2")
-        precondition(params(try ArtistSearch.tracksRequest(for: artist(.kuwo), offset: 30))["pn"] == "1")
+        let neteaseRequest = try ArtistSearch.tracksRequest(for: artist(.netease), offset: 7)
+        let kugouRequest = try ArtistSearch.tracksRequest(for: artist(.kugou), offset: 30)
+        let kuwoRequest = try ArtistSearch.tracksRequest(for: artist(.kuwo), offset: 30)
+        precondition(params(neteaseRequest)["offset"] == "7")
+        precondition(params(kugouRequest)["page"] == "2")
+        precondition(params(kuwoRequest)["pn"] == "1")
         rejects { _ = try ArtistSearch.request("", platform: .netease, offset: 0) }
         rejects { _ = try ArtistSearch.request("a", platform: .qq, offset: 1) }
         rejects { _ = try ArtistSearch.request("a", platform: .kuwo, offset: -15) }
@@ -63,11 +66,11 @@ enum ArtistSearchSmoke {
     private static func checkArtists() throws {
         let row = #"{"id":9007199254740993,"name":"<em>周</em>杰伦 &amp; 朋友","musicSize":33,"picUrl":"http://p1.music.126.net/cover.jpg"}"#
         let rows = Array(repeating: row, count: 14) + [#"{"id":true,"name":"无效编号"}"#]
-        let page = try ArtistSearch.parse(data(#"{"code":200,"result":{"artistCount":16,"artists":[#(rows.joined(separator: ","))]}}"#), platform: .netease, offset: 0)
+        let page = try ArtistSearch.parse(data(#"{"code":200,"result":{"artistCount":16,"artists":[\#(rows.joined(separator: ","))]}}"#), platform: .netease, offset: 0)
         precondition(page.items.count == 1 && page.nextOffset == 15)
         precondition(page.items[0].artistID == "9007199254740993" && page.items[0].name == "周杰伦 & 朋友")
         precondition(page.items[0].artwork?.scheme == "https" && page.items[0].songCount == 33)
-        let short = try ArtistSearch.parse(data(#"{"code":200,"result":{"artistCount":3,"artists":[#(row)]}}"#), platform: .netease, offset: 0)
+        let short = try ArtistSearch.parse(data(#"{"code":200,"result":{"artistCount":3,"artists":[\#(row)]}}"#), platform: .netease, offset: 0)
         precondition(short.nextOffset == 1)
         let qq = try ArtistSearch.parse(data(#"{"code":"0","data":{"singer":{"totalnum":16,"list":[{"singerMID":"SingerAbC","singerName":"周杰伦"},{"singerMID":"SingerAbC","singerName":"重复"}]}}}"#), platform: .qq, offset: 0)
         precondition(qq.items.count == 1 && qq.items[0].artistID == "SingerAbC" && qq.nextOffset == 15)
