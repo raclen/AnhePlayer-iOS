@@ -85,8 +85,37 @@ struct MusicInfo: Codable, Equatable, Sendable {
         struct Artist: Codable, Equatable, Sendable {
             let id, name: String
         }
+        struct BitRate: Codable, Equatable, Sendable {
+            let br: Int64?
+            let size: Int64?
+            let quality: String?
+
+            private enum CodingKeys: String, CodingKey { case br, size, quality }
+
+            init(br: Int64? = nil, size: Int64? = nil, quality: String? = nil) {
+                self.br = br.flatMap { (0...10_000_000).contains($0) ? $0 : nil }
+                self.size = size.flatMap { (0...21_474_836_480).contains($0) ? $0 : nil }
+                self.quality = quality.flatMap { value in
+                    let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (1...64).contains(text.utf8.count) && text.utf8.allSatisfy { (33...126).contains($0) } ? text : nil
+                }
+            }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                func integer(_ key: CodingKeys) -> Int64? {
+                    if let value = try? values.decode(Int64.self, forKey: key) { return value }
+                    return (try? values.decode(String.self, forKey: key)).flatMap(Int64.init)
+                }
+                self.init(br: integer(.br), size: integer(.size), quality: try? values.decode(String.self, forKey: .quality))
+            }
+
+            var isEmpty: Bool { br == nil && size == nil && quality == nil }
+        }
         let artists: [Artist]
         let duration: Double?
+        var vid: String? = nil
+        var bitRates: [BitRate]? = nil
     }
     struct Meta: Codable, Equatable, Sendable {
         let songId: String
@@ -95,6 +124,7 @@ struct MusicInfo: Codable, Equatable, Sendable {
         let qualitys: [Quality]
         let _qualitys: [String: QualityInfo]
         var picUrl: String? = nil
+        var downloadQualitySynthetic: Bool? = nil
     }
     let id, songmid, name, singer, source, interval: String
     var musicId: String? = nil
@@ -166,7 +196,7 @@ enum NeteaseCatalog {
         let info = MusicInfo(id: "wy_\(id)", songmid: id, name: title, singer: singer, source: "wy",
                              interval: String(format: "%02d:%02d", seconds / 60, seconds % 60), musicId: id,
                              meta: .init(songId: id, albumName: album?["name"] as? String ?? "", albumId: identifier(album?["id"]),
-                                         qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()]))
+                                         qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()], downloadQualitySynthetic: true))
         return Track(source: "wy", sourceId: id, title: title, artist: singer, seconds: seconds, sourceData: info)
     }
 }
@@ -306,7 +336,7 @@ enum QQCatalog {
                                          albumId: NeteaseCatalog.identifier(row["albumid"] ?? album?["id"]),
                                          qualitys: qualities, _qualitys: Dictionary(uniqueKeysWithValues: qualities.map {
                                              ($0.type, MusicInfo.QualityInfo(size: $0.size))
-                                         }), picUrl: cover), mid: mid,
+                                         }), picUrl: cover, downloadQualitySynthetic: known.isEmpty ? true : nil), mid: mid,
                              lxFile: numericID == nil && mediaMID == nil && albumMID == nil ? nil :
                                 .init(numericSongID: numericID, strMediaMid: mediaMID, albumMid: albumMID))
         return Track(source: source, sourceId: mid, title: title, artist: singer, seconds: seconds, sourceData: info)

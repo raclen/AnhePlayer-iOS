@@ -211,6 +211,13 @@
 		5F7885FA298E49AFA845489F /* OnlinePlaybackRecovery.swift */ = {isa = PBXBuildFile; fileRef = 1C20579150734847BF0497A7 /* OnlinePlaybackRecovery.swift */; };
 		B4C6890151D2496691BF0288 /* PlaybackLog.swift */ = {isa = PBXBuildFile; fileRef = 0BCAEFFEA3994B21917DF950 /* PlaybackLog.swift */; };
 		2D0F65CD55FF4E69B10026EC /* PlaybackLogView.swift */ = {isa = PBXBuildFile; fileRef = 0661F38D77FE4C1882B1530F /* PlaybackLogView.swift */; };
+		BC4665B307F5C37776A5B35E /* ArtistSearch.swift */ = {isa = PBXBuildFile; fileRef = 619BD308C5EEE9DD1BEC73A8 /* ArtistSearch.swift */; };
+		2725C51F653181F395EDEA0A /* DownloadQuality.swift */ = {isa = PBXBuildFile; fileRef = 697A2F2D844C7A3BF2661D0A /* DownloadQuality.swift */; };
+		B1E42427341FA030FBDCD588 /* WebDAVCompanion.swift */ = {isa = PBXBuildFile; fileRef = 3E7FE43A5C789B92F4F925E0 /* WebDAVCompanion.swift */; };
+		6EA40C2B20A8BB5F01B6C328 /* WebDAVCompanionState.swift */ = {isa = PBXBuildFile; fileRef = BB410489B26BA8C582BCB0AF /* WebDAVCompanionState.swift */; };
+		9703514166F904783132A8BD /* DownloadQualityView.swift */ = {isa = PBXBuildFile; fileRef = 92F64C5BD487EDA4CDC47B79 /* DownloadQualityView.swift */; };
+		F03BD4728966B206DBE1E3A5 /* OnlineArtistView.swift */ = {isa = PBXBuildFile; fileRef = 357DB759A83AC3AC1223B0FD /* OnlineArtistView.swift */; };
+		93E8349FA0EAAE836CCAE5C2 /* PushDrawerState.swift */ = {isa = PBXBuildFile; fileRef = 89DB0A6B539B7C12AC34B67B /* PushDrawerState.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -518,6 +525,13 @@
 		1C20579150734847BF0497A7 /* OnlinePlaybackRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlinePlaybackRecovery.swift; sourceTree = "<group>"; };
 		0BCAEFFEA3994B21917DF950 /* PlaybackLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackLog.swift; sourceTree = "<group>"; };
 		0661F38D77FE4C1882B1530F /* PlaybackLogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackLogView.swift; sourceTree = "<group>"; };
+		619BD308C5EEE9DD1BEC73A8 /* ArtistSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistSearch.swift; sourceTree = "<group>"; };
+		697A2F2D844C7A3BF2661D0A /* DownloadQuality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadQuality.swift; sourceTree = "<group>"; };
+		3E7FE43A5C789B92F4F925E0 /* WebDAVCompanion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebDAVCompanion.swift; sourceTree = "<group>"; };
+		BB410489B26BA8C582BCB0AF /* WebDAVCompanionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebDAVCompanionState.swift; sourceTree = "<group>"; };
+		92F64C5BD487EDA4CDC47B79 /* DownloadQualityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadQualityView.swift; sourceTree = "<group>"; };
+		357DB759A83AC3AC1223B0FD /* OnlineArtistView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnlineArtistView.swift; sourceTree = "<group>"; };
+		89DB0A6B539B7C12AC34B67B /* PushDrawerState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushDrawerState.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -552,6 +566,10 @@
 		8B3DAF8DD2CA9AA2DA38E9A8 /* Core */ = {
 			isa = PBXGroup;
 			children = (
+				BB410489B26BA8C582BCB0AF /* WebDAVCompanionState.swift */,
+				3E7FE43A5C789B92F4F925E0 /* WebDAVCompanion.swift */,
+				697A2F2D844C7A3BF2661D0A /* DownloadQuality.swift */,
+				619BD308C5EEE9DD1BEC73A8 /* ArtistSearch.swift */,
 				0BCAEFFEA3994B21917DF950 /* PlaybackLog.swift */,
 				1C20579150734847BF0497A7 /* OnlinePlaybackRecovery.swift */,
 				C5AFAF078DC245F99BF84ABA /* MusicSearchCache.swift */,
@@ -626,6 +644,9 @@
 		C7FCCD153A2CC505D43DD7C4 /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				89DB0A6B539B7C12AC34B67B /* PushDrawerState.swift */,
+				357DB759A83AC3AC1223B0FD /* OnlineArtistView.swift */,
+				92F64C5BD487EDA4CDC47B79 /* DownloadQualityView.swift */,
 				0661F38D77FE4C1882B1530F /* PlaybackLogView.swift */,
 				6AB38946D96A665CE1BC5FAE /* NeteaseOfficialLoginView.swift */,
 				4F97E520681D24DF8BB93399 /* PublicCollectionPresentation.swift */,
@@ -750,6 +771,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				93E8349FA0EAAE836CCAE5C2 /* PushDrawerState.swift */,
+				F03BD4728966B206DBE1E3A5 /* OnlineArtistView.swift */,
+				9703514166F904783132A8BD /* DownloadQualityView.swift */,
+				6EA40C2B20A8BB5F01B6C328 /* WebDAVCompanionState.swift */,
+				B1E42427341FA030FBDCD588 /* WebDAVCompanion.swift */,
+				2725C51F653181F395EDEA0A /* DownloadQuality.swift */,
+				BC4665B307F5C37776A5B35E /* ArtistSearch.swift */,
 				2D0F65CD55FF4E69B10026EC /* PlaybackLogView.swift */,
 				B4C6890151D2496691BF0288 /* PlaybackLog.swift */,
 				5F7885FA298E49AFA845489F /* OnlinePlaybackRecovery.swift */,
@@ -861,11 +889,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 47;
+				CURRENT_PROJECT_VERSION = 48;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.35;
+				MARKETING_VERSION = 0.1.36;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -884,11 +912,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 47;
+				CURRENT_PROJECT_VERSION = 48;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.35;
+				MARKETING_VERSION = 0.1.36;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

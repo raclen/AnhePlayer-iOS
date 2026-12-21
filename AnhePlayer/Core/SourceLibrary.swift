@@ -17,7 +17,7 @@ enum PlaybackQuality: String, CaseIterable, Identifiable {
 }
 
 @MainActor
-final class SourceLibrary: ObservableObject {
+final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
     @Published private(set) var name: String?
     @Published private var store = Store()
     @Published private(set) var unreadableStore = false
@@ -28,6 +28,8 @@ final class SourceLibrary: ObservableObject {
     var busy: Bool { activity != nil }
     var activeID: UUID? { name == nil ? nil : store.activeID }
     @Published private(set) var defaultRevision = 0
+    @Published private(set) var updateAlerts: [UUID: UpdateAlert] = [:]
+    @Published private(set) var pendingUpdateQueue: [UpdateAlert] = []
     var savedSources: [SourceSummary] {
         store.entries.map { SourceSummary(id: $0.id, name: $0.source.name, version: annotation("version", $0.source.script)) }
     }
@@ -59,7 +61,18 @@ final class SourceLibrary: ObservableObject {
     private let preferences: UserDefaults
     private static let qualityKey = "preferred-playback-quality"
     private static let downloadQualityKey = "preferred-download-quality"
-    private static let maximumSources = 8
+    private static let dismissedUpdateAlertsKey = "dismissed-source-update-alerts"
+    private static let maximumSources = 20
+
+    struct UpdateAlert: Identifiable, Equatable {
+        let sourceID: UUID
+        let sourceName: String
+        let currentVersion: String
+        let log: String
+        let updateURL: URL?
+        var id: UUID { sourceID }
+        var fingerprint: String { "\(log)\n\(updateURL?.absoluteString ?? "")" }
+    }
 
     struct SourceSummary: Identifiable {
         let id: UUID
@@ -93,6 +106,9 @@ final class SourceLibrary: ObservableObject {
     private struct Entry: Codable {
         let id: UUID
         let source: SourceScript
+        var companionVersion: String? = nil
+        var companionAddedAt: Int64? = nil
+        var companionURL: String? = nil
     }
 
     private struct Store: Codable {
@@ -108,6 +124,7 @@ final class SourceLibrary: ObservableObject {
     }
     enum Feedback {
         case imported
+        case replaced
         case switched
         case failure(String)
     }
@@ -191,6 +208,78 @@ final class SourceLibrary: ObservableObject {
         }
     }
 
+    func replaceFile(_ url: URL, targetID: UUID) async -> Result<SourceSummary, PlayerIssue> {
+        await replaceScript(targetID: targetID, initialActivity: .reading) {
+            try await Task.detached(priority: .userInitiated) { try SourceScript.read(from: url) }.value
+        }
+    }
+
+    private func replaceScript(targetID: UUID, initialActivity: Activity, load: () async throws -> SourceScript) async -> Result<SourceSummary, PlayerIssue> {
+        await restore()
+        guard !busy else {
+            let issue = PlayerIssue("当前正在处理另一个音源，请稍后重试。")
+            reportFailure(issue.message); return .failure(issue)
+        }
+        guard !unreadableStore else {
+            let issue = PlayerIssue("音源列表不可读取，请先处理损坏的音源数据。")
+            reportFailure(issue.message); return .failure(issue)
+        }
+        guard let targetIndex = store.entries.firstIndex(where: { $0.id == targetID }) else {
+            let issue = PlayerIssue("未找到要替换的音源。")
+            reportFailure(issue.message); return .failure(issue)
+        }
+
+        defaultRevision &+= 1
+        feedback = nil; activity = initialActivity; defer { activity = nil }
+        AppDiagnostics.shared.record(.source, initialActivity == .reading ? .importFile : .importLink)
+        do {
+            let saved = try await load()
+            let currentEntry = store.entries[targetIndex]
+            guard saved.script != currentEntry.source.script else {
+                throw PlayerIssue("所选脚本与当前版本相同，无需替换。")
+            }
+            guard !store.entries.contains(where: { $0.id != targetID && $0.source.script == saved.script }) else {
+                throw PlayerIssue("该版本的音源已存在，请先移除重复项。")
+            }
+
+            activity = .validating
+            AppDiagnostics.shared.record(.source, .activate)
+            let candidate = try await prepare(saved, sourceID: targetID)
+            var updated = store
+            updated.entries[targetIndex] = Entry(id: targetID, source: saved)
+
+            do {
+                try persist(updated)
+            } catch {
+                candidate.close()
+                throw error
+            }
+
+            let slot = RuntimeSlot(sourceID: targetID, source: saved)
+            slot.runtime = candidate
+            if let oldSlot = currentSlots.removeValue(forKey: targetID) {
+                oldSlot.removed = true
+                if oldSlot.owners.isEmpty {
+                    oldSlot.runtime?.close(); oldSlot.runtime = nil; slots[oldSlot.id] = nil
+                }
+            }
+            currentSlots[targetID] = slot
+            slots[slot.id] = slot
+            if updated.activeID == targetID {
+                name = saved.name
+            }
+            clearUpdateAlert(for: targetID)
+            setUpdateAlertDismissed(sourceID: targetID, fingerprint: nil)
+            feedback = .replaced
+            AppDiagnostics.shared.record(.source, .success)
+            return .success(SourceSummary(id: targetID, name: saved.name, version: annotation("version", saved.script)))
+        } catch {
+            let issue = (error as? PlayerIssue) ?? PlayerIssue("无法替换音源；原有音源未更改。")
+            reportFailure(issue.message)
+            return .failure(issue)
+        }
+    }
+
     private func importScript(_ initialActivity: Activity, load: () async throws -> SourceScript) async {
         await restore()
         guard !busy else { reportFailure("当前正在处理另一个音源，请稍后重试。"); return }
@@ -205,7 +294,7 @@ final class SourceLibrary: ObservableObject {
             if let existing = store.entries.first(where: { $0.source.script == saved.script }) {
                 entry = existing
             } else {
-                guard updated.entries.count < Self.maximumSources else { throw PlayerIssue("最多保存 8 个音源，请先移除一个旧音源。") }
+                guard updated.entries.count < Self.maximumSources else { throw PlayerIssue("最多保存 20 个音源，请先移除一个旧音源。") }
                 entry = Entry(id: UUID(), source: saved)
                 updated.entries.insert(entry, at: 0)
             }
@@ -223,13 +312,70 @@ final class SourceLibrary: ObservableObject {
         feedback = .failure(message)
     }
 
-    private func prepare(_ saved: SourceScript) async throws -> LXRuntime {
+    private func prepare(_ saved: SourceScript, sourceID: UUID? = nil) async throws -> LXRuntime {
         guard let bridgeURL else { throw PlayerIssue("安装包缺少音源桥。") }
         let candidate = LXRuntime()
         do {
-            try await candidate.start(script: saved.script, name: saved.name, bootstrap: String(contentsOf: bridgeURL, encoding: .utf8))
+            try await candidate.start(script: saved.script, name: saved.name, bootstrap: String(contentsOf: bridgeURL, encoding: .utf8)) { [weak self] log, url in
+                guard let sourceID else { return }
+                Task { @MainActor [weak self] in
+                    self?.recordUpdateAlert(sourceID: sourceID, source: saved, log: log, updateURL: url)
+                }
+            }
             return candidate
         } catch { candidate.close(); throw error }
+    }
+
+    private func recordUpdateAlert(sourceID: UUID, source: SourceScript, log: String, updateURL: URL?) {
+        let entry = store.entries.first(where: { $0.id == sourceID })
+        let matchesStored = entry?.source.fingerprint == source.fingerprint
+        let matchesCurrentSlot = currentSlots[sourceID]?.fingerprint == source.fingerprint
+        guard matchesStored || matchesCurrentSlot else { return }
+        let alert = UpdateAlert(
+            sourceID: sourceID,
+            sourceName: entry?.source.name ?? source.name,
+            currentVersion: annotation("version", source.script),
+            log: log,
+            updateURL: updateURL
+        )
+        updateAlerts[sourceID] = alert
+        let isActive = store.activeID == sourceID || (!matchesStored && matchesCurrentSlot)
+        if isActive, !isUpdateAlertDismissed(alert),
+           !pendingUpdateQueue.contains(where: { $0.sourceID == sourceID }) {
+            pendingUpdateQueue.append(alert)
+        }
+    }
+
+    func dismissUpdatePrompt(_ sourceID: UUID) {
+        pendingUpdateQueue.removeAll { $0.sourceID == sourceID }
+    }
+
+    private func clearUpdateAlert(for sourceID: UUID) {
+        updateAlerts.removeValue(forKey: sourceID)
+        dismissUpdatePrompt(sourceID)
+    }
+
+    func isUpdateAlertDismissed(_ alert: UpdateAlert) -> Bool {
+        let map = preferences.dictionary(forKey: Self.dismissedUpdateAlertsKey) as? [String: String] ?? [:]
+        return map[alert.sourceID.uuidString] == alert.fingerprint
+    }
+
+    func setUpdateAlertDismissed(_ alert: UpdateAlert, dismissed: Bool) {
+        setUpdateAlertDismissed(sourceID: alert.sourceID, fingerprint: dismissed ? alert.fingerprint : nil)
+    }
+
+    private func setUpdateAlertDismissed(sourceID: UUID, fingerprint: String?) {
+        var map = preferences.dictionary(forKey: Self.dismissedUpdateAlertsKey) as? [String: String] ?? [:]
+        if let fingerprint {
+            map[sourceID.uuidString] = fingerprint
+        } else {
+            map.removeValue(forKey: sourceID.uuidString)
+        }
+        if map.isEmpty {
+            preferences.removeObject(forKey: Self.dismissedUpdateAlertsKey)
+        } else {
+            preferences.set(map, forKey: Self.dismissedUpdateAlertsKey)
+        }
     }
 
     private func ensureRuntime(for id: UUID, source: SourceScript) async throws -> RuntimeSlot {
@@ -252,7 +398,7 @@ final class SourceLibrary: ObservableObject {
             slot.preparing = nil
             return slot
         }
-        let task = Task { try await self.prepare(source) }
+        let task = Task { try await self.prepare(source, sourceID: slot.sourceID) }
         slot.preparing = task
         do {
             let runtime = try await task.value
@@ -354,6 +500,96 @@ final class SourceLibrary: ObservableObject {
         store = updated
     }
 
+    var companionChanges: AnyPublisher<Void, Never> {
+        $store.map { $0.entries.map { [$0.id.uuidString, $0.source.name, $0.source.fingerprint, $0.companionVersion ?? "", $0.companionURL ?? ""].joined(separator: "\u{0}") } }
+            .removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher()
+    }
+
+    private func companionEntries(_ entries: [Entry]) throws -> [WebDAVCompanion.Entry] {
+        let rows: [WebDAVCompanion.Row] = entries.map { entry in
+            var row: WebDAVCompanion.Row = ["name": entry.source.name, "script": entry.source.script,
+                                            "addedAt": entry.companionAddedAt ?? 0]
+            let version = entry.companionVersion ?? annotation("version", entry.source.script)
+            if !version.isEmpty { row["version"] = version }
+            if let url = WebDAVCompanion.cleanUpdateURL(entry.companionURL) { row["url"] = url }
+            return row
+        }
+        let parsed = WebDAVCompanion.parse(rows, section: .lxSources)
+        guard parsed.passthrough.isEmpty, parsed.entries.count == entries.count else {
+            throw PlayerIssue("音源名称或内容不适合同步，或存在同名重复音源；请先整理音源列表。")
+        }
+        try WebDAVCompanion.validateCount(parsed.entries, section: .lxSources)
+        return parsed.entries
+    }
+
+    func companionSnapshot() throws -> [WebDAVCompanion.Entry] {
+        guard restored, !unreadableStore else { throw PlayerIssue("音源列表尚未完整读取，请稍后同步。") }
+        return try companionEntries(store.entries)
+    }
+
+    func prepareCompanionWrite(_ entries: [WebDAVCompanion.Entry]) async throws -> WebDAVLocalWrite? {
+        await restore()
+        guard !busy, !unreadableStore else { throw PlayerIssue("音源正在处理或无法读取，请稍后同步。") }
+        try WebDAVCompanion.validateCount(entries, section: .lxSources)
+        let current = try companionSnapshot()
+        let existing = Dictionary(uniqueKeysWithValues: zip(current.map(\.key), store.entries))
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let original = try encoder.encode(store), revision = defaultRevision, previousName = name
+        var updated = Store(entries: [], activeID: store.activeID)
+        // 独立候选验证不占用人工操作的 busy 锁；手动导入/换源/删除递增 revision 后使旧写入作废。
+        for entry in entries {
+            try Task.checkCancellation()
+            guard let title = entry.value["name"] as? String, let script = entry.value["script"] as? String else {
+                throw PlayerIssue("云端音源缺少名称或脚本，未应用恢复。")
+            }
+            let source = try SourceScript.synchronized(name: title, script: script)
+            let old = existing[entry.key]
+            if old?.source.fingerprint != source.fingerprint {
+                // 使用隔离候选验证，不接入 currentSlots，不获取播放地址，不自动启用。
+                let candidate = try await prepare(source)
+                candidate.close()
+            }
+            updated.entries.append(.init(id: old?.id ?? UUID(), source: source,
+                                         companionVersion: entry.value["version"] as? String,
+                                         companionAddedAt: WebDAVCompanion.integer(entry.value["addedAt"]),
+                                         companionURL: WebDAVCompanion.cleanUpdateURL(entry.value["url"] as? String)))
+        }
+        let rebuilt = try companionEntries(updated.entries)
+        guard rebuilt.map(\.key) == entries.map(\.key), WebDAVCompanion.fingerprints(rebuilt) == WebDAVCompanion.fingerprints(entries) else {
+            throw PlayerIssue("云端音源身份无法安全转换，未保存或启用任何音源。")
+        }
+        if let active = updated.activeID,
+           !updated.entries.contains(where: { entry in entry.id == active && store.entries.first(where: { $0.id == active })?.source.fingerprint == entry.source.fingerprint }) {
+            updated.activeID = nil
+        }
+        guard defaultRevision == revision, try encoder.encode(store) == original else {
+            throw PlayerIssue("音源验证期间本机列表有新变更，请重新同步。")
+        }
+        let data = try encoder.encode(updated)
+        guard data != original else { return nil }
+        let committed = updated
+        return try WebDAVLocalWrite(url: location(), data: data, validate: { [weak self] in
+            guard let self, self.defaultRevision == revision, try encoder.encode(self.store) == original else {
+                throw PlayerIssue("同步期间已手动切换或修改音源，未覆盖本机列表。")
+            }
+        }) { [weak self] in
+            guard let self else { return }
+            let obsolete = self.store.entries.filter { old in
+                !committed.entries.contains { $0.id == old.id && $0.source.fingerprint == old.source.fingerprint }
+            }
+            self.store = committed
+            self.name = committed.activeID == nil ? nil : previousName
+            self.defaultRevision &+= 1
+            for old in obsolete {
+                self.clearUpdateAlert(for: old.id)
+                if let slot = self.currentSlots.removeValue(forKey: old.id) {
+                    slot.removed = true
+                    if slot.owners.isEmpty { slot.runtime?.close(); slot.runtime = nil; self.slots[slot.id] = nil }
+                }
+            }
+        }
+    }
+
     private func activate(_ source: SourceScript, saving updated: Store) async throws {
         let id = updated.activeID ?? UUID()
         _ = try await ensureRuntime(for: id, source: source)
@@ -387,6 +623,8 @@ final class SourceLibrary: ObservableObject {
             if wasActive {
                 name = nil
             }
+            clearUpdateAlert(for: id)
+            setUpdateAlertDismissed(sourceID: id, fingerprint: nil)
             if let slot = currentSlots.removeValue(forKey: id) {
                 slot.removed = true
                 if slot.owners.isEmpty {
@@ -449,6 +687,36 @@ final class SourceLibrary: ObservableObject {
         try await resolveOnline(track, quality: quality, timeout: 35, lease: lease)
     }
 
+    func downloadPlan(for track: Track, lease: SourceLease) async throws -> DownloadQualityPlan {
+        guard let info = track.sourceData, info.source == track.source,
+              let platform = MusicPlatform(rawValue: info.source) else { throw PlayerIssue("无法识别歌曲来源。") }
+        let deadline = ProcessInfo.processInfo.systemUptime + 35
+        let slot = try await withTimeout(35) { try await self.runtime(for: lease) }
+        guard let runtime = slot.runtime, runtime.supportedPlatforms.contains(platform) else {
+            throw PlayerIssue("当前音源不支持此歌曲来源的下载。")
+        }
+        try Task.checkCancellation()
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。") }
+        return try await runtime.downloadPlan(info, timeout: remaining)
+    }
+
+    func downloadResolution(for track: Track, requestedQuality: PlaybackQuality?, preferredQuality: PlaybackQuality,
+                            lease: SourceLease) async throws -> DownloadResolution {
+        guard let info = track.sourceData, info.source == track.source,
+              let platform = MusicPlatform(rawValue: info.source) else { throw PlayerIssue("无法识别歌曲来源。") }
+        let deadline = ProcessInfo.processInfo.systemUptime + 35
+        let slot = try await withTimeout(35) { try await self.runtime(for: lease) }
+        guard let runtime = slot.runtime, runtime.supportedPlatforms.contains(platform) else {
+            throw PlayerIssue("当前音源不支持此歌曲来源的下载。")
+        }
+        try Task.checkCancellation()
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。") }
+        return try await runtime.resolveDownload(info, requestedQuality: requestedQuality, preferredQuality: preferredQuality,
+                                                 timeout: remaining)
+    }
+
     private func resolveOnline(_ track: Track, quality: PlaybackQuality, timeout: TimeInterval = 35,
                                lease: SourceLease) async throws -> PlaybackAddress {
         guard let info = track.sourceData, info.source == track.source, let platform = MusicPlatform(rawValue: info.source) else {
@@ -486,6 +754,13 @@ struct SourceScript: Codable {
     let name, script: String
     var fingerprint: String { SHA256.hash(data: Data(script.utf8)).map { String(format: "%02x", $0) }.joined() }
     private static let maximumSize = 2 * 1024 * 1024
+
+    static func synchronized(name: String, script: String) throws -> Self {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.utf16.count <= 200 else { throw PlayerIssue("云端音源名称无效。") }
+        let parsed = try parse(Data(script.utf8), fallbackName: title)
+        return .init(name: title, script: parsed.script)
+    }
 
     static func accepts(_ url: URL) -> Bool {
         url.isFileURL && url.pathExtension.lowercased() == "js"

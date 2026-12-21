@@ -9,6 +9,23 @@ enum LyricsFontSize {
     static func clamped(_ value: Int) -> Int { min(range.upperBound, max(range.lowerBound, value)) }
 }
 
+enum LyricsLineSpacing {
+    static let preferenceKey = "player-lyrics-line-spacing"
+    static let defaultValue = 8
+    static let range = 2...24
+    static func clamped(_ value: Int) -> Int { min(range.upperBound, max(range.lowerBound, value)) }
+}
+
+struct LyricsLineSpacingControl: View {
+    @Binding var spacing: Int
+    var body: some View {
+        Stepper(value: Binding(get: { LyricsLineSpacing.clamped(spacing) }, set: { spacing = $0 }),
+                in: LyricsLineSpacing.range, step: 2) {
+            Text("歌词行距 \(LyricsLineSpacing.clamped(spacing))").font(.footnote.monospacedDigit())
+        }.frame(minHeight: 44).accessibilityLabel("歌词行距")
+    }
+}
+
 struct LyricsFontSizeControl: View {
     @Binding var size: Int
 
@@ -134,6 +151,7 @@ struct NowPlayingView: View {
     @AppStorage(SongMetadataMatcher.Kind.artwork.preferenceKey) private var autoArtwork = false
     @AppStorage("player-show-lyrics") private var showLyrics = false
     @AppStorage(LyricsFontSize.preferenceKey) private var lyricsFontSize = LyricsFontSize.defaultValue
+    @AppStorage(LyricsLineSpacing.preferenceKey) private var lyricsLineSpacing = LyricsLineSpacing.defaultValue
     @StateObject private var lyricsState = PlaybackLyricsState()
     @ScaledMetric(relativeTo: .title2) private var fullLyricsBaseSize: CGFloat = 22
     @ScaledMetric(relativeTo: .subheadline) private var previewLyricsBaseSize: CGFloat = 18
@@ -154,7 +172,7 @@ struct NowPlayingView: View {
     }
 
     private var previewLyricsSize: CGFloat { previewLyricsBaseSize * lyricsScale }
-    private var previewHeight: CGFloat { max(54, ceil(previewLyricsSize * 1.28) * 3) }
+    private var previewHeight: CGFloat { max(54, ceil(previewLyricsSize * 1.28) * 3 + CGFloat(LyricsLineSpacing.clamped(lyricsLineSpacing)) * 2) }
 
     private var canMatch: Bool {
         guard !player.offlineOnly, let track = player.current, SongMetadataMatcher.supports(track) else { return false }
@@ -207,6 +225,7 @@ struct NowPlayingView: View {
         .onChange(of: player.currentEntry?.id) { _ in clearMatch() }
         .onChange(of: canMatch) { enabled in if !enabled { clearMatch() } }
         .songBrowsing()
+        .downloadQualitySheet()
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
             Button("创建") { playlists.create(playlistName, with: playlistTrack); playlistTrack = nil }
@@ -286,7 +305,7 @@ struct NowPlayingView: View {
         let reserved = headerTop + 64 + AppLayout.progressHeight + 72 + 15 + AppLayout.toolbarHeight + 10
         let pageHeight = max(150, size.height - reserved)
         let shownPreviewHeight = min(previewHeight, max(54, pageHeight * 0.54))
-        let shownPreviewSize = min(previewLyricsSize, floor(shownPreviewHeight / (3 * 1.28)))
+        let shownPreviewSize = min(previewLyricsSize, max(14, floor((shownPreviewHeight - CGFloat(LyricsLineSpacing.clamped(lyricsLineSpacing)) * 2) / (3 * 1.28))))
         let coverEdge = max(1, min(size.width - AppLayout.playerInset * 2, pageHeight - shownPreviewHeight - AppLayout.coverGap))
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -331,7 +350,8 @@ struct NowPlayingView: View {
                                        textSize: fullLyricsBaseSize * lyricsScale,
                                        openMatch: canMatch ? { openMatch(.lyrics, entry) } : nil)
                             .id(entry.id)
-                        HStack(spacing: 4) {
+                        VStack(spacing: 0) {
+                          HStack(spacing: 4) {
                             if canMatch, lyricsState.lyrics != nil {
                                 Button { openMatch(.lyrics, entry) } label: {
                                     Image(systemName: "magnifyingglass").frame(minWidth: 44, minHeight: 44)
@@ -339,6 +359,8 @@ struct NowPlayingView: View {
                                 Spacer(minLength: 0)
                             }
                             LyricsFontSizeControl(size: $lyricsFontSize)
+                          }
+                          LyricsLineSpacingControl(spacing: $lyricsLineSpacing)
                         }
                         .foregroundStyle(AnheTheme.subText)
                     }
@@ -439,6 +461,14 @@ struct NowPlayingView: View {
                     }
                     Button(showLyrics ? "显示封面" : "显示歌词") { showLyrics.toggle() }
                         .disabled(!SongMetadataMatcher.supports(entry.track))
+                    Menu("歌词行距") {
+                        ForEach(Array(stride(from: 2, through: 24, by: 2)), id: \.self) { spacing in
+                            Button { lyricsLineSpacing = spacing } label: {
+                                if LyricsLineSpacing.clamped(lyricsLineSpacing) == spacing { Label("\(spacing)", systemImage: "checkmark") }
+                                else { Text("\(spacing)") }
+                            }
+                        }
+                    }
                     Button { showPlaybackLog = true } label: { Label("播放日志", systemImage: "point.3.connected.trianglepath.dotted") }
                     if canFindArtwork { Button("查找封面") { openMatch(.artwork, entry) } }
                     if entry.track.isLocal, localMusic.songs.contains(where: { $0.track.id == entry.track.id }) {
@@ -874,6 +904,7 @@ private struct PlaybackLyrics: View {
     @EnvironmentObject private var player: Player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(LyricsLineSpacing.preferenceKey) private var lyricsLineSpacing = LyricsLineSpacing.defaultValue
     let entryID: UUID
     @ObservedObject var state: PlaybackLyricsState
     var preview = false
@@ -881,6 +912,7 @@ private struct PlaybackLyrics: View {
     let textSize: CGFloat
     let openMatch: (() -> Void)?
     private var lineHeight: CGFloat { ceil(textSize * 1.28) }
+    private var lineSpacing: CGFloat { CGFloat(LyricsLineSpacing.clamped(lyricsLineSpacing)) }
 
     var body: some View {
         Group {
@@ -899,7 +931,7 @@ private struct PlaybackLyrics: View {
                 case .timed(let lines): syncedLines(lines, active: lyrics.activeIndex(at: position))
                 case .plain(let text):
                     ScrollView {
-                        Text(text).font(.system(size: textSize, weight: .semibold))
+                        Text(text).font(.system(size: textSize, weight: .semibold)).lineSpacing(lineSpacing)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
                     }
                 }
@@ -920,7 +952,8 @@ private struct PlaybackLyrics: View {
             switch lyrics {
             case .timed(let lines):
                 let active = lyrics.activeIndex(at: position) ?? 0
-                VStack(spacing: 0) {
+                GeometryReader { geometry in
+                  VStack(spacing: min(lineSpacing, max(0, (geometry.size.height - lineHeight * 3) / 2))) {
                     ForEach(-1...1, id: \.self) { offset in
                         let index = active + offset
                         Text(lines.indices.contains(index) ? lines[index].text : " ")
@@ -928,10 +961,11 @@ private struct PlaybackLyrics: View {
                             .foregroundStyle(.white.opacity(offset == 0 ? 1 : (contrast == .increased ? 0.86 : 0.55)))
                             .lineLimit(1).frame(height: lineHeight)
                     }
+                  }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             case .plain(let text):
                 Text(text.split(whereSeparator: \.isNewline).prefix(3).joined(separator: "\n"))
-                    .font(.system(size: textSize)).lineLimit(3).multilineTextAlignment(.center)
+                    .font(.system(size: textSize)).lineSpacing(lineSpacing).lineLimit(3).multilineTextAlignment(.center)
             }
         } else {
             Text(state.failed ? "歌词暂不可用，轻点查看" : "暂无歌词，轻点查看")
@@ -942,7 +976,7 @@ private struct PlaybackLyrics: View {
     private func syncedLines(_ lines: [SongLyrics.Line], active: Int?) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: lineSpacing) {
                     ForEach(lines.indices, id: \.self) { position in
                         Button { player.seek(to: lines[position].seconds, entryID: entryID) } label: {
                             Text(lines[position].text)

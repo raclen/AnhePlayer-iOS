@@ -85,14 +85,17 @@ struct WebDAVLocalWrite {
     let data: Data
     let original: Data?
     let publish: () -> Void
+    let validate: () throws -> Void
 
-    init(url: URL, data: Data, publish: @escaping () -> Void) throws {
-        self.url = url; self.data = data; self.publish = publish
+    init(url: URL, data: Data, validate: @escaping () throws -> Void = {}, publish: @escaping () -> Void) throws {
+        self.url = url; self.data = data; self.validate = validate; self.publish = publish
         do { original = try Data(contentsOf: url) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { original = nil }
     }
 
     static func apply(_ writes: [Self]) throws {
+        // 所有分区先校验再写入，异步脚本验证期间的手动换源不能被旧快照覆盖。
+        for record in writes { try record.validate() }
         var finished: [Self] = []
         do {
             for record in writes {

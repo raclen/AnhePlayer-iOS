@@ -71,6 +71,7 @@ private struct SongBrowserSheet: View {
             Button("取消", role: .cancel) { playlistTrack = nil }
         }
         .task { await localMusic.reload() }
+        .downloadQualitySheet()
     }
 
     private func createPlaylist(_ track: Track) {

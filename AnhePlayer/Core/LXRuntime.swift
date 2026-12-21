@@ -102,7 +102,19 @@ final class LXRuntime {
         context?.exception = nil
     }
 
-    func start(script: String, name: String, bootstrap: String) async throws {
+    static func validatedExternalURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 1024, !trimmed.contains(where: \.isWhitespace),
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil else {
+            return nil
+        }
+        return url
+    }
+
+    func start(script: String, name: String, bootstrap: String,
+               onUpdateAlert: (@Sendable (String, URL?) -> Void)? = nil) async throws {
         let progress = InitializationProgress()
         _ = try await perform(id: "init", seconds: 15, initialization: progress) { runtime in
             runtime.initializationProgress = progress
@@ -150,10 +162,17 @@ final class LXRuntime {
                 return Data(bytes).base64EncodedString()
             }
             let aes: @convention(block) (String, String, String, String) -> String = { encryptAES($0, $1, $2, $3) }
+            let updateAlert: @convention(block) (String, String) -> Void = { [weak runtime] log, rawURL in
+                guard runtime != nil else { return }
+                let cleanLog = log.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanLog.isEmpty else { return }
+                onUpdateAlert?(String(cleanLog.prefix(1024)), Self.validatedExternalURL(rawURL))
+            }
             // 显式交付 Objective-C block，避免回调经 Any 集合装箱后丢失可调用类型。
             let host: [String: AnyObject] = ["finish": finish as AnyObject, "http": http as AnyObject,
                                            "cancel": cancel as AnyObject, "timer": timer as AnyObject,
-                                           "md5": md5 as AnyObject, "random": random as AnyObject, "aes": aes as AnyObject]
+                                           "md5": md5 as AnyObject, "random": random as AnyObject, "aes": aes as AnyObject,
+                                           "updateAlert": updateAlert as AnyObject]
             let meta = ["name": name, "description": annotation("description", script), "version": annotation("version", script),
                         "author": annotation("author", script), "homepage": annotation("homepage", script), "rawScript": script]
             progress.update(.installingBridge)
@@ -176,6 +195,36 @@ final class LXRuntime {
         let text = try await perform(id: id, seconds: timeout) { runtime in runtime.invoke("resolve", [id, json, preferredQuality.rawValue], owner: id) }
         try Task.checkCancellation()
         return try Web.playbackAddress(text)
+    }
+
+    func downloadPlan(_ info: MusicInfo, timeout: TimeInterval = 35) async throws -> DownloadQualityPlan {
+        let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
+        let id = UUID().uuidString
+        let text = try await perform(id: id, seconds: timeout) { runtime in
+            runtime.invoke("downloadPlan", [id, json], owner: id)
+        }
+        try Task.checkCancellation()
+        return try JSONDecoder().decode(DownloadQualityPlan.self, from: Data(text.utf8))
+    }
+
+    func resolveDownload(_ info: MusicInfo, requestedQuality: PlaybackQuality?, preferredQuality: PlaybackQuality,
+                         timeout: TimeInterval = 35) async throws -> DownloadResolution {
+        struct Packet: Decodable {
+            let url: String
+            let requestedQuality: String?
+            let attemptedQuality: String?
+            let resolvedQuality: String?
+        }
+        let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
+        let id = UUID().uuidString
+        let text = try await perform(id: id, seconds: timeout) { runtime in
+            runtime.invoke("resolveDownload", [id, json, preferredQuality.rawValue, requestedQuality?.rawValue ?? ""], owner: id)
+        }
+        try Task.checkCancellation()
+        let packet = try JSONDecoder().decode(Packet.self, from: Data(text.utf8))
+        func known(_ raw: String?) -> String? { raw.flatMap(PlaybackQuality.init(rawValue:))?.rawValue }
+        return DownloadResolution(address: try Web.playbackAddress(packet.url), requestedQuality: requestedQuality?.rawValue,
+                                  attemptedQuality: known(packet.attemptedQuality), resolvedQuality: known(packet.resolvedQuality))
     }
 
     func close() {

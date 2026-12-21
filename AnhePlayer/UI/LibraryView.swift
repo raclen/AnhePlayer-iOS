@@ -72,12 +72,13 @@ struct LibraryView: View {
     @EnvironmentObject private var sources: SourceLibrary
     @EnvironmentObject private var playlists: LocalPlaylists
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var path: [Destination] = []
     @State private var rootDestination: Destination
-    @State private var drawerOpen = false
+    @StateObject private var drawer = PushDrawerState()
     @SceneStorage("drawer-online-expanded") private var onlineExpanded = true
     @SceneStorage("drawer-local-expanded") private var localExpanded = true
-    @GestureState(resetTransaction: Transaction(animation: .easeInOut(duration: 0.22))) private var drawerTranslation: CGFloat = 0
     @AccessibilityFocusState private var drawerHeadingFocused: Bool
     @State private var incomingSource: URL?
     @State private var showNowPlaying = false
@@ -106,11 +107,11 @@ struct LibraryView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            // 默认 220pt，仅在极窄窗口保留至少一个关闭操作的命中区，不再按屏宽比例缩放。
-            let width = min(AppLayout.drawerWidth, max(0, geometry.size.width - AppLayout.controlHeight))
-            let distance = min(width, max(0, (drawerOpen ? width : 0) + drawerTranslation))
+            // 宽度对齐安卓；极窄窗口仍保留关闭操作的命中区。
+            let width = min(AppLayout.drawerWidth(for: geometry.size.width), max(0, geometry.size.width - AppLayout.controlHeight))
+            let distance = width * drawer.progress
             ZStack(alignment: .leading) {
-                pushedDrawer(width: width, distance: distance)
+                if drawer.visible { pushedDrawer(width: width, distance: distance) }
                 NavigationStack(path: $path) {
                     page(for: rootDestination)
                         .toolbar { drawerToolbar(for: nil) }
@@ -126,34 +127,48 @@ struct LibraryView: View {
                 .anheNavigationStyle()
                 .tint(AnheTheme.accent)
                 .frame(width: geometry.size.width, height: geometry.size.height)
-                .allowsHitTesting(!drawerOpen && drawerTranslation == 0)
-                .accessibilityHidden(drawerOpen || drawerTranslation != 0)
+                .allowsHitTesting(!drawer.visible)
+                .accessibilityHidden(drawer.visible)
                 .overlay {
-                    if drawerOpen || distance > 0 {
-                        Color.black.opacity(width > 0 ? 0.18 * Double(distance / width) : 0)
+                    if drawer.visible {
+                        Color.black.opacity((colorScheme == .dark ? 0.30 : 0.08) * Double(drawer.progress))
                             .ignoresSafeArea(edges: .vertical)
                             .contentShape(Rectangle())
                             .onTapGesture { setDrawerOpen(false) }
-                            .simultaneousGesture(drawerDrag(width: width, opening: false))
-                            .accessibilityHidden(true)
+                            .accessibilityLabel("关闭侧边菜单")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { setDrawerOpen(false) }
                     }
                 }
                 // 整个主页面（含标题栏和迷你播放器）平移，和抽屉共用同一展开距离。
                 .offset(x: distance)
 
-                if !drawerOpen, !activeDestination.isRadioPage, activeDestination.isRootModule {
-                    Color.clear.frame(width: 24).contentShape(Rectangle())
-                        .gesture(drawerDrag(width: width, opening: true))
-                        .accessibilityHidden(true)
-                }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
             .mask { Rectangle().ignoresSafeArea(edges: .vertical) }
             .background(AnheTheme.paper.ignoresSafeArea())
+            // 监听容器而非透明边缘拦截层，让边缘纵向滚动仍交给原列表。
+            .simultaneousGesture(drawerDrag(width: width))
             .transaction { transaction in if reduceMotion { transaction.animation = nil } }
         }
         .fullScreenCover(isPresented: $showNowPlaying) {
             nowPlaying
+        }
+        .sheet(item: Binding(
+            get: { showNowPlaying ? nil : sources.pendingUpdateQueue.first },
+            set: { next in
+                if next == nil, let first = sources.pendingUpdateQueue.first {
+                    sources.dismissUpdatePrompt(first.id)
+                }
+            }
+        )) { alert in
+            SourceUpdateAlertSheet(
+                alert: alert,
+                remainingCount: max(0, sources.pendingUpdateQueue.count - 1)
+            ) {
+                sources.dismissUpdatePrompt(alert.sourceID)
+            }
+            .environmentObject(sources)
         }
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
@@ -163,6 +178,7 @@ struct LibraryView: View {
             if let track = newPlaylistTrack { Text("创建后将加入《\(track.title)》。") }
         }
         .onChange(of: activeDestination) { destination in
+            if drawer.visible { setDrawerOpen(false) }
             // App 内离开电台才停播；进入列表、锁屏或切到后台不走这里的退出分支。
             if !destination.isRadioPage { player.leaveRadio() }
             switch activeDrawerDestination {
@@ -174,6 +190,9 @@ struct LibraryView: View {
         .onChange(of: availableStartPages) { choices in
             if !choices.contains(startupPage) { startupPage = .localMusic }
         }
+        .onChange(of: showNowPlaying) { showing in if showing { setDrawerOpen(false) } }
+        .onChange(of: scenePhase) { phase in if phase != .active { drawer.stop() } }
+        .onDisappear { drawer.stop() }
         .onOpenURL { url in
             guard url.isFileURL else { return }
             setDrawerOpen(false)
@@ -187,6 +206,7 @@ struct LibraryView: View {
             if activeDestination != .sources { path = [.sources] }
         }
         .songBrowsing()
+        .downloadQualitySheet()
     }
 
     @AppStorage(AppStartPage.preferenceKey) private var startupPage: AppStartPage = .localMusic
@@ -357,64 +377,65 @@ struct LibraryView: View {
                 Rectangle().fill(AnheTheme.stroke).frame(width: 0.5).allowsHitTesting(false)
             }
             .offset(x: distance - width)
-            .simultaneousGesture(drawerDrag(width: width, opening: false))
-            .allowsHitTesting(drawerOpen)
-            .accessibilityHidden(!drawerOpen)
+            .allowsHitTesting(drawer.visible)
+            .accessibilityHidden(!drawer.targetOpen)
     }
 
-    private func drawerDrag(width: CGFloat, opening: Bool) -> some Gesture {
-        DragGesture(minimumDistance: 20)
-            .updating($drawerTranslation) { value, translation, transaction in
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                translation = opening ? max(0, value.translation.width) : min(0, value.translation.width)
-                transaction.animation = nil
+    private var drawerGesturesEnabled: Bool {
+        !showNowPlaying && !showCreatePlaylist && !activeDestination.isRadioPage
+            && activeDestination.isRootModule && sources.pendingUpdateQueue.isEmpty
+    }
+
+    private func drawerDrag(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                guard drawerGesturesEnabled else { return }
+                let opening = !drawer.visible
+                guard !opening || value.startLocation.x <= 44 else { return }
+                drawer.drag(value, width: width, opening: opening)
             }
             .onEnded { value in
-                guard width > 0, abs(value.translation.width) > abs(value.translation.height),
-                      (opening ? value.translation.width > 0 : value.translation.width < 0) else { return }
-                let projected = (opening ? 0 : width) + value.predictedEndTranslation.width
-                setDrawerOpen(projected >= width * 0.5)
+                drawer.endDrag(value, width: width, reduceMotion: reduceMotion)
             }
     }
 
     private var drawerPanel: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+        VStack(spacing: 0) {
                 HStack(spacing: 8) {
-                    Text("AnhePlayer").font(AnheTypography.title)
+                    Text("AnhePlayer").font(AnheTypography.section.weight(.bold))
                         .foregroundStyle(AnheTheme.text)
                         .lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityFocused($drawerHeadingFocused)
                     Spacer(minLength: 0)
+                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(AnheTheme.subText)
+                        .padding(5).background(AnheTheme.paper, in: RoundedRectangle(cornerRadius: 6))
                     Button { setDrawerOpen(false) } label: {
                         Label("关闭侧边菜单", systemImage: "xmark").labelStyle(.iconOnly)
                     }
                     .buttonStyle(AnheIconButtonStyle())
                     .foregroundStyle(AnheTheme.subText)
                 }
+                .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 10)
+            ScrollView {
+              VStack(alignment: .leading, spacing: 10) {
                 drawerGroup("在线", expanded: $onlineExpanded, destinations: onlineDrawerDestinations)
                 drawerGroup("本地", expanded: $localExpanded, destinations: [.localMusic, .downloads, .collection(.recent)])
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("资料与应用").font(AnheTypography.section)
-                        .foregroundStyle(AnheTheme.subText)
-                        .padding(.horizontal, 8)
-                        .accessibilityAddTraits(.isHeader)
-                    VStack(spacing: 0) {
-                        drawerItem(.playlists)
-                        drawerItem(.settings)
-                        drawerItem(.about)
-                    }
-                    .padding(.vertical, 4)
-                    .anheCardSurface()
-                }
+                drawerItem(.playlists).padding(.vertical, 4).anheCardSurface()
+              }
+              .padding(.horizontal, 14).padding(.bottom, 12)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-            .padding(.bottom, 24)
+            // iOS 不提供强退应用的假入口；设置/关于与安卓一样固定在底部，列表单独滚动。
+            HStack(spacing: 0) {
+                drawerItem(.settings).frame(maxWidth: .infinity)
+                Rectangle().fill(AnheTheme.stroke).frame(width: 0.5, height: 24)
+                drawerItem(.about).frame(maxWidth: .infinity)
+            }.padding(.vertical, 4).anheCardSurface().padding(.horizontal, 14).padding(.bottom, 12)
         }
         .accessibilityAction(.escape) { setDrawerOpen(false) }
-        .onChange(of: drawerOpen) { open in drawerHeadingFocused = open }
+        .onAppear { drawerHeadingFocused = drawer.targetOpen }
+        .onChange(of: drawer.targetOpen) { open in drawerHeadingFocused = open }
     }
 
     private func drawerGroup(_ title: String, expanded: Binding<Bool>, destinations: [Destination]) -> some View {
@@ -458,6 +479,10 @@ struct LibraryView: View {
             .frame(minHeight: AppLayout.drawerRowHeight)
             .background(selected ? AnheTheme.accentSurface : Color.clear,
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(selected ? AnheTheme.accent.opacity(0.35) : Color.clear, lineWidth: 0.5)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(AnheButtonStyle(kind: .plain))
@@ -475,11 +500,10 @@ struct LibraryView: View {
     }
 
     private func setDrawerOpen(_ open: Bool) {
-        guard drawerOpen != open else { return }
         if open {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { drawerOpen = open }
+        drawer.setOpen(open, reduceMotion: reduceMotion)
     }
 
     private func selectFromDrawer(_ destination: Destination) {
@@ -526,6 +550,7 @@ struct PlaybackSettingsView: View {
     @EnvironmentObject private var player: Player
     @AppStorage(Player.radioReconnectKey) private var radioReconnect = true
     @AppStorage(LyricsFontSize.preferenceKey) private var lyricsFontSize = LyricsFontSize.defaultValue
+    @AppStorage(LyricsLineSpacing.preferenceKey) private var lyricsLineSpacing = LyricsLineSpacing.defaultValue
     @ScaledMetric(relativeTo: .title2) private var lyricSampleSize: CGFloat = 22
     @State private var showMixingError = false
 
@@ -547,8 +572,10 @@ struct PlaybackSettingsView: View {
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             Section("歌词显示") {
                 LyricsFontSizeControl(size: $lyricsFontSize)
-                Text("歌词字号预览")
+                LyricsLineSpacingControl(spacing: $lyricsLineSpacing)
+                Text("歌词排版预览\n跟随歌声，慢慢相伴")
                     .font(.system(size: lyricSampleSize * CGFloat(LyricsFontSize.clamped(lyricsFontSize)) / CGFloat(LyricsFontSize.defaultValue)))
+                    .lineSpacing(CGFloat(LyricsLineSpacing.clamped(lyricsLineSpacing)))
             }
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             Section {
@@ -621,6 +648,7 @@ struct TrackActions: View {
     @EnvironmentObject private var listening: ListeningLibrary
     @EnvironmentObject private var playlists: LocalPlaylists
     @EnvironmentObject private var downloads: OfflineDownloads
+    @Environment(\.downloadQualityHost) private var downloadHost
     let track: Track
     let createPlaylist: (Track) -> Void
 
@@ -639,7 +667,7 @@ struct TrackActions: View {
                     .disabled(job.cancelling)
             } else {
                 let title = downloads.job != nil ? "请等当前歌曲下载结束" : (downloads.failure?.track.id == track.id ? "重新下载" : "下载歌曲")
-                Button { downloads.start(track) } label: { Label(title, systemImage: "arrow.down.circle") }
+                Button { downloads.begin(track, hostID: downloadHost) } label: { Label(title, systemImage: "arrow.down.circle") }
                     .disabled(!downloads.canStart)
             }
         }
@@ -785,6 +813,8 @@ private struct SourcesView: View {
     @EnvironmentObject var sources: SourceLibrary
     @Binding var incomingSource: URL?
     @State private var choosing = false
+    @State private var replaceTargetID: UUID?
+    @State private var inspectingUpdateAlert: SourceLibrary.UpdateAlert?
     @State private var showLinkPrompt = false
     @State private var linkAddress = ""
     @State private var confirmRemove = false
@@ -797,6 +827,7 @@ private struct SourcesView: View {
                 if let feedback = sources.feedback {
                     switch feedback {
                     case .imported: Label("音源已导入并启用", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .replaced: Label("音源已替换为新版本", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     case .switched: Label("已切换音源", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     case .failure(let message): Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
                     }
@@ -824,29 +855,51 @@ private struct SourcesView: View {
             if !sources.savedSources.isEmpty {
                 Section {
                     ForEach(sources.savedSources) { source in
-                        Button {
-                            guard sources.activeID != source.id else { return }
-                            Task { await sources.select(source.id) }
-                        } label: {
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text(source.name).font(AnheTypography.main).foregroundStyle(AnheTheme.text)
-                                    if !source.version.isEmpty {
-                                        Text(source.version).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        HStack(spacing: 10) {
+                            Button {
+                                guard sources.activeID != source.id else { return }
+                                Task { await sources.select(source.id) }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(source.name).font(AnheTypography.main).foregroundStyle(AnheTheme.text)
+                                        if !source.version.isEmpty {
+                                            Text(source.version).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    if sources.activeID == source.id {
+                                        Label("使用中", systemImage: "checkmark.circle.fill").font(AnheTypography.sub).foregroundStyle(.green)
+                                    } else {
+                                        Text("切换").font(AnheTypography.sub).foregroundStyle(AnheTheme.accent)
                                     }
                                 }
-                                Spacer(minLength: 8)
-                                if sources.activeID == source.id {
-                                    Label("使用中", systemImage: "checkmark.circle.fill").font(AnheTypography.sub).foregroundStyle(.green)
-                                } else {
-                                    Text("切换").font(AnheTypography.sub).foregroundStyle(AnheTheme.accent)
-                                }
+                                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .buttonStyle(AnheButtonStyle(kind: .plain))
+                            .accessibilityAddTraits(sources.activeID == source.id ? .isSelected : [])
+
+                            if let alert = sources.updateAlerts[source.id] {
+                                Button {
+                                    inspectingUpdateAlert = alert
+                                } label: {
+                                    Label("更新", systemImage: "arrow.up.circle.fill")
+                                        .font(AnheTypography.sub)
+                                        .foregroundStyle(AnheTheme.accent)
+                                }
+                                .buttonStyle(AnheButtonStyle(kind: .plain))
+                            }
+
+                            Button {
+                                replaceTargetID = source.id
+                            } label: {
+                                Text("替换")
+                                    .font(AnheTypography.sub)
+                                    .foregroundStyle(AnheTheme.subText)
+                            }
+                            .buttonStyle(AnheButtonStyle(kind: .plain))
                         }
-                        .buttonStyle(AnheButtonStyle(kind: .plain))
-                        .accessibilityAddTraits(sources.activeID == source.id ? .isSelected : [])
                         .swipeActions(allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 pendingRemoval = source; confirmRemove = true
@@ -874,7 +927,7 @@ private struct SourcesView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(AnheButtonStyle(kind: .plain))
-            } header: { Text("导入音源") } footer: { Text("最多保存 8 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。播放需当前音源支持所选平台。") }
+            } header: { Text("导入音源") } footer: { Text("最多保存 20 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。播放需当前音源支持所选平台。") }
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 .disabled(sources.busy || sources.unreadableStore)
             Section {
@@ -918,6 +971,24 @@ private struct SourcesView: View {
                 choosing = false
                 if let url { importFile(url) }
             }
+        }
+        .sheet(item: Binding(
+            get: { replaceTargetID.map { IdentifiableUUID(id: $0) } },
+            set: { if $0 == nil { replaceTargetID = nil } }
+        )) { target in
+            SourceFilePicker { url in
+                let targetID = target.id
+                replaceTargetID = nil
+                if let url {
+                    Task { _ = await sources.replaceFile(url, targetID: targetID) }
+                }
+            }
+        }
+        .sheet(item: $inspectingUpdateAlert) { alert in
+            SourceUpdateAlertSheet(alert: alert) {
+                inspectingUpdateAlert = nil
+            }
+            .environmentObject(sources)
         }
         .alert("从链接导入", isPresented: $showLinkPrompt) {
             TextField("https://", text: $linkAddress)
@@ -980,5 +1051,145 @@ private struct SourceFilePicker: UIViewControllerRepresentable {
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onSelection(nil) }
+    }
+}
+
+private struct IdentifiableUUID: Identifiable {
+    let id: UUID
+}
+
+private struct SourceUpdateAlertSheet: View {
+    @EnvironmentObject private var sources: SourceLibrary
+    @Environment(\.openURL) private var openURL
+    let alert: SourceLibrary.UpdateAlert
+    var remainingCount: Int = 0
+    let onDismiss: () -> Void
+
+    @State private var choosingFile = false
+    @State private var replacing = false
+    @State private var dismissChecked = false
+    @State private var copiedLink = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if !alert.currentVersion.isEmpty || remainingCount > 0 {
+                        let parts = [
+                            alert.currentVersion.isEmpty ? nil : "当前版本 \(alert.currentVersion)",
+                            remainingCount > 0 ? "还有 \(remainingCount) 个音源待查看" : nil
+                        ].compactMap { $0 }
+                        Text(parts.joined(separator: " · "))
+                            .font(AnheTypography.sub)
+                            .foregroundStyle(AnheTheme.subText)
+                    }
+                    Text(alert.log)
+                        .font(AnheTypography.main)
+                        .foregroundStyle(AnheTheme.text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("「\(alert.sourceName)」发现新版本")
+                }
+
+                if let url = alert.updateURL {
+                    Section {
+                        Text(url.absoluteString)
+                            .font(AnheTypography.sub)
+                            .foregroundStyle(AnheTheme.accent)
+                            .textSelection(.enabled)
+                        Button {
+                            openURL(url)
+                        } label: {
+                            Label("前往下载", systemImage: "safari")
+                                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(AnheButtonStyle(kind: .plain))
+                        Button {
+                            UIPasteboard.general.string = url.absoluteString
+                            copiedLink = true
+                        } label: {
+                            Label(copiedLink ? "已复制下载链接" : "复制下载链接", systemImage: "doc.on.doc")
+                                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(AnheButtonStyle(kind: .plain))
+                    } header: {
+                        Text("下载地址")
+                    } footer: {
+                        Text("在浏览器下载最新版 .js 脚本后，点击下方「选择文件替换」即可原位更新。")
+                    }
+                }
+
+                Section {
+                    Button {
+                        choosingFile = true
+                    } label: {
+                        HStack {
+                            Label("选择文件替换", systemImage: "folder")
+                            Spacer()
+                            if replacing { ProgressView() }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(AnheButtonStyle(kind: .plain))
+                    .disabled(replacing)
+
+                    Toggle("不再提示此次更新", isOn: Binding(
+                        get: { dismissChecked },
+                        set: { next in
+                            dismissChecked = next
+                            sources.setUpdateAlertDismissed(alert, dismissed: next)
+                        }
+                    ))
+                    .disabled(replacing)
+                } footer: {
+                    if let errorMessage {
+                        Text(errorMessage).foregroundStyle(.red)
+                    } else if alert.updateURL == nil {
+                        Text("请自行获取最新版 .js 脚本后，选择本地文件完成原位替换。")
+                    }
+                }
+            }
+            .anheSettingsListStyle()
+            .navigationTitle("音源更新提示")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭", action: onDismiss).disabled(replacing)
+                }
+            }
+            .onAppear {
+                dismissChecked = sources.isUpdateAlertDismissed(alert)
+                copiedLink = false
+                errorMessage = nil
+            }
+            .onChange(of: alert.id) { _ in
+                dismissChecked = sources.isUpdateAlertDismissed(alert)
+                copiedLink = false
+                errorMessage = nil
+            }
+            .sheet(isPresented: $choosingFile) {
+                SourceFilePicker { url in
+                    choosingFile = false
+                    guard let url else { return }
+                    replacing = true
+                    errorMessage = nil
+                    Task {
+                        let result = await sources.replaceFile(url, targetID: alert.sourceID)
+                        replacing = false
+                        switch result {
+                        case .success:
+                            onDismiss()
+                        case .failure(let issue):
+                            errorMessage = issue.message
+                        }
+                    }
+                }
+            }
+        }
     }
 }

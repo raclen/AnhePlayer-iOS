@@ -1,5 +1,7 @@
 import AVFoundation
+import AudioToolbox
 import Combine
+import CoreMedia
 import CryptoKit
 import Darwin
 import Foundation
@@ -9,6 +11,7 @@ struct OfflineDownload: Codable, Identifiable {
     let format: LocalSong.Format
     let byteCount: Int64
     let savedAt: Date
+    var qualityResult: DownloadQualityResult? = nil
     var id: String { track.id }
 }
 
@@ -85,6 +88,7 @@ struct OfflineDownloadFiles: Sendable {
     }
 
     func stage(_ track: Track, from url: URL, using session: URLSession = OfflineDownloadFiles.transport,
+               resolution: DownloadResolution? = nil,
                progress: @Sendable (Progress) async -> Void = { _ in }) async throws -> Staged {
         guard Self.canDownload(track), let key = Self.storageKey(track) else { throw PlayerIssue("此曲目不支持下载。") }
         guard Web.secureURL(url.absoluteString) != nil else { throw PlayerIssue("只支持 HTTPS 音频下载。") }
@@ -108,9 +112,11 @@ struct OfflineDownloadFiles: Sendable {
         let (format, count) = try await transfer(url, to: payload, using: session, progress: progress)
         let file = media(in: stage, format: format)
         try fm.moveItem(at: payload, to: file)
-        try await Self.validateAudio(file, expectedSeconds: track.seconds)
+        let audio = try await Self.validateAudio(file, expectedSeconds: track.seconds, format: format)
         try Task.checkCancellation()
-        let record = OfflineDownload(track: track, format: format, byteCount: count, savedAt: .now)
+        let result = DownloadQualityResult(requestedQuality: resolution?.requestedQuality, attemptedQuality: resolution?.attemptedQuality,
+                                           resolvedQuality: resolution?.resolvedQuality, audio: audio)
+        let record = OfflineDownload(track: track, format: format, byteCount: count, savedAt: .now, qualityResult: result)
         let data = try JSONEncoder().encode(record)
         guard data.count <= Self.maximumRecordSize else { throw PlayerIssue("歌曲元数据过大，未保存。") }
         try data.write(to: stage.appendingPathComponent("song.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -191,7 +197,8 @@ struct OfflineDownloadFiles: Sendable {
         try fm.removeItem(at: audio); try fm.moveItem(at: output, to: audio)
         audio.removeAllCachedResourceValues()
         try await Self.validateAudio(audio, expectedSeconds: original.record.track.seconds)
-        let record = OfflineDownload(track: original.record.track, format: .mp3, byteCount: count, savedAt: original.record.savedAt)
+        let record = OfflineDownload(track: original.record.track, format: .mp3, byteCount: count, savedAt: original.record.savedAt,
+                                     qualityResult: original.record.qualityResult)
         let data = try JSONEncoder().encode(record)
         guard data.count <= Self.maximumRecordSize else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: stage.appendingPathComponent("song.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -296,14 +303,16 @@ struct OfflineDownloadFiles: Sendable {
         throw invalidAudio
     }
 
-    private static func validateAudio(_ url: URL, expectedSeconds: Int) async throws {
+    @discardableResult private static func validateAudio(_ url: URL, expectedSeconds: Int,
+                                                        format: LocalSong.Format = .mp3) async throws -> DownloadAudioProperties {
         let asset = LocalMusicFiles.asset(at: url)
         let seconds: Double
+        let audio: [AVAssetTrack]
         do {
             let playable = try await asset.load(.isPlayable)
             let protected = try await asset.load(.hasProtectedContent)
             seconds = try await asset.load(.duration).seconds
-            let audio = try await asset.loadTracks(withMediaType: .audio)
+            audio = try await asset.loadTracks(withMediaType: .audio)
             let video = try await asset.loadTracks(withMediaType: .video)
             guard playable, !protected, seconds.isFinite, seconds > 0, !audio.isEmpty, video.isEmpty else { throw invalidAudio }
         } catch {
@@ -314,6 +323,28 @@ struct OfflineDownloadFiles: Sendable {
         if expectedSeconds > 0, seconds < Double(expectedSeconds) - max(3, Double(expectedSeconds) * 0.05) {
             throw PlayerIssue("音频明显短于目录时长，可能只有试听片段，未保存。")
         }
+        var properties = DownloadAudioProperties(format: format.rawValue,
+                                                  lossless: format == .flac ? true : format == .mp3 ? false : nil)
+        // 可选测量失败不阻断有效音频；不由请求档位、扩展名或文件大小推断码率/位深。
+        if let track = audio.first {
+            if let rate = try? await track.load(.estimatedDataRate), rate.isFinite, rate > 0, rate <= 100_000_000 {
+                properties.bitRate = Int(rate.rounded())
+            }
+            if let descriptions = try? await track.load(.formatDescriptions), let description = descriptions.first,
+               let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee {
+                if stream.mSampleRate.isFinite, (1...768_000).contains(stream.mSampleRate) {
+                    properties.sampleRate = Int(stream.mSampleRate.rounded())
+                }
+                if (1...64).contains(stream.mBitsPerChannel) { properties.bitDepth = Int(stream.mBitsPerChannel) }
+                if stream.mFormatID == kAudioFormatAppleLossless || stream.mFormatID == kAudioFormatFLAC {
+                    properties.lossless = true
+                } else if stream.mFormatID == kAudioFormatMPEG4AAC || stream.mFormatID == kAudioFormatMPEGLayer3 {
+                    properties.lossless = false
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return properties
     }
 
     private static func storageKey(_ track: Track) -> String? {
@@ -385,15 +416,23 @@ final class OfflineDownloads: ObservableObject {
         var progress: OfflineDownloadFiles.Progress?
         var savingPresentation = false
         var cancelling = false
+        var requestedQuality: PlaybackQuality? = nil
     }
     struct Failure {
         let track: Track
         let message: String
+        var requestedQuality: PlaybackQuality? = nil
+    }
+    struct Result {
+        let track: Track
+        let quality: DownloadQualityResult
     }
 
     @Published private(set) var items: [OfflineDownloadFiles.Item] = []
     @Published private(set) var job: Job?
     @Published private(set) var failure: Failure?
+    @Published private(set) var selection: DownloadQualitySelection?
+    @Published private(set) var result: Result?
     @Published private(set) var presentationMessage: String?
     @Published private(set) var presentationVersions: [String: UUID] = [:]
     @Published private(set) var loading = false
@@ -401,6 +440,9 @@ final class OfflineDownloads: ObservableObject {
     @Published private(set) var unreadable = 0
     @Published private var loaded = false
     private var task: Task<Void, Never>?
+    private var selectionLease: SourceLibrary.SourceLease?
+    private var selectionPreference: PlaybackQuality?
+    private var pendingSelectionHost: UUID?
     private let sources: SourceLibrary
     private let session: URLSession
     private let presentationTransport: SongPresentationTransport
@@ -428,46 +470,130 @@ final class OfflineDownloads: ObservableObject {
 
     func item(for track: Track) -> OfflineDownloadFiles.Item? { items.first { $0.id == track.id } }
 
-    @discardableResult func start(_ track: Track) -> Bool {
+    // 新入口：只做已有元数据和脚本能力的计划；未知档位在同一任务里直接下载。
+    @discardableResult func begin(_ track: Track, hostID: UUID? = nil) -> Bool {
+        if failure?.track.id == track.id, let requested = failure?.requestedQuality {
+            return start(track, quality: requested)
+        }
         guard canStart, item(for: track) == nil, OfflineDownloadFiles.canDownload(track) else { return false }
-        let active = Job(track: track), id = active.id, quality = sources.downloadQuality
         guard let lease = sources.reserveLease() else { return false }
-        job = active
-        AppDiagnostics.shared.record(.downloads, .start)
-        failure = nil
-        presentationMessage = nil
-        task = Task { [weak self] in
-            guard let self else { return }
-            defer { self.sources.release(lease); self.task = nil; self.job = nil }
+        let active = Job(track: track), preference = sources.downloadQuality
+        prepare(active)
+        pendingSelectionHost = hostID
+        task = Task { [weak self, sources = self.sources] in
+            guard let self else { sources.release(lease); return }
+            var awaitingSelection = false
+            defer {
+                if awaitingSelection { self.task = nil }
+                else { self.finish(active.id, lease: lease) }
+            }
             do {
                 try Task.checkCancellation()
-                let staged = try await self.stageRefreshingOnce(track, quality: quality, lease: lease, jobID: id)
-                defer { self.files.discard(staged) }
-                let item = try self.files.commit(staged)
-                self.items.insert(item, at: 0)
-                AppDiagnostics.shared.record(.downloads, .success)
-                self.job?.savingPresentation = true
-                await self.savePresentation(for: track)
-            } catch {
-                if Task.isCancelled {
-                    AppDiagnostics.shared.record(.downloads, .cancelled)
+                let plan = try await self.sources.downloadPlan(for: track, lease: lease)
+                try Task.checkCancellation()
+                if plan.requiresSelection {
+                    self.selectionLease = lease; self.selectionPreference = preference
+                    self.selection = DownloadQualitySelection(id: active.id, track: track, plan: plan, hostID: hostID)
+                    awaitingSelection = true
                 } else {
-                    AppDiagnostics.shared.record(.downloads, .failure)
-                    self.failure = Failure(track: track, message: (error as? PlayerIssue)?.message ?? "下载失败，请检查网络及设备剩余空间后重试。")
+                    self.pendingSelectionHost = nil
+                    try await self.download(active, preference: preference, lease: lease)
                 }
-            }
+            } catch { self.report(error, for: active) }
         }
         return true
     }
 
-    private func stageRefreshingOnce(_ track: Track, quality: PlaybackQuality, lease: SourceLibrary.SourceLease,
+    // 保留旧单曲入口；重试即使从旧按钮发起，也不会丢失上次明确选择。
+    @discardableResult func start(_ track: Track, quality: PlaybackQuality? = nil) -> Bool {
+        guard canStart, item(for: track) == nil, OfflineDownloadFiles.canDownload(track),
+              let lease = sources.reserveLease() else { return false }
+        let requested = quality ?? (failure?.track.id == track.id ? failure?.requestedQuality : nil)
+        let active = Job(track: track, requestedQuality: requested), preference = sources.downloadQuality
+        prepare(active)
+        launch(active, preference: preference, lease: lease)
+        return true
+    }
+
+    @discardableResult func start(_ selection: DownloadQualitySelection, quality: PlaybackQuality) -> Bool {
+        guard self.selection?.id == selection.id, self.selection?.plan.contains(quality) == true,
+              var active = job, active.id == selection.id, !active.cancelling,
+              let lease = selectionLease, let preference = selectionPreference else { return false }
+        active.requestedQuality = quality; job = active
+        self.selection = nil; selectionLease = nil; selectionPreference = nil; pendingSelectionHost = nil
+        launch(active, preference: preference, lease: lease)
+        return true
+    }
+
+    @discardableResult func retry() -> Bool {
+        guard let failure else { return false }
+        return start(failure.track, quality: failure.requestedQuality)
+    }
+
+    func cancelSelection(_ id: UUID) {
+        guard selection?.id == id, let lease = selectionLease else { return }
+        selection = nil; selectionLease = nil; selectionPreference = nil; pendingSelectionHost = nil
+        AppDiagnostics.shared.record(.downloads, .cancelled)
+        finish(id, lease: lease)
+    }
+
+    func cancelSelectionPresentation(_ hostID: UUID) {
+        guard pendingSelectionHost == hostID else { return }
+        if let selection { cancelSelection(selection.id) }
+        else if let job { cancel(job.id) }
+    }
+
+    private func prepare(_ active: Job) {
+        job = active; failure = nil; result = nil; presentationMessage = nil; pendingSelectionHost = nil
+        AppDiagnostics.shared.record(.downloads, .start)
+    }
+
+    private func finish(_ id: UUID, lease: SourceLibrary.SourceLease) {
+        sources.release(lease)
+        guard job?.id == id else { return }
+        task = nil; job = nil; pendingSelectionHost = nil
+    }
+
+    private func launch(_ active: Job, preference: PlaybackQuality, lease: SourceLibrary.SourceLease) {
+        task = Task { [weak self, sources = self.sources] in
+            guard let self else { sources.release(lease); return }
+            defer { self.finish(active.id, lease: lease) }
+            do { try await self.download(active, preference: preference, lease: lease) }
+            catch { self.report(error, for: active) }
+        }
+    }
+
+    private func download(_ active: Job, preference: PlaybackQuality, lease: SourceLibrary.SourceLease) async throws {
+        let staged = try await stageRefreshingOnce(active.track, quality: active.requestedQuality,
+                                                   preference: preference, lease: lease, jobID: active.id)
+        defer { files.discard(staged) }
+        let item = try files.commit(staged)
+        items.insert(item, at: 0)
+        if let quality = item.record.qualityResult { result = Result(track: active.track, quality: quality) }
+        AppDiagnostics.shared.record(.downloads, .success)
+        job?.savingPresentation = true
+        await savePresentation(for: active.track)
+    }
+
+    private func report(_ error: Error, for active: Job) {
+        guard job?.id == active.id else { return }
+        if Task.isCancelled { AppDiagnostics.shared.record(.downloads, .cancelled) }
+        else {
+            AppDiagnostics.shared.record(.downloads, .failure)
+            failure = Failure(track: active.track, message: (error as? PlayerIssue)?.message ?? "下载失败，请检查网络及设备剩余空间后重试。",
+                              requestedQuality: active.requestedQuality)
+        }
+    }
+
+    private func stageRefreshingOnce(_ track: Track, quality: PlaybackQuality?, preference: PlaybackQuality, lease: SourceLibrary.SourceLease,
                                      jobID: UUID) async throws -> OfflineDownloadFiles.Staged {
         for attempt in 0..<2 {
             try Task.checkCancellation()
-            let address = try await sources.downloadAddress(for: track, quality: quality, lease: lease)
+            let resolution = try await sources.downloadResolution(for: track, requestedQuality: quality,
+                                                                   preferredQuality: preference, lease: lease)
             try Task.checkCancellation()
             do {
-                return try await files.stage(track, from: address.url, using: session) { [weak self] progress in
+                return try await files.stage(track, from: resolution.address.url, using: session, resolution: resolution) { [weak self] progress in
                     await self?.update(progress, for: jobID)
                 }
             } catch is ExpiredAudioLink {
@@ -525,11 +651,13 @@ final class OfflineDownloads: ObservableObject {
 
     func cancel(_ id: UUID) {
         guard job?.id == id else { return }
+        if selection?.id == id { cancelSelection(id); return }
         job?.cancelling = true
         task?.cancel()
     }
 
     func dismissFailure() { failure = nil }
+    func dismissResult() { result = nil }
 
     func remove(_ item: OfflineDownloadFiles.Item) {
         guard !loading, job?.track.id != item.id else { return }

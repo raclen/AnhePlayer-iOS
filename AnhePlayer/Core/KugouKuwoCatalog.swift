@@ -162,7 +162,10 @@ enum KugouKuwoCatalog {
         let info = MusicInfo(id: "\(source)_\(id)", songmid: id, name: title, singer: artist, source: source,
                              interval: String(format: "%02d:%02d", duration / 60, duration % 60),
                              meta: .init(songId: id, albumName: album, albumId: albumID, qualitys: qualities,
-                                         _qualitys: qualityInfo, picUrl: cover?.absoluteString), hash: platform == .kugou ? id : nil)
+                                         _qualitys: qualityInfo, picUrl: cover?.absoluteString,
+                                         downloadQualitySynthetic: platform == .kugou ||
+                                            (text(row, "N_MINFO", "MINFO", "nMinfo", "minfo") ?? "").range(of: #"(?:^|[,;])bitrate:(?:128|320|2000|4000|20900|22000)(?:[,;]|$)"#, options: .regularExpression) == nil ? true : nil),
+                             hash: platform == .kugou ? id : nil)
         return Track(source: source, sourceId: id, title: title, artist: artist, seconds: duration, sourceData: info)
     }
 

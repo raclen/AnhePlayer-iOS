@@ -32,7 +32,7 @@ struct OfflineDownloadsView: View {
                 Section("下载失败") {
                     trackLabel(failure.track)
                     Text(failure.message).font(.caption).foregroundStyle(.secondary)
-                    Button { downloads.start(failure.track) } label: { Label("重新下载", systemImage: "arrow.clockwise") }
+                    Button { downloads.retry() } label: { Label("重新下载", systemImage: "arrow.clockwise") }
                         .disabled(!downloads.canStart)
                     Button("关闭提示", role: .cancel) { downloads.dismissFailure() }
                 }
@@ -40,6 +40,13 @@ struct OfflineDownloadsView: View {
             if let message = downloads.presentationMessage {
                 Section("离线歌词与封面") {
                     Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let result = downloads.result {
+                Section("音频下载完成") {
+                    Text(result.track.title).font(.headline)
+                    DownloadQualityResultView(result: result.quality)
+                    Button("关闭提示") { downloads.dismissResult() }
                 }
             }
             Section {
@@ -135,6 +142,7 @@ struct OfflineDownloadsView: View {
             trackLabel(record.track)
             Text(item.available ? "\(platform) · \(record.format.rawValue.uppercased()) · \(sizeLabel(record.byteCount))" : "副本不可用，请移除后重新下载")
                 .font(.caption2).foregroundStyle(.secondary)
+            if let quality = record.qualityResult { DownloadQualityResultView(result: quality) }
         }.contentShape(Rectangle())
     }
 

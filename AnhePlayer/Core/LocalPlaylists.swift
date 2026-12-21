@@ -15,6 +15,8 @@ struct OnlinePlaylistFavorite: Codable, Identifiable, Equatable {
     var creator: String
     var songCount: Int?
     var artwork: String?
+    // 旧收藏缺失此字段时按 0 导出，不在每次同步时生成新时间导致反复冲突。
+    var bookmarkedAt: Int64? = nil
 
     var id: String { "\(platform.rawValue)_\(sourceID)" }
     var artworkURL: URL? {
@@ -80,6 +82,22 @@ final class OnlinePlaylistFavorites: ObservableObject {
         items.contains { $0.platform == item.platform && $0.sourceID == item.sourceID }
     }
 
+    func companionFavorites() throws -> [OnlinePlaylistFavorite] {
+        try readIfNeeded()
+        return items
+    }
+
+    func prepareCompanionWrite(_ values: [OnlinePlaylistFavorite]) throws -> WebDAVLocalWrite? {
+        try readIfNeeded()
+        guard values.count <= Self.limit, Set(values.map(\.id)).count == values.count else {
+            throw PlayerIssue("在线歌单同步数据格式无效或超过 500 张。")
+        }
+        guard values != items else { return nil }
+        return try WebDAVLocalWrite(url: location(), data: JSONEncoder().encode(values)) {
+            self.items = values; self.problem = nil
+        }
+    }
+
     @discardableResult
     func toggle(_ item: PlaylistSearch.Item, artwork: String? = nil) -> Bool {
         let artwork = artwork.flatMap { value -> String? in
@@ -92,7 +110,8 @@ final class OnlinePlaylistFavorites: ObservableObject {
         return edit {
             guard $0.count < Self.limit else { throw PlayerIssue("收藏的在线歌单最多保存 500 个。") }
             $0.append(.init(platform: item.platform, sourceID: item.sourceID, title: item.title,
-                            creator: item.creator, songCount: item.songCount, artwork: artwork))
+                            creator: item.creator, songCount: item.songCount, artwork: artwork,
+                            bookmarkedAt: WebDAVCompanion.milliseconds()))
         }
     }
 

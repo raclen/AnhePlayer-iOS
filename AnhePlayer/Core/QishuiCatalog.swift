@@ -64,6 +64,84 @@ actor QishuiCatalog {
         throw PlayerIssue("汽水搜索暂不可用，请稍后重试。")
     }
 
+    func searchArtists(_ query: String, offset: Int) async throws -> ArtistSearch.Page {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty, keyword.count <= 160 else { throw PlayerIssue("请输入有效的歌手名称。") }
+        try Self.validateArtistOffset(offset)
+        let searchID = UUID().uuidString.lowercased()
+        let body: [String: Any] = [
+            "q": keyword, "cursor": String(offset), "search_id": searchID, "from_search_id": searchID,
+            "search_method": "input", "search_type": "artist", "search_scene": "normal", "scene_name": "search",
+            "ab_param": "", "last_viewed_media": [String: String](), "common_params": [String: String]()
+        ]
+        return try await directory(body: body, path: "/search/") { try Self.parseArtists($0, offset: offset) }
+    }
+
+    func artistTracks(_ artistID: String, offset: Int) async throws -> CatalogPage {
+        try Self.validateArtistOffset(offset)
+        guard (1...32).contains(artistID.utf8.count), artistID.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            throw PlayerIssue("汽水歌手编号无效。")
+        }
+        return try await directory(body: ["artist_id": artistID, "cursor": String(offset), "count": 30],
+                                   path: "/artist/tracks/") { try Self.parseArtistTracks($0, offset: offset) }
+    }
+
+    private static func validateArtistOffset(_ offset: Int) throws {
+        guard (0...1500).contains(offset) else { throw PlayerIssue("汽水歌手目录页码超出范围。") }
+    }
+
+    private func directory<Output>(body: [String: Any], path: String, parse: (Data) throws -> Output) async throws -> Output {
+        let payload = try JSONSerialization.data(withJSONObject: body)
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            let current = try await currentToken()
+            try Task.checkCancellation()
+            do {
+                let data = try await call(request(body: payload, accessToken: current.value, path: path))
+                return try parse(data)
+            }
+            catch let failure as QishuiBusinessError where failure.code == Self.expiredCode {
+                if token?.generation == current.generation { token = nil }
+                if attempt == 1 { throw failure.issue }
+            } catch let failure as QishuiBusinessError { throw failure.issue }
+        }
+        throw PlayerIssue("汽水歌手目录暂不可用，请稍后重试。")
+    }
+
+    static func parseArtists(_ data: Data, offset: Int) throws -> ArtistSearch.Page {
+        try validateArtistOffset(offset)
+        let response: QishuiResponse<QishuiArtistResults> = try decode(data)
+        guard let groups = response.data?.resultGroups, groups.allSatisfy({ !$0.id.isEmpty }) else {
+            throw PlayerIssue("汽水歌手目录缺少结果列表。")
+        }
+        guard let group = groups.first(where: { $0.id == "artists" }) else { return .init(items: [], nextOffset: nil) }
+        guard let rows = group.hits, rows.count <= 100 else { throw PlayerIssue("汽水歌手列表格式异常。") }
+        var seen = Set<String>()
+        let items: [ArtistSearch.Item] = rows.compactMap { row in
+            let base = row.entity.artist.baseInfo
+            let name = MusicText.display(base.fullDisplayName ?? base.name ?? "")
+            guard !name.isEmpty, seen.insert(base.id.value).inserted else { return nil }
+            return .init(platform: .qishui, artistID: base.id.value, name: name, artwork: base.urlAvatar?.url,
+                         songCount: (base.countTracks?.value).flatMap { $0 > 0 && $0 <= Int64(Int32.max) ? Int($0) : nil },
+                         albumCount: (base.countAlbums?.value).flatMap { $0 > 0 && $0 <= Int64(Int32.max) ? Int($0) : nil })
+        }
+        let next = offset + rows.count
+        return .init(items: items, nextOffset: group.hasMore?.value == true && !rows.isEmpty && next <= 1500 ? next : nil)
+    }
+
+    static func parseArtistTracks(_ data: Data, offset: Int) throws -> CatalogPage {
+        try validateArtistOffset(offset)
+        let response: QishuiResponse<QishuiArtistTracks> = try decode(data)
+        guard let payload = response.data, payload.tracks.count <= 100 else { throw PlayerIssue("汽水歌手曲目列表格式异常。") }
+        var seen = Set<String>()
+        let tracks = payload.tracks.compactMap { song -> Track? in
+            guard let track = try? song.mapped(), seen.insert(track.id).inserted else { return nil }
+            return track
+        }
+        let next = offset + payload.tracks.count
+        return .init(tracks: tracks, nextOffset: payload.hasMore?.value == true && !payload.tracks.isEmpty && next <= 1500 ? next : nil)
+    }
+
     private func currentToken() async throws -> Token {
         if let token, token.expiresAt > now() { return token }
         if let tokenRequest { return try await tokenRequest.value }
@@ -93,12 +171,12 @@ actor QishuiCatalog {
         return try await task.value
     }
 
-    private func request(body: Data? = nil, accessToken: String? = nil) -> URLRequest {
+    private func request(body: Data? = nil, accessToken: String? = nil, path: String = "/search/") -> URLRequest {
         let isSearch = body != nil
         var parts = URLComponents()
         parts.scheme = "https"
         parts.host = isSearch ? "open.douyin.com" : "open.qishui.com"
-        parts.path = "/api/luna/v1/platform" + (isSearch ? "/search/" : "/client/token/get/")
+        parts.path = "/api/luna/v1/platform" + (isSearch ? path : "/client/token/get/")
         var params = Self.commonParameters
         params["device_id"] = deviceID; params["did"] = deviceID; params["iid"] = deviceID
         params["vehicle_id"] = "qishui-\(deviceID)"
@@ -127,6 +205,7 @@ actor QishuiCatalog {
         }
         try Task.checkCancellation()
         guard (200..<300).contains(result.1) else { throw PlayerIssue("汽水搜索请求失败（HTTP \(result.1)）。") }
+        guard result.0.count <= 4 * 1024 * 1024 else { throw PlayerIssue("汽水目录响应过大，请稍后重试。") }
         return result.0
     }
 
@@ -191,6 +270,50 @@ private struct QishuiBusinessError: Error {
 
 private struct QishuiStatus: Decodable { let errorCode: QishuiInteger? }
 
+private struct QishuiFlag: Decodable {
+    let value: Bool
+    init(from decoder: Decoder) throws {
+        let values = try decoder.singleValueContainer()
+        if let flag = try? values.decode(Bool.self) { value = flag }
+        else if let text = try? values.decode(String.self), text == "true" || text == "false" { value = text == "true" }
+        else { throw DecodingError.dataCorruptedError(in: values, debugDescription: "目录分页标记无效") }
+    }
+}
+
+private struct QishuiArtistResults: Decodable {
+    struct Group: Decodable {
+        let id: String
+        let hits: [Hit]?
+        let hasMore: QishuiFlag?
+        private enum CodingKeys: String, CodingKey { case id, data, hasMore }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(String.self, forKey: .id)
+            hits = id == "artists" ? try values.decodeIfPresent([Hit].self, forKey: .data) : nil
+            hasMore = id == "artists" ? try values.decodeIfPresent(QishuiFlag.self, forKey: .hasMore) : nil
+        }
+    }
+    struct Hit: Decodable {
+        struct Entity: Decodable { let artist: Artist }
+        let entity: Entity
+    }
+    struct Artist: Decodable {
+        struct Base: Decodable {
+            let id: QishuiIdentifier
+            let name, fullDisplayName: String?
+            let urlAvatar: QishuiResults.Cover?
+            let countTracks, countAlbums: QishuiInteger?
+        }
+        let baseInfo: Base
+    }
+    let resultGroups: [Group]?
+}
+
+private struct QishuiArtistTracks: Decodable {
+    let tracks: [QishuiResults.Song]
+    let hasMore: QishuiFlag?
+}
+
 private struct QishuiResponse<Payload: Decodable>: Decodable {
     let data: Payload?
     let clientToken: String?
@@ -243,10 +366,54 @@ private struct QishuiResults: Decodable {
             let albumLink: Link?
         }
         struct Display: Decodable { let coverUrl: Cover? }
+        struct PlayerPart: Decodable {
+            let vid: String?
+            let bitRates: [MusicInfo.QishuiFields.BitRate]?
+        }
+        struct PlayerInfo: Decodable {
+            let vid: String?
+            let full: PlayerPart?
+            let preview: PlayerPart?
+        }
 
         let baseInfo: Base
         let relatedInfo: Related?
         let displayInfo: Display?
+        let vid: String?
+        let preview: PlayerPart?
+        let playerInfo: PlayerInfo?
+        let bitRates: [MusicInfo.QishuiFields.BitRate]?
+
+        private enum CodingKeys: String, CodingKey { case baseInfo, relatedInfo, displayInfo, vid, preview, playerInfo, bitRates }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            baseInfo = try values.decode(Base.self, forKey: .baseInfo)
+            relatedInfo = try values.decodeIfPresent(Related.self, forKey: .relatedInfo)
+            displayInfo = try values.decodeIfPresent(Display.self, forKey: .displayInfo)
+            // 可选取流元数据损坏不阻断目录；仅解码白名单，地址及凭据没有对应字段。
+            vid = try? values.decode(String.self, forKey: .vid)
+            preview = try? values.decode(PlayerPart.self, forKey: .preview)
+            playerInfo = try? values.decode(PlayerInfo.self, forKey: .playerInfo)
+            bitRates = try? values.decode([MusicInfo.QishuiFields.BitRate].self, forKey: .bitRates)
+        }
+
+        private var safeVID: String? {
+            [vid, preview?.vid, playerInfo?.vid, playerInfo?.full?.vid, playerInfo?.preview?.vid]
+                .compactMap { $0 }.first { value in
+                    (1...256).contains(value.utf8.count) && value.utf8.allSatisfy {
+                        (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+                    }
+                }
+        }
+
+        private var safeBitRates: [MusicInfo.QishuiFields.BitRate]? {
+            for rows in [bitRates, playerInfo?.full?.bitRates, playerInfo?.preview?.bitRates] {
+                let cleaned = Array((rows ?? []).filter { !$0.isEmpty }.prefix(32))
+                if !cleaned.isEmpty { return cleaned }
+            }
+            return nil
+        }
 
         func mapped() throws -> Track {
             let title = MusicText.display(baseInfo.name)
@@ -263,8 +430,8 @@ private struct QishuiResults: Decodable {
                                  interval: String(format: "%02d:%02d", seconds / 60, seconds % 60),
                                  meta: .init(songId: id, albumName: MusicText.display(album?.name ?? ""), albumId: album?.id?.value,
                                              qualitys: [], _qualitys: [:], picUrl: displayInfo?.coverUrl?.url?.absoluteString),
-                                 qishui: .init(artists: artists, duration: duration))
-            // 只保存目录字段，不读取 player_info、bit_rates 或播放凭据。
+                                 qishui: .init(artists: artists, duration: duration, vid: safeVID, bitRates: safeBitRates))
+            // bit_rates 不冒充洛雪 qualitys，仅保留脚本所需的 vid/br/size/quality。
             return Track(source: source, sourceId: id, title: title, artist: singer, seconds: seconds, sourceData: info)
         }
     }

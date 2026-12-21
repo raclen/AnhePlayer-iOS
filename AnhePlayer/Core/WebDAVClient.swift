@@ -69,6 +69,11 @@ enum WebDAVKeychain {
 }
 
 struct WebDAVClient {
+    enum Resource {
+        case backup, companion
+        var name: String { self == .backup ? "AnhePlayerBackup.json" : "AnhePlayerSyncData.json" }
+        var limit: Int { self == .backup ? WebDAVBackup.byteLimit : WebDAVCompanion.byteLimit }
+    }
     struct RemoteFile: Sendable {
         let data: Data
         let etag: String?
@@ -79,7 +84,6 @@ struct WebDAVClient {
     private let configuration: WebDAVConfiguration
     private let session: URLSession
     private var folder: URL { configuration.server.appendingPathComponent("AnhePlayer", isDirectory: true) }
-    private var file: URL { folder.appendingPathComponent("AnhePlayerBackup.json") }
 
     init(_ configuration: WebDAVConfiguration, session: URLSession? = nil) {
         self.configuration = configuration; self.session = session ?? Self.transport
@@ -93,9 +97,10 @@ struct WebDAVClient {
         }
     }
 
-    func read() async throws -> RemoteFile? {
+    func read(resource: Resource = .backup) async throws -> RemoteFile? {
         do {
-            let (data, response) = try await Web.read(request("GET", at: file), using: session, limit: WebDAVBackup.byteLimit) { response in
+            let file = folder.appendingPathComponent(resource.name)
+            let (data, response) = try await Web.read(request("GET", at: file), using: session, limit: resource.limit) { response in
                 if response.statusCode == 404 { throw Missing.file }
                 guard response.statusCode == 200 else { throw Self.issue(response.statusCode) }
             }
@@ -103,8 +108,9 @@ struct WebDAVClient {
         } catch Missing.file { return nil }
     }
 
-    func write(_ data: Data, replacing previous: RemoteFile?) async throws {
-        guard data.count <= WebDAVBackup.byteLimit else { throw PlayerIssue("待上传的 WebDAV 备份过大。") }
+    func write(_ data: Data, replacing previous: RemoteFile?, resource: Resource = .backup) async throws {
+        guard data.count <= resource.limit else { throw PlayerIssue("待上传的 WebDAV 备份过大。") }
+        let file = folder.appendingPathComponent(resource.name)
         var upload = request("PUT", at: file)
         if let previous {
             guard let etag = Self.strongETag(previous.etag) else {

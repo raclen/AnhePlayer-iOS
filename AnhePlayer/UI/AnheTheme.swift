@@ -6,7 +6,10 @@ enum AppLayout {
     static let rowHeight: CGFloat = 64
     static let thumbnail: CGFloat = 48
     static let miniPlayerHeight: CGFloat = 64
-    static let drawerWidth: CGFloat = 220
+    // 与安卓 MainNavigation 一致：屏宽 78%，限制为 272–320 个逻辑点。
+    static func drawerWidth(for containerWidth: CGFloat) -> CGFloat {
+        min(320, max(272, containerWidth * 0.78))
+    }
     static let drawerRowHeight: CGFloat = 56
     static let playerInset: CGFloat = 32
     static let playerHeaderTop: CGFloat = 28

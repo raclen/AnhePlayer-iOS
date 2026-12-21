@@ -44,6 +44,23 @@ final class RadioFavorites: ObservableObject {
         return legacy
     }
 
+    func companionStations() throws -> [RadioStation] {
+        try readIfNeeded(domestic: true)
+        return domestic
+    }
+
+    func prepareCompanionWrite(_ values: [RadioStation]) throws -> WebDAVLocalWrite? {
+        try readIfNeeded(domestic: true)
+        guard values.count <= Self.limit, Set(values.map(\.id)).count == values.count,
+              values.allSatisfy({ $0.domesticID != nil && $0.canPlay }) else {
+            throw PlayerIssue("国内电台同步数据格式无效或超过 500 台。")
+        }
+        guard values != domestic else { return nil }
+        return try WebDAVLocalWrite(url: location(domestic: true), data: JSONEncoder().encode(values)) {
+            self.domestic = values; self.publish(); self.problem = nil
+        }
+    }
+
     func prepareBackupWrite(_ values: [RadioStation]) throws -> WebDAVLocalWrite? {
         try readIfNeeded(domestic: false)
         guard values.count <= Self.limit, values.allSatisfy({ $0.isGlobal }) else { throw PlayerIssue("旧电台收藏格式无效或超过 500 台。") }

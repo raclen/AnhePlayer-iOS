@@ -9,6 +9,67 @@ const bootstrap = read('../AnhePlayer/Resources/lx-bridge.js')
 const fixture = read('fixtures/source.js')
 const info = { source: 'wy', id: 'wy_9007199254740993', songmid: '9007199254740993', musicId: '9007199254740993', meta: { songId: '9007199254740993', qualitys: [{ type: '128k' }], _qualitys: { '128k': {} } } }
 
+test('下载计划严格取声明交集，只解除明确标记的合成占位', async () => {
+  const r = runtime()
+  r.run("lx.on('request', ({info}) => 'https://fixture.invalid/' + info.type); lx.send('inited', {sources: {wy: {type:'music', actions:['musicUrl'], qualitys:['320k','flac']}}})")
+  const explicit = { ...info, meta: { ...info.meta, qualitys: [{type:'320k',size:'12345'},{type:'flac'}], _qualitys:{} } }
+  r.bridge.downloadPlan('known-plan', JSON.stringify(explicit))
+  const plan = JSON.parse(r.finished.at(-1)[2])
+  assert.equal(plan.selectionKnown, true)
+  assert.deepEqual(plan.options.map(o => o.quality), ['320k','flac'])
+  assert.equal(plan.options[0].size, '12345')
+  r.bridge.downloadPlan('strict-plan', JSON.stringify(info))
+  assert.deepEqual(r.finished.at(-1).slice(0, 2), ['strict-plan', false])
+  const synthetic = { ...info, meta: { ...info.meta, downloadQualitySynthetic:true } }
+  r.bridge.downloadPlan('synthetic-plan', JSON.stringify(synthetic))
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), { selectionKnown:false, options:[] })
+  await r.bridge.resolveDownload('synthetic-download', JSON.stringify(synthetic), '320k', '')
+  assert.equal(JSON.parse(r.finished.at(-1)[2]).attemptedQuality, '320k')
+  assert.equal(synthetic.meta.qualitys[0].type, '128k')
+  assert.equal(JSON.parse(r.finished.at(-1)[2]).resolvedQuality, null)
+})
+
+test('下载结果分离请求和音源报告，不传多余字段且不改变普通播放返回协议', async () => {
+  const r = runtime()
+  r.run("lx.on('request', ({info}) => ({url:'https://fixture.invalid/download',quality:'128k',token:true,attempted:info.type})); lx.send('inited', {sources: {wy: {type:'music',actions:['musicUrl'],qualitys:['128k','320k']}}})")
+  const song = { ...info, meta: { ...info.meta, qualitys:[{type:'128k'},{type:'320k'}], _qualitys:{} } }
+  await r.bridge.resolveDownload('selected', JSON.stringify(song), '128k', '320k')
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), {
+    url:'https://fixture.invalid/download', requestedQuality:'320k', attemptedQuality:'320k', resolvedQuality:'128k'
+  })
+  await r.bridge.resolve('normal-play', JSON.stringify(song), '320k')
+  assert.deepEqual(r.finished.at(-1), ['normal-play', true, 'https://fixture.invalid/download'])
+  const before = r.finished.length
+  await r.bridge.resolveDownload('unavailable', JSON.stringify(song), '320k', 'flac')
+  assert.equal(r.finished.length, before + 1)
+  assert.deepEqual(r.finished.at(-1).slice(0, 2), ['unavailable', false])
+})
+
+test('汽水 vid 与 bit_rates 只展开白名单，持久化原件不变', async () => {
+  const r = runtime()
+  r.run("lx.on('request', ({info}) => {globalThis.qsParams=info.musicInfo;return 'https://fixture.invalid/qs'}); lx.send('inited', {sources: {qishui: {type:'music',actions:['musicUrl'],qualitys:['flac']}}})")
+  const song = { ...info, source:'qs', meta:{ ...info.meta, qualitys:[], _qualitys:{} },
+    qishui:{vid:'safe_vid',artists:[],bitRates:[{br:320000,size:12345,quality:'high',url:'https://excluded.invalid',token:true},{br:-1,quality:'bad\nvalue'}]} }
+  const original = JSON.stringify(song)
+  await r.bridge.resolve('qs-metadata', original)
+  assert.equal(r.run('qsParams.vid'), 'safe_vid')
+  assert.deepEqual(JSON.parse(r.run('JSON.stringify(qsParams.bit_rates)')), [{br:320000,size:12345,quality:'high'}])
+  assert.equal(r.run('qsParams.qishui'), undefined)
+  assert.equal(JSON.stringify(song), original)
+})
+
+test('下载 owner 取消不影响并行播放，迟到下载回调不上报', async () => {
+  const r = callbackFixture("() => new Promise(resolve => { lx.request('https://fixture.invalid/resolve', {}, (_, response) => resolve(response.body.url)) })")
+  void r.bridge.resolveDownload('cancel-download', JSON.stringify(info), '128k', '128k')
+  const playing = r.bridge.resolve('keep-playing', JSON.stringify(info), '128k')
+  r.bridge.cancelOwner('cancel-download')
+  r.bridge.reply(r.http[0][0], '', JSON.stringify({statusCode:200,body:{url:'https://fixture.invalid/late'}}))
+  r.bridge.reply(r.http[1][0], '', JSON.stringify({statusCode:200,body:{url:'https://fixture.invalid/playing'}}))
+  await playing
+  assert.equal(r.finished.some(row => row[0] === 'cancel-download'), false)
+  assert.deepEqual(r.finished.at(-1), ['keep-playing', true, 'https://fixture.invalid/playing'])
+})
+
 function runtime(extra = {}) {
   const ctx = vm.createContext({}), finished = [], http = [], ticks = [], cancelled = []
   const owners = new Map()
@@ -331,7 +392,7 @@ test('汽水别名按脚本声明路由，展开安全目录字段，不伪造�
 })
 
 test('不透传错误正文或 token，不接收非网络地址或异常播放结果', async () => {
-  for (const payload of ['file:///private/song', 'ftp://unsafe.invalid/a', '//unsafe.invalid/a', { url: 'https://unsafe.invalid/a' }, 'https://unsafe.invalid/' + 'a'.repeat(8192), 'error']) {
+  for (const payload of ['file:///private/song', 'ftp://unsafe.invalid/a', '//unsafe.invalid/a', { url: 'file:///private/song' }, 'https://unsafe.invalid/' + 'a'.repeat(8192), 'error']) {
     const r = runtime(); r.run(fixture); r.bridge.tick(r.ticks[0]); const done = r.bridge.resolve('a', JSON.stringify(info))
     r.bridge.reply(r.http[0][0], payload === 'error' ? 'secret-value' : '', JSON.stringify({ statusCode: 200, body: { url: payload } }))
     await done; assert.equal(r.finished[1][1], false); assert.doesNotMatch(r.finished[1][2], /secret-value|unsafe|private/)
@@ -379,4 +440,19 @@ test('二进制与 UTF-8 在脚本边界往返不损坏', () => {
   assert.equal(r.run("lx.utils.buffer.bufToString(lx.utils.buffer.from('音乐 🎶'))"), '音乐 🎶')
   assert.equal(r.run("lx.utils.buffer.bufToString(lx.utils.buffer.from('/wCA','base64'),'hex')"), 'ff0080')
   assert.equal(r.run("lx.utils.buffer.bufToString(lx.utils.buffer.from('ff0080','hex'),'base64')"), '/wCA')
+})
+
+test('updateAlert 只发送一次并过滤非 http(s) 链接', () => {
+  const alerts = []
+  const r = runtime({ updateAlert: (log, url) => alerts.push({ log, url }) })
+  r.run(`
+    lx.send('updateAlert', { log: '修复接口', updateUrl: 'https://fixture.invalid/v2.js' })
+    lx.send('updateAlert', { log: '重复通知' })
+  `)
+  assert.deepEqual(alerts, [{ log: '修复接口', url: 'https://fixture.invalid/v2.js' }])
+
+  const unsafeAlerts = []
+  const rUnsafe = runtime({ updateAlert: (log, url) => unsafeAlerts.push({ log, url }) })
+  rUnsafe.run("lx.send('updateAlert', { log: '仅说明', updateUrl: 'javascript:alert(1)' })")
+  assert.deepEqual(unsafeAlerts, [{ log: '仅说明', url: '' }])
 })

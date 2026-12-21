@@ -49,6 +49,7 @@ struct NeteaseRecommendationsView: View {
         .sheet(isPresented: $showLogin) { NeteaseLoginView().environmentObject(account) }
         .sheet(item: $myPlaylistsSession) { session in
             NeteaseMyPlaylistsView(session: session.id, createPlaylist: createPlaylist).environmentObject(account)
+                .downloadQualitySheet()
         }
         .confirmationDialog("退出网易云账号？", isPresented: $showLogout, titleVisibility: .visible) {
             Button("退出并移除本机授权", role: .destructive) { account.logout() }

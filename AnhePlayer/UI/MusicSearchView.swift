@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct MusicSearchView: View {
-    private enum Kind: String, CaseIterable { case songs = "歌曲", playlists = "歌单" }
+    private enum Kind: String, CaseIterable { case songs = "歌曲", playlists = "歌单", artists = "歌手" }
 
     private struct Criteria: Equatable {
         let query: String
@@ -27,9 +27,11 @@ struct MusicSearchView: View {
     @State private var completed: Request?
     @State private var tracks: [Track] = []
     @State private var playlistRows: [PlaylistSearch.Item] = []
+    @State private var artistRows: [ArtistSearch.Item] = []
     @State private var nextOffset: Int?
     @State private var problem: String?
     @State private var preview: PlaylistSearch.Item?
+    @State private var artistPreview: ArtistSearch.Item?
     @State private var scopedPlatform: MusicPlatform?
     @State private var appliedInitialSearch = false
     @FocusState private var editing: Bool
@@ -40,7 +42,10 @@ struct MusicSearchView: View {
     private var platform: MusicPlatform { scopedPlatform ?? preferredPlatform }
     private var query: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var criteria: Criteria { Criteria(query: query, platform: platform, kind: kind) }
-    private var isSupported: Bool { kind == .songs || PlaylistSearch.supports(platform) }
+    private var isSupported: Bool { kind != .playlists || PlaylistSearch.supports(platform) }
+    private var searchPrompt: String {
+        switch kind { case .songs: return "歌名、歌手或专辑"; case .playlists: return "歌单名称"; case .artists: return "歌手名称" }
+    }
     private var history: [String] { (try? JSONDecoder().decode([String].self, from: historyData)) ?? [] }
 
     var body: some View {
@@ -54,7 +59,7 @@ struct MusicSearchView: View {
                 historySection
             } else {
                 if kind == .songs { localSongs }
-                else { localPlaylists }
+                else if kind == .playlists { localPlaylists }
                 onlineResults
             }
         }
@@ -81,6 +86,7 @@ struct MusicSearchView: View {
         .onChange(of: platform) { _ in changeScope() }
         .onChange(of: kind) { _ in changeScope() }
         .sheet(item: $preview) { PlaylistImportView(onlineItem: $0).anheSheetStyle() }
+        .sheet(item: $artistPreview) { OnlineArtistView(artist: $0).anheSheetStyle() }
     }
 
     private var controls: some View {
@@ -105,7 +111,7 @@ struct MusicSearchView: View {
     private var searchField: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField(kind == .songs ? "歌名、歌手或专辑" : "歌单名称", text: $draft)
+            TextField(searchPrompt, text: $draft)
                 .focused($editing).submitLabel(.search).onSubmit { submit() }
                 .frame(minHeight: 44)
             if !draft.isEmpty {
@@ -207,6 +213,10 @@ struct MusicSearchView: View {
                     ForEach(playlistRows) { item in
                         Button { editing = false; preview = item } label: { OnlinePlaylistRow(item: item) }
                     }
+                } else if kind == .artists {
+                    ForEach(artistRows) { item in
+                        Button { editing = false; artistPreview = item } label: { OnlineArtistRow(item: item) }
+                    }
                 }
                 if completed != request {
                     ProgressView(request.offset == 0 ? "正在搜索…" : "正在加载更多…")
@@ -216,7 +226,7 @@ struct MusicSearchView: View {
                 } else if let nextOffset {
                     Button { loadPage(nextOffset) } label: { Label("加载更多", systemImage: "arrow.down.circle") }
                         .anhePaginationMarker()
-                } else if tracks.isEmpty && playlistRows.isEmpty {
+                } else if tracks.isEmpty && playlistRows.isEmpty && artistRows.isEmpty {
                     Text("没有找到匹配的在线\(kind.rawValue)。").foregroundStyle(.secondary)
                 }
             } else {
@@ -274,7 +284,7 @@ struct MusicSearchView: View {
     }
 
     private func reset() {
-        request = nil; completed = nil; tracks = []; playlistRows = []; nextOffset = nil; problem = nil
+        request = nil; completed = nil; tracks = []; playlistRows = []; artistRows = []; nextOffset = nil; problem = nil
     }
 
     private func loadPage(_ offset: Int) {
@@ -283,7 +293,7 @@ struct MusicSearchView: View {
 
     private var onlineCanAutoPage: Bool {
         request != nil && request?.criteria == criteria && request == completed && problem == nil && nextOffset != nil
-            && (!tracks.isEmpty || !playlistRows.isEmpty)
+            && (!tracks.isEmpty || !playlistRows.isEmpty || !artistRows.isEmpty)
     }
 
     private func loadMore() {
@@ -305,14 +315,22 @@ struct MusicSearchView: View {
                 var seen = Set(tracks.map(\.id))
                 tracks.append(contentsOf: page.tracks.filter { seen.insert($0.id).inserted })
                 nextOffset = page.nextOffset
-            } else {
+            } else if target.criteria.kind == .playlists {
                 let page = try await PlaylistSearch.search(query, platform: platform, offset: offset)
                 guard isCurrent(target) else { return }
                 var seen = Set(playlistRows.map(\.id))
                 playlistRows.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
                 nextOffset = page.nextOffset
+            } else {
+                let page = try await ArtistSearch.search(query, platform: platform, offset: offset)
+                guard isCurrent(target) else { return }
+                var seen = Set(artistRows.map(\.id))
+                artistRows.append(contentsOf: page.items.filter { seen.insert($0.id).inserted })
+                nextOffset = page.nextOffset
             }
-            AppDiagnostics.shared.record(.search, .pageLoaded, count: target.criteria.kind == .songs ? tracks.count : playlistRows.count)
+            let count: Int
+            switch target.criteria.kind { case .songs: count = tracks.count; case .playlists: count = playlistRows.count; case .artists: count = artistRows.count }
+            AppDiagnostics.shared.record(.search, .pageLoaded, count: count)
         } catch {
             guard isCurrent(target) else { return }
             AppDiagnostics.shared.record(.search, .pageFailed)

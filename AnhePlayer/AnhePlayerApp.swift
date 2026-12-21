@@ -17,11 +17,13 @@ private final class AppState: ObservableObject {
         let playlists = LocalPlaylists(), radioFavorites = RadioFavorites()
         self.sources = sources; self.listening = listening
         self.playlists = playlists; self.radioFavorites = radioFavorites
-        self.onlinePlaylistFavorites = OnlinePlaylistFavorites()
+        let onlineFavorites = OnlinePlaylistFavorites()
+        self.onlinePlaylistFavorites = onlineFavorites
         let downloads = OfflineDownloads(sources: sources)
         self.downloads = downloads
         player = Player(sources: sources, listening: listening, localMusic: localMusic.files, offlineDownloads: downloads.files)
-        webDAV = WebDAVSync(playlists: playlists, listening: listening, radio: radioFavorites)
+        webDAV = WebDAVSync(playlists: playlists, listening: listening, radio: radioFavorites,
+                            onlineFavorites: onlineFavorites, sourceStore: sources)
     }
 }
 
