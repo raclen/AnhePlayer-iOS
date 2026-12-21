@@ -41,7 +41,7 @@ enum QishuiBatchSmoke {
 
         let requests = QishuiBatchRequests()
         let catalog = QishuiCatalog { request in
-            let path = request.url!.path
+            let path = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.percentEncodedPath
             await requests.record(path)
             if path.hasSuffix("/client/token/get/") { return (Data(#"{"err_no":0,"client_token":"fixture-only"}"#.utf8), 200) }
             precondition(request.value(forHTTPHeaderField: "access-token") == "fixture-only")
