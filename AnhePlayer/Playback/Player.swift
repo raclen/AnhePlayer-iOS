@@ -17,6 +17,12 @@ final class Player: ObservableObject {
     }
 
     nonisolated static let radioReconnectKey = "radio-auto-reconnect"
+    nonisolated static let autoSwitchSourceKey = "auto-switch-source"
+    nonisolated static let autoResumeOnLaunchKey = "auto-resume-on-launch"
+    nonisolated static let bluetoothLyricsKey = "bluetooth-car-lyrics"
+    nonisolated static let bluetoothLyricsModeKey = "bluetooth-car-lyrics-mode"
+    nonisolated static let bluetoothLyricsOnlyConnectedKey = "bluetooth-car-lyrics-only-connected"
+    nonisolated static let bluetoothLyricsTranslationKey = "bluetooth-car-lyrics-translation"
     private static let audioMixingKey = "allow-audio-mixing"
 
     @Published private(set) var allowsAudioMixing: Bool
@@ -26,6 +32,7 @@ final class Player: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var isActuallyPlaying = false
     @Published private(set) var playbackLog = PlaybackLogState()
+    @Published private(set) var currentAudioDetails: PlaybackAudioDetails?
     @Published private(set) var finished = false
     @Published private(set) var problem: String?
     @Published private(set) var elapsed: Double = 0
@@ -107,6 +114,7 @@ final class Player: ObservableObject {
     private let offlineFiles: OfflinePlaybackFiles
     private var generation = UUID()
     private var resolved: [ObjectIdentifier: ResolvedItem] = [:]
+    private var qmcLoaders: [ObjectIdentifier: QmcStreamResourceLoader] = [:]
     private var nextToLoad: UUID?
     private var fetch: Task<Void, Never>?
     private var deferredError: String?
@@ -142,10 +150,32 @@ final class Player: ObservableObject {
     private var promotedDefaultAttempt: UUID?
     private var musicRecoveryDeadlineTask: Task<Void, Never>?
     private var radioAutoReconnect: Bool { UserDefaults.standard.object(forKey: Self.radioReconnectKey) as? Bool ?? true }
+    private var autoSwitchSource: Bool { UserDefaults.standard.object(forKey: Self.autoSwitchSourceKey) as? Bool ?? true }
+    private var autoResumeOnLaunch: Bool { UserDefaults.standard.bool(forKey: Self.autoResumeOnLaunchKey) }
+    private var didAttemptLaunchAutoResume = false
     private var artworkState = NowPlayingArtworkState<MPMediaItemArtwork>()
     private var artworkTask: Task<Void, Never>?
     private var artworkVersions: [String: UUID] = [:]
     private var localArtworkVersions: [String: UUID] = [:]
+    private var audioDetailsTracker = PlaybackAudioDetailsTracker<UUID>()
+    private var audioDetailsTask: Task<Void, Never>?
+    private var audioDetailsInspectedAttempt: UUID?
+    private var pendingAudioResourceSizes: [UUID: Int64] = [:]
+    private var bluetoothLyricsTimeline = BluetoothLyricsTimeline.empty
+    private var bluetoothLyricsEntryID: UUID?
+    private var bluetoothLyricsLoadingEntryID: UUID?
+    private var bluetoothLyricsLoadTask: Task<Void, Never>?
+    private var bluetoothLyricsTickTask: Task<Void, Never>?
+    private var bluetoothLyricsEnabled: Bool { UserDefaults.standard.bool(forKey: Self.bluetoothLyricsKey) }
+    private var bluetoothLyricsMode: BluetoothLyricsMode {
+        BluetoothLyricsMode.fromStoredValue(UserDefaults.standard.string(forKey: Self.bluetoothLyricsModeKey))
+    }
+    private var bluetoothLyricsOnlyWhenConnected: Bool {
+        UserDefaults.standard.object(forKey: Self.bluetoothLyricsOnlyConnectedKey) as? Bool ?? true
+    }
+    private var bluetoothLyricsIncludeTranslation: Bool {
+        UserDefaults.standard.bool(forKey: Self.bluetoothLyricsTranslationKey)
+    }
 
     var canSleepAfterTrack: Bool { !isRadio && currentEntry != nil && !finished && problem == nil }
 
@@ -168,6 +198,7 @@ final class Player: ObservableObject {
         observe(.AVPlayerItemFailedToPlayToEndTime) { owner, notification in owner.ended(notification, failed: true) }
         observe(AVAudioSession.interruptionNotification) { owner, notification in owner.interruption(notification) }
         observe(AVAudioSession.routeChangeNotification) { owner, notification in
+            owner.updateBluetoothLyricsRoute()
             if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { owner.pause() }
         }
         let remote = MPRemoteCommandCenter.shared()
@@ -206,6 +237,51 @@ final class Player: ObservableObject {
 
     func play(_ list: [Track], from position: Int) {
         startMusic(list, from: position, offlineOnly: false)
+    }
+
+    func playSearchResult(_ track: Track) {
+        guard !track.isRadio else { return }
+        if let music = suspendedMusic {
+            clearRadioSession()
+            order = music.order
+            offlineOnly = music.offlineOnly
+            queue = music.entries
+            index = music.entries.indices.contains(music.index) ? music.index : 0
+        }
+        guard !queue.isEmpty else {
+            play([track], from: 0)
+            return
+        }
+        if offlineOnly, (try? offlineFiles.address(for: track)) == nil {
+            play([track], from: 0)
+            return
+        }
+        syncCurrentIndex()
+        let previousCurrentID = currentEntry?.id
+        let plan = PlaybackQueueSearchInsertion.plan(track: track, in: queue, currentIndex: index)
+        if plan.replacedExisting {
+            if let existing = currentEntry, existing.id == plan.targetID {
+                queue = plan.entries
+                if !wantsPlay { resume() }
+                else { updateStatus(); savePlaybackPosition() }
+                return
+            }
+            order.reconcile(with: plan.entries.map(\.id), current: plan.targetID)
+            loadQueue(plan.entries, at: plan.targetIndex, autoplay: true)
+            return
+        }
+        let anchor = previousCurrentID ?? plan.targetID
+        order.reconcile(with: plan.entries.map(\.id), current: anchor,
+                        playNext: plan.insertedNextID.map { [$0] } ?? [])
+        loadQueue(plan.entries, at: plan.targetIndex, autoplay: true)
+    }
+
+    func attemptAutoResumeOnLaunch(isForeground: Bool) {
+        guard !didAttemptLaunchAutoResume, isForeground else { return }
+        didAttemptLaunchAutoResume = true
+        guard autoResumeOnLaunch, !isRadio, !wantsPlay, !finished, problem == nil,
+              currentEntry != nil else { return }
+        resume()
     }
 
     func playShuffled(_ list: [Track]) {
@@ -292,6 +368,7 @@ final class Player: ObservableObject {
         if autoplay { AppDiagnostics.shared.record(isRadio ? .radio : .player, .play, count: entries.count, index: position) }
         cancelRadioRecovery()
         cancelMusicWatchdog()
+        cancelBluetoothLyricsTick()
         cancelOnlineRecovery(reset: true)
         refreshingLinkBefore = deadline
         confirmedMusicPosition = nil; lastActiveAttempt = nil; promotedDefaultAttempt = nil
@@ -299,7 +376,8 @@ final class Player: ObservableObject {
         if case .endOfTrack(let expected)? = sleepTimer, !entries.indices.contains(position) || entries[position].id != expected {
             cancelSleepTimer()
         }
-        generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
+        generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); qmcLoaders.removeAll(); itemStatus = nil
+        resetAudioDetails()
         resumeSeekID = UUID()
         audio.pause(); audio.removeAllItems(); queue = entries; index = position; nextToLoad = currentEntry?.id
         playbackLog.select(entryID: currentEntry?.id, track: current)
@@ -459,15 +537,17 @@ final class Player: ObservableObject {
             for upcoming in audio.items() where upcoming !== item {
                 let key = ObjectIdentifier(upcoming)
                 if let next, resolved[key]?.entryID == next { newTarget = nextAutomatic(after: next, in: ids) }
-                else { resolved.removeValue(forKey: key); audio.remove(upcoming) }
+                else { resolved.removeValue(forKey: key); qmcLoaders.removeValue(forKey: key); audio.remove(upcoming) }
             }
         }
         if previousTarget != newTarget {
+            cancelBluetoothLyricsTick()
             generation = UUID(); fetch?.cancel(); fetch = nil; deferredError = nil
             resumeSeekID = UUID(); resumePoint?.inFlight = false
         }
         nextToLoad = newTarget
         if wasRecovering {
+            cancelBluetoothLyricsTick()
             generation = UUID(); fetch?.cancel(); fetch = nil; deferredError = nil
             nextToLoad = currentID
         }
@@ -506,6 +586,7 @@ final class Player: ObservableObject {
         if items.count >= 2, resolved[ObjectIdentifier(items[1])]?.entryID == id {
             cancelOnlineRecovery(reset: true)
             // 锁屏或耳机切歌直接消费已排好的条目，不重新联网解析同一首。
+            qmcLoaders.removeValue(forKey: ObjectIdentifier(items[0]))
             resolved.removeValue(forKey: ObjectIdentifier(items[0])); audio.advanceToNextItem()
             index = target; elapsed = 0; resume(); return
         }
@@ -513,6 +594,7 @@ final class Player: ObservableObject {
     }
     func toggle() { wantsPlay ? pause() : resume() }
     func pause() {
+        cancelBluetoothLyricsTick()
         resumeAfterInterruption = false; wantsPlay = false; audio.pause()
         resumeSeekID = UUID(); resumePoint?.inFlight = false
         cancelOnlineRecovery(reset: false)
@@ -533,7 +615,8 @@ final class Player: ObservableObject {
             // 直播暂停就断开流，恢复时重新连接，不从旧的缓冲继续播放。
             cancelRadioRecovery()
             radioRecovery = RadioPlaybackRecovery()
-            generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
+            cancelBluetoothLyricsTick()
+            generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); qmcLoaders.removeAll(); itemStatus = nil
             audio.removeAllItems(); nextToLoad = currentEntry?.id; deferredError = nil
         }
         updateStatus(); savePlaybackPosition()
@@ -622,6 +705,7 @@ final class Player: ObservableObject {
     }
 
     func seek(to seconds: Double, entryID: UUID? = nil) {
+        cancelBluetoothLyricsTick()
         guard seconds.isFinite, let item = audio.currentItem,
               let activeID = resolved[ObjectIdentifier(item)]?.entryID, entryID == nil || entryID == activeID else { return }
         let targets = seekableRanges(for: item).map { min(max(seconds, $0.lowerBound), $0.upperBound) }
@@ -738,15 +822,18 @@ final class Player: ObservableObject {
                 if let sourceID, let sourceFingerprint,
                    !self.sources.containsSource(sourceID, fingerprint: sourceFingerprint) { self.fill(); return }
                 if retryDeadline != nil { self.refreshingLinkBefore = nil }
-                let item = address.url.isFileURL ? AVPlayerItem(asset: LocalMusicFiles.asset(at: address.url)) : AVPlayerItem(url: address.url)
-                let tail = self.audio.items().last
-                guard self.audio.canInsert(item, after: tail) else { throw PlayerIssue("系统播放器无法接收这首歌。") }
                 let online = !self.offlineOnly && !address.url.isFileURL && MusicPlatform(rawValue: entry.track.source) != nil
                 let resolvedItem = ResolvedItem(entryID: entry.id, generation: token, sourceID: sourceID, sourceName: sourceName,
                                                 sourceFingerprint: sourceFingerprint, defaultRevision: defaultRevision,
                                                 upgradedToHTTPS: address.upgradedToHTTPS, onlineMusic: online,
                                                 refreshedLink: retryDeadline != nil, refreshDeadline: retryDeadline,
                                                 platform: PlaybackLogPlatform(source: address.url.isFileURL && MusicPlatform(rawValue: entry.track.source) != nil ? "downloaded" : entry.track.source))
+                let item = try self.makePlayerItem(for: address, token: token, attemptID: resolvedItem.attemptID)
+                let tail = self.audio.items().last
+                guard self.audio.canInsert(item, after: tail) else {
+                    self.qmcLoaders.removeValue(forKey: ObjectIdentifier(item))
+                    throw PlayerIssue("系统播放器无法接收这首歌。")
+                }
                 if entry.id == self.currentEntry?.id {
                     self.playbackLog.record(resolvedItem.platform, status: .loading,
                                             sourceID: resolvedItem.sourceID, sourceName: resolvedItem.sourceName)
@@ -784,6 +871,25 @@ final class Player: ObservableObject {
         }
     }
 
+    // 在线 QMC 地址通过资源加载器按字节流解密；其余地址保持原生或本地文件加载。
+    private func makePlayerItem(for address: PlaybackAddress, token: UUID, attemptID: UUID) throws -> AVPlayerItem {
+        if let cipher = address.qmcCipher, !address.url.isFileURL {
+            let loader = QmcStreamResourceLoader(sourceURL: address.url, cipher: cipher) { [weak self] size in
+                Task { @MainActor in
+                    guard let self, self.generation == token else { return }
+                    self.recordAudioResourceSize(size, for: attemptID)
+                }
+            }
+            guard let customURL = loader.customAssetURL() else { throw PlayerIssue("QMC 播放地址无效。") }
+            let asset = AVURLAsset(url: customURL)
+            asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "AnhePlayer.QMCResourceLoader"))
+            let item = AVPlayerItem(asset: asset)
+            qmcLoaders[ObjectIdentifier(item)] = loader
+            return item
+        }
+        return address.url.isFileURL ? AVPlayerItem(asset: LocalMusicFiles.asset(at: address.url)) : AVPlayerItem(url: address.url)
+    }
+
     private func itemChanged() {
         itemStatus = nil
         if let item = audio.currentItem, let entry = resolved[ObjectIdentifier(item)],
@@ -810,6 +916,9 @@ final class Player: ObservableObject {
                         }
                     }
                     else {
+                        if item.status == .readyToPlay {
+                            self.inspectAudioDetailsIfNeeded(item: item, entry: entry)
+                        }
                         if self.resumePoint != nil { self.startCurrentItem() }
                         self.updateStatus()
                     }
@@ -827,7 +936,10 @@ final class Player: ObservableObject {
             let active = audio.currentItem.flatMap { resolved[ObjectIdentifier($0)]?.attemptID }
             guard PlaybackItemFailureOwnership.accepts(entry.attemptID, current: active, lastActive: lastActiveAttempt) else {
                 // 仍在原生队列的预取项要保留映射，等它真正成为当前项后检查状态。
-                if !audio.items().contains(where: { $0 === item }) { resolved.removeValue(forKey: ObjectIdentifier(item)) }
+                if !audio.items().contains(where: { $0 === item }) {
+                    let key = ObjectIdentifier(item)
+                    resolved.removeValue(forKey: key); qmcLoaders.removeValue(forKey: key)
+                }
                 return
             }
             if !wantsPlay {
@@ -843,11 +955,13 @@ final class Player: ObservableObject {
             playbackLog.record(entry.platform, status: .failed, failure: .media)
             if recoverOnline(item: item, resolvedItem: entry, failure: .media) { return }
             if !stopWithError(entry.failureMessage("播放中断，请检查网络或切换音源后重试。"), expectedAttempt: entry.attemptID, failedItem: item) {
-                resolved.removeValue(forKey: ObjectIdentifier(item))
+                let key = ObjectIdentifier(item)
+                resolved.removeValue(forKey: key); qmcLoaders.removeValue(forKey: key)
             }
             return
         }
-        resolved.removeValue(forKey: ObjectIdentifier(item))
+        let endedKey = ObjectIdentifier(item)
+        resolved.removeValue(forKey: endedKey); qmcLoaders.removeValue(forKey: endedKey)
         let successor = nextAutomatic(after: entry.entryID, in: entryIDs)
         if case .endOfTrack(let expected)? = sleepTimer, expected == entry.entryID {
             audio.pause(); wantsPlay = false; resumeAfterInterruption = false
@@ -873,7 +987,8 @@ final class Player: ObservableObject {
         guard wantsPlay, !isRadio, !offlineOnly, !finished, problem == nil, entry.onlineMusic, !entry.refreshedLink,
               !entry.alternative, !originalLinkRefreshed,
               resolved[ObjectIdentifier(item)]?.attemptID == entry.attemptID, pendingSeek == nil,
-              let url = (item.asset as? AVURLAsset)?.url else { return false }
+              let rawURL = (item.asset as? AVURLAsset)?.url else { return false }
+        let url = QmcStreamResourceLoader.originURL(from: rawURL) ?? rawURL
         let active = audio.currentItem.flatMap { resolved[ObjectIdentifier($0)]?.attemptID }
         guard PlaybackItemFailureOwnership.accepts(entry.attemptID, current: active, lastActive: lastActiveAttempt),
               entry.entryID == currentEntry?.id, position(of: entry.entryID) != nil else { return false }
@@ -896,7 +1011,7 @@ final class Player: ObservableObject {
 
     private static func hasExpiryEvidence(_ item: AVPlayerItem, error: Error?, url: URL) -> Bool {
         if let event = item.errorLog()?.events.last,
-           ExpiredAudioLink.matchesRequest(url, event.uri.flatMap { URL(string: $0) }),
+           ExpiredAudioLink.matchesRequest(url, event.uri.flatMap { URL(string: $0) }.map { QmcStreamResourceLoader.originURL(from: $0) ?? $0 }),
            ExpiredAudioLink.confirmsNativeFailure(status: event.errorStatusCode, domain: event.errorDomain, comment: event.errorComment) {
             return true
         }
@@ -905,7 +1020,8 @@ final class Player: ObservableObject {
             guard let candidate = underlying else { break }
             if candidate.userInfo.values.contains(where: {
                 guard let response = $0 as? HTTPURLResponse else { return false }
-                return ExpiredAudioLink.canRefresh(httpStatus: response.statusCode) && ExpiredAudioLink.matchesRequest(url, response.url)
+                let reported = response.url.map { QmcStreamResourceLoader.originURL(from: $0) ?? $0 }
+                return ExpiredAudioLink.canRefresh(httpStatus: response.statusCode) && ExpiredAudioLink.matchesRequest(url, reported)
             }) { return true }
             underlying = candidate.userInfo[NSUnderlyingErrorKey] as? NSError
         }
@@ -936,7 +1052,8 @@ final class Player: ObservableObject {
             playbackLog.record(step.platform, status: .failed)
         }
         refreshingLinkBefore = nil
-        generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
+        cancelBluetoothLyricsTick()
+        generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); qmcLoaders.removeAll(); itemStatus = nil
         pendingSeek = nil; resumePoint?.inFlight = false
         audio.pause(); audio.removeAllItems(); problem = message; wantsPlay = false; loading = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -990,6 +1107,7 @@ final class Player: ObservableObject {
                 // 不查候选的下载副本；替代路径永不落盘，也不改变原曲的资料或身份。
                 let route = try await self.sources.playbackRoute(for: track, sourceID: sourceID, resolveTimeout: timeout)
                 return OnlinePlaybackRoute(track: track, url: route.address.url, upgradedToHTTPS: route.address.upgradedToHTTPS,
+                                           qmcCipher: route.address.qmcCipher,
                                            sourceID: route.sourceID, sourceName: route.sourceName, sourceFingerprint: route.fingerprint,
                                            defaultRevision: route.defaultRevision)
             }, stage: { [weak self] platform, status, failure in
@@ -1021,6 +1139,7 @@ final class Player: ObservableObject {
             }
         }
         cancelMusicWatchdog()
+        cancelBluetoothLyricsTick()
         generation = UUID(); fetch?.cancel(); fetch = nil; itemStatus = nil
         resumeSeekID = UUID()
         audio.pause(); audio.removeAllItems(); resolved.removeAll()
@@ -1059,7 +1178,7 @@ final class Player: ObservableObject {
     @discardableResult
     private func recoverOnline(entry: QueueEntry, failure: PlaybackLogFailure, platform: PlaybackLogPlatform? = nil,
                                sourceID: UUID? = nil) -> Bool {
-        guard entry.id == currentEntry?.id, !isRadio, !offlineOnly, wantsPlay, !finished, problem == nil,
+        guard autoSwitchSource, entry.id == currentEntry?.id, !isRadio, !offlineOnly, wantsPlay, !finished, problem == nil,
               OnlinePlaybackMatch.eligible(entry.track), pendingSeek == nil,
               audio.currentItem == nil || resolved[ObjectIdentifier(audio.currentItem!)]?.entryID == entry.id else { return false }
         if musicRecoveryTask != nil { return true }
@@ -1105,8 +1224,16 @@ final class Player: ObservableObject {
                 }
                 guard let fingerprint = route.sourceFingerprint,
                       self.sources.containsSource(sourceID, fingerprint: fingerprint) else { return }
-                let item = AVPlayerItem(url: route.url)
-                guard self.audio.canInsert(item, after: nil) else {
+                let info = ResolvedItem(entryID: entry.id, generation: token, sourceID: sourceID, sourceName: route.sourceName,
+                    sourceFingerprint: fingerprint, defaultRevision: route.defaultRevision ?? self.sources.defaultRevision,
+                    upgradedToHTTPS: route.upgradedToHTTPS, onlineMusic: true,
+                    refreshedLink: true, refreshDeadline: nil, platform: PlaybackLogPlatform(source: route.track.source),
+                    alternative: true, startupDeadline: recovery.startupDeadline)
+                let item: AVPlayerItem
+                do {
+                    let address = PlaybackAddress(url: route.url, upgradedToHTTPS: route.upgradedToHTTPS, qmcCipher: route.qmcCipher)
+                    item = try self.makePlayerItem(for: address, token: token, attemptID: info.attemptID)
+                } catch {
                     self.playbackLog.record(PlaybackLogPlatform(source: route.track.source), status: .failed, failure: .media,
                                             sourceID: route.sourceID, sourceName: route.sourceName)
                     if !self.recoverOnline(entry: entry, failure: .media, platform: PlaybackLogPlatform(source: route.track.source)) {
@@ -1114,11 +1241,15 @@ final class Player: ObservableObject {
                     }
                     return
                 }
-                let info = ResolvedItem(entryID: entry.id, generation: token, sourceID: sourceID, sourceName: route.sourceName,
-                    sourceFingerprint: fingerprint, defaultRevision: route.defaultRevision ?? self.sources.defaultRevision,
-                    upgradedToHTTPS: route.upgradedToHTTPS, onlineMusic: true,
-                    refreshedLink: true, refreshDeadline: nil, platform: PlaybackLogPlatform(source: route.track.source),
-                    alternative: true, startupDeadline: recovery.startupDeadline)
+                guard self.audio.canInsert(item, after: nil) else {
+                    self.qmcLoaders.removeValue(forKey: ObjectIdentifier(item))
+                    self.playbackLog.record(PlaybackLogPlatform(source: route.track.source), status: .failed, failure: .media,
+                                            sourceID: route.sourceID, sourceName: route.sourceName)
+                    if !self.recoverOnline(entry: entry, failure: .media, platform: PlaybackLogPlatform(source: route.track.source)) {
+                        self.stopWithError("系统播放器无法接收备用音频，请重试。")
+                    }
+                    return
+                }
                 self.resolved[ObjectIdentifier(item)] = info
                 if point > 0 { self.confirmedMusicPosition = (info.attemptID, entry.id, point) }
                 self.nextToLoad = self.nextAutomatic(after: entry.id, in: self.entryIDs)
@@ -1246,7 +1377,8 @@ final class Player: ObservableObject {
             stopWithError(message); return
         }
         cancelRadioRecovery()
-        generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); itemStatus = nil
+        cancelBluetoothLyricsTick()
+        generation = UUID(); fetch?.cancel(); fetch = nil; resolved.removeAll(); qmcLoaders.removeAll(); itemStatus = nil
         nextToLoad = nil; deferredError = nil
         audio.pause(); audio.removeAllItems()
         let delay: UInt64
@@ -1350,7 +1482,12 @@ final class Player: ObservableObject {
             playbackLog.select(entryID: currentEntry?.id, track: current)
             if let item, let entry = resolved[ObjectIdentifier(item)] { playbackLog.record(entry.platform, status: .loading) }
         }
-        if let item, let entry = resolved[ObjectIdentifier(item)] { lastActiveAttempt = entry.attemptID }
+        if let item, let entry = resolved[ObjectIdentifier(item)] {
+            lastActiveAttempt = entry.attemptID
+            syncAudioDetails(item: item, entry: entry)
+        } else {
+            clearAudioDetailsIfNoCurrentItem()
+        }
         effects.setCurrent(item, entryID: item.flatMap { resolved[ObjectIdentifier($0)]?.entryID })
         if let seek = pendingSeek, seek.item != item.map(ObjectIdentifier.init) { pendingSeek = nil }
         let available = item.map { !seekableRanges(for: $0).isEmpty } ?? false
@@ -1362,6 +1499,7 @@ final class Player: ObservableObject {
         remote.togglePlayPauseCommand.isEnabled = current != nil
         selectNowPlayingArtwork(for: currentEntry)
         guard let track = current else {
+            cancelBluetoothLyricsTick()
             duration = 0; isActuallyPlaying = false; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return
         }
         let actualDuration = item?.duration.seconds ?? 0
@@ -1386,6 +1524,7 @@ final class Player: ObservableObject {
         else if let point = resumePoint { elapsed = point.seconds }
         else if let seek = pendingSeek { elapsed = seek.seconds }
         else if item != nil, actualTime.isFinite { elapsed = max(0, actualTime) }
+        let bluetoothLyric = prepareBluetoothLyrics(track: track, entryID: currentEntry?.id, position: elapsed, playing: actuallyPlaying)
         if track.isRadio, let item, let station = currentRadioStation, let entry = currentEntry,
            audio.timeControlStatus == .playing, resolved[ObjectIdentifier(item)]?.entryID == entry.id,
            recordedRadioEntryID != entry.id {
@@ -1413,7 +1552,212 @@ final class Player: ObservableObject {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
             if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         }
+        // 在同一份 nowPlayingInfo 上覆盖歌词字段，保留已缓存封面，避免锁屏与车机封面闪烁。
+        if let bluetoothLyric,
+           let metadata = BluetoothLyricsFormatter.format(lyric: bluetoothLyric, originalTitle: track.title,
+                                                           originalArtist: track.artist, mode: bluetoothLyricsMode) {
+            info[MPMediaItemPropertyTitle] = metadata.title
+            if let artist = metadata.artist { info[MPMediaItemPropertyArtist] = artist }
+            if let album = metadata.album { info[MPMediaItemPropertyAlbumTitle] = album }
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         persistQueue()
+    }
+
+    /// NowPlayingView 加载或用户手动选择的歌词可实时覆盖播放器的后台时间轴。
+    func setBluetoothLyrics(_ lyrics: SongLyrics?, for entryID: UUID) {
+        guard let lyrics else { return }
+        cancelBluetoothLyricsLoad()
+        bluetoothLyricsLoadingEntryID = nil
+        bluetoothLyricsEntryID = entryID
+        bluetoothLyricsTimeline = BluetoothLyricsTimeline.from(lyrics)
+        cancelBluetoothLyricsTick()
+        if currentEntry?.id == entryID { updateStatus() }
+    }
+
+    /// 重新读取蓝牙歌词配置；设置页切换开关或显示位置后即时生效。
+    func applyBluetoothLyricsSettings() {
+        cancelBluetoothLyricsTick()
+        if !bluetoothLyricsEnabled {
+            cancelBluetoothLyricsLoad()
+            bluetoothLyricsEntryID = nil
+            bluetoothLyricsLoadingEntryID = nil
+            bluetoothLyricsTimeline = .empty
+        }
+        updateStatus()
+    }
+
+    private var isBluetoothAudioOutputActive: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { output in
+            switch output.portType {
+            case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .carAudio: return true
+            default: return false
+            }
+        }
+    }
+
+    private func updateBluetoothLyricsRoute() {
+        guard bluetoothLyricsEnabled else {
+            cancelBluetoothLyricsTick()
+            return
+        }
+        updateStatus()
+    }
+
+    private func cancelBluetoothLyricsTick() {
+        bluetoothLyricsTickTask?.cancel()
+        bluetoothLyricsTickTask = nil
+    }
+
+    private func cancelBluetoothLyricsLoad() {
+        bluetoothLyricsLoadTask?.cancel()
+        bluetoothLyricsLoadTask = nil
+    }
+
+    private func ensureBluetoothLyricsLoaded(for track: Track, entryID: UUID) {
+        guard bluetoothLyricsEntryID != entryID, bluetoothLyricsLoadingEntryID != entryID else { return }
+        cancelBluetoothLyricsLoad()
+        bluetoothLyricsLoadingEntryID = entryID
+        let presentation = PlaybackSongPresentation(local: offlineFiles.local, downloads: offlineFiles.downloads)
+        let offlineOnly = self.offlineOnly
+        bluetoothLyricsLoadTask = Task { [weak self] in
+            let result = try? await presentation.lyrics(for: track, offlineOnly: offlineOnly, autoMatch: false)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                if self.bluetoothLyricsLoadingEntryID == entryID { self.bluetoothLyricsLoadingEntryID = nil }
+                self.bluetoothLyricsLoadTask = nil
+                guard self.currentEntry?.id == entryID, self.bluetoothLyricsEnabled else { return }
+                if let loaded = result?.lyrics {
+                    self.setBluetoothLyrics(loaded, for: entryID)
+                } else {
+                    // 无时间轴歌词时记住已尝试的条目，避免每次状态刷新都重复发起歌词请求。
+                    self.bluetoothLyricsEntryID = entryID
+                    self.bluetoothLyricsTimeline = .empty
+                    self.cancelBluetoothLyricsTick()
+                    self.updateStatus()
+                }
+            }
+        }
+    }
+
+    /// 计算本次锁屏/车机元数据应展示的歌词行，并安排下一句的精准推送。
+    private func prepareBluetoothLyrics(track: Track, entryID: UUID?, position: Double, playing: Bool) -> String? {
+        guard bluetoothLyricsEnabled, !track.isRadio, let entryID else {
+            cancelBluetoothLyricsTick()
+            return nil
+        }
+        guard !bluetoothLyricsOnlyWhenConnected || isBluetoothAudioOutputActive else {
+            cancelBluetoothLyricsTick()
+            return nil
+        }
+        if bluetoothLyricsEntryID != entryID {
+            cancelBluetoothLyricsTick()
+            ensureBluetoothLyricsLoaded(for: track, entryID: entryID)
+            return nil
+        }
+        guard playing else {
+            cancelBluetoothLyricsTick()
+            return nil
+        }
+        let index = bluetoothLyricsTimeline.activeIndex(at: position)
+        if let next = bluetoothLyricsTimeline.nextTransition(after: index) {
+            scheduleBluetoothLyricsTick(nextTransition: next, position: position)
+        } else {
+            cancelBluetoothLyricsTick()
+        }
+        return bluetoothLyricsTimeline.formattedLine(at: index, includeTranslation: bluetoothLyricsIncludeTranslation)
+    }
+
+    private func scheduleBluetoothLyricsTick(nextTransition: Double, position: Double) {
+        guard bluetoothLyricsTickTask == nil else { return }
+        let target = nextTransition - BluetoothLyricsTimeline.defaultLookahead
+        let delay = min(15.0, max(0.18, target - position))
+        let token = generation
+        bluetoothLyricsTickTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self else { return }
+                self.bluetoothLyricsTickTask = nil
+                guard self.generation == token else { return }
+                self.updateStatus()
+            }
+        }
+    }
+
+    private func resetAudioDetails() {
+        audioDetailsTask?.cancel()
+        audioDetailsTask = nil
+        audioDetailsInspectedAttempt = nil
+        pendingAudioResourceSizes.removeAll()
+        audioDetailsTracker.clear()
+        if currentAudioDetails != nil { currentAudioDetails = nil }
+    }
+
+    private func clearAudioDetailsIfNoCurrentItem() {
+        audioDetailsTask?.cancel()
+        audioDetailsTask = nil
+        audioDetailsInspectedAttempt = nil
+        audioDetailsTracker.clear()
+        if currentAudioDetails != nil { currentAudioDetails = nil }
+    }
+
+    func recordAudioResourceSize(_ sizeBytes: Int64?, for attemptID: UUID) {
+        if let sizeBytes, sizeBytes > 0 {
+            pendingAudioResourceSizes[attemptID] = sizeBytes
+        } else {
+            pendingAudioResourceSizes.removeValue(forKey: attemptID)
+        }
+        if audioDetailsTracker.updateResourceSize(sizeBytes, for: attemptID) {
+            currentAudioDetails = audioDetailsTracker.current
+        }
+    }
+
+    private func syncAudioDetails(item: AVPlayerItem, entry: ResolvedItem) {
+        guard !isRadio, let track = queue.first(where: { $0.id == entry.entryID })?.track else {
+            clearAudioDetailsIfNoCurrentItem()
+            return
+        }
+        let previousAttempt = audioDetailsInspectedAttempt
+        audioDetailsTracker.select(target: entry.attemptID, entryID: entry.entryID, trackID: track.id, attemptID: entry.attemptID)
+        if let pendingSize = pendingAudioResourceSizes[entry.attemptID] {
+            _ = audioDetailsTracker.updateResourceSize(pendingSize, for: entry.attemptID)
+        }
+        if previousAttempt != entry.attemptID {
+            currentAudioDetails = audioDetailsTracker.current
+            if item.status == .readyToPlay {
+                inspectAudioDetailsIfNeeded(item: item, entry: entry)
+            }
+        }
+    }
+
+    private func inspectAudioDetailsIfNeeded(item: AVPlayerItem, entry: ResolvedItem) {
+        guard !isRadio, audioDetailsInspectedAttempt != entry.attemptID else { return }
+        guard let track = queue.first(where: { $0.id == entry.entryID })?.track else { return }
+        audioDetailsInspectedAttempt = entry.attemptID
+        audioDetailsTracker.select(target: entry.attemptID, entryID: entry.entryID, trackID: track.id, attemptID: entry.attemptID)
+        if let pendingSize = pendingAudioResourceSizes[entry.attemptID] {
+            _ = audioDetailsTracker.updateResourceSize(pendingSize, for: entry.attemptID)
+        }
+        audioDetailsTask?.cancel()
+        let asset = item.asset
+        let attemptID = entry.attemptID
+        let accessBitrate = item.accessLog()?.events.last.flatMap { event -> Int? in
+            let rate = event.indicatedAverageBitrate > 0 ? event.indicatedAverageBitrate : event.indicatedBitrate
+            return rate.isFinite && rate > 0 ? Int(rate.rounded()) : nil
+        }
+        audioDetailsTask = Task { [weak self] in
+            var details = await PlaybackAudioDetailsParser.read(from: asset) ?? AudioStreamDetails()
+            if details.bitrate == nil, let accessBitrate { details.bitrate = accessBitrate }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.audioDetailsInspectedAttempt == attemptID else { return }
+                if details.hasAnyInfo {
+                    _ = self.audioDetailsTracker.updateFormat(details, for: attemptID)
+                }
+                self.currentAudioDetails = self.audioDetailsTracker.current
+            }
+        }
     }
 }

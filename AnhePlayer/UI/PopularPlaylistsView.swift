@@ -46,21 +46,37 @@ struct PopularPlaylistsView: View {
                               selection: Binding(get: { filter.platform }, set: { selectPlatform($0) }))
                 .listRowSeparator(.hidden).listRowBackground(AnheTheme.paper)
             categorySection(categoryLoad)
-            Section("\(filter.platform.title)热门歌单") {
+            Section {
                 ForEach(items) { item in
                     Button { selectedPlaylist = item } label: { PublicPlaylistRow(item: item, artwork: metadata[item.id]?.artwork) }
+                        .buttonStyle(AnheButtonStyle(kind: .plain))
                 }
                 if completed != current || loading != nil {
-                    ProgressView(items.isEmpty ? "正在读取热门歌单…" : current.offset == 0 ? "正在刷新…" : "正在加载更多…")
+                    HStack(spacing: 10) {
+                        ProgressView().tint(AnheTheme.accent)
+                        Text(items.isEmpty ? "正在读取热门歌单…" : current.offset == 0 ? "正在刷新…" : "正在加载更多…")
+                            .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    }
+                    .frame(minHeight: AppLayout.controlHeight)
                 } else if let error {
-                    Text(error).foregroundStyle(.secondary)
-                    Button("重试") { offset = failedOffset ?? offset; revision &+= 1 }
+                    VStack(alignment: .leading, spacing: 8) {
+                        AnheItemInfo(tone: .warning, text: error)
+                        Button("重试") { offset = failedOffset ?? offset; revision &+= 1 }
+                            .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                    }
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
                 } else if let nextOffset {
-                    Button { offset = nextOffset } label: { Label("加载更多歌单", systemImage: "arrow.down.circle") }
-                        .anhePaginationMarker()
+                    AnhePaginationFooter(loading: false, error: nil, hasMore: true) { offset = nextOffset }
                 } else if items.isEmpty {
-                    Text("当前分类暂无热门歌单。").foregroundStyle(.secondary)
+                    AnheStateCard(symbol: "music.note.list", title: "当前分类暂无热门歌单",
+                                  message: "可以切换其他分类或平台看看。",
+                                  actionTitle: "刷新", action: { offset = 0; revision &+= 1 })
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                 }
+            } header: {
+                AnheItemOuterTitle("\(filter.platform.title)热门歌单")
             }
         }
         .anheLibraryListStyle()
@@ -86,7 +102,7 @@ struct PopularPlaylistsView: View {
     private var canAutoPage: Bool { loading == nil && completed == request && error == nil && nextOffset != nil && !items.isEmpty }
 
     private func categorySection(_ current: CategoryRequest) -> some View {
-        Section("分类") {
+        Section {
             Menu {
                 Button { selectCategory(nil) } label: {
                     if filter.category == nil { Label("全部分类", systemImage: "checkmark") }
@@ -117,7 +133,18 @@ struct PopularPlaylistsView: View {
                     }
                 }
             } label: {
-                Label(filter.category?.title ?? "全部分类", systemImage: "line.3.horizontal.decrease.circle")
+                HStack(spacing: 8) {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .foregroundStyle(AnheTheme.accent)
+                    Text(filter.category?.title ?? "全部分类")
+                        .font(AnheTypography.main.weight(.medium))
+                        .foregroundStyle(AnheTheme.text)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AnheTheme.subText.opacity(0.7))
+                }
+                .frame(minHeight: AppLayout.controlHeight)
             }
             if !filterHistory.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -128,6 +155,8 @@ struct PopularPlaylistsView: View {
                         Spacer()
                         Button("清空") { clearFilterHistory() }
                             .font(AnheTypography.sub)
+                            .foregroundStyle(AnheTheme.accent)
+                            .frame(minHeight: AppLayout.controlHeight)
                             .buttonStyle(AnheButtonStyle(kind: .plain))
                             .accessibilityLabel("清空筛选历史")
                     }
@@ -141,11 +170,11 @@ struct PopularPlaylistsView: View {
                                         .lineLimit(1).fixedSize()
                                         .foregroundStyle(isSelected ? AnheTheme.accent : AnheTheme.text)
                                         .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(isSelected ? AnheTheme.accentSurface : AnheTheme.paper, in: Capsule())
+                                        .frame(minHeight: 36)
+                                        .background(isSelected ? AnheTheme.accentSurface : AnheTheme.subtleSurface, in: Capsule())
                                         .overlay(
                                             Capsule()
-                                                .stroke(isSelected ? AnheTheme.accent.opacity(0.45) : AnheTheme.stroke, lineWidth: 1)
+                                                .strokeBorder(isSelected ? AnheTheme.accent.opacity(0.45) : AnheTheme.stroke, lineWidth: 1)
                                         )
                                 }
                                 .buttonStyle(AnheButtonStyle(kind: .plain))
@@ -157,11 +186,22 @@ struct PopularPlaylistsView: View {
                 .padding(.vertical, 4)
             }
             if categoriesCompleted != current {
-                ProgressView("正在读取分类…")
+                HStack(spacing: 10) {
+                    ProgressView().tint(AnheTheme.accent)
+                    Text("正在读取分类…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                }
+                .frame(minHeight: AppLayout.controlHeight)
             } else if categoriesFailed {
-                Text("分类暂不可用，仍可浏览全部歌单。").font(.caption).foregroundStyle(.secondary)
-                Button("重试分类") { categoryRevision &+= 1 }
+                VStack(alignment: .leading, spacing: 8) {
+                    AnheItemInfo(tone: .warning, text: "分类暂不可用，仍可浏览全部歌单。")
+                    Button("重试分类") { categoryRevision &+= 1 }
+                        .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
+                }
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
             }
+        } header: {
+            AnheItemOuterTitle("分类")
         }
     }
 

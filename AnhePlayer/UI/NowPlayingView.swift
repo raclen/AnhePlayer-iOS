@@ -18,11 +18,41 @@ enum LyricsLineSpacing {
 
 struct LyricsLineSpacingControl: View {
     @Binding var spacing: Int
+
     var body: some View {
-        Stepper(value: Binding(get: { LyricsLineSpacing.clamped(spacing) }, set: { spacing = $0 }),
-                in: LyricsLineSpacing.range, step: 2) {
-            Text("歌词行距 \(LyricsLineSpacing.clamped(spacing))").font(.footnote.monospacedDigit())
-        }.frame(minHeight: 44).accessibilityLabel("歌词行距")
+        let current = LyricsLineSpacing.clamped(spacing)
+        HStack(spacing: 8) {
+            Text("歌词行距")
+                .font(AnheTypography.sub.weight(.medium))
+                .foregroundStyle(AnheTheme.text)
+            Spacer(minLength: 4)
+            step(-2, symbol: "minus", label: "减小歌词行距", current: current)
+            Text("\(current)")
+                .font(AnheTypography.sub.weight(.semibold).monospacedDigit())
+                .foregroundStyle(AnheTheme.text)
+                .frame(minWidth: 32)
+                .multilineTextAlignment(.center)
+                .accessibilityLabel("歌词行距 \(current)")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: spacing = LyricsLineSpacing.clamped(current + 2)
+                    case .decrement: spacing = LyricsLineSpacing.clamped(current - 2)
+                    @unknown default: break
+                    }
+                }
+            step(2, symbol: "plus", label: "增大歌词行距", current: current)
+        }
+        .frame(minHeight: AppLayout.controlHeight)
+    }
+
+    private func step(_ amount: Int, symbol: String, label: String, current: Int) -> some View {
+        let next = LyricsLineSpacing.clamped(current + amount)
+        return Button { spacing = next } label: {
+            Image(systemName: symbol).font(.subheadline.weight(.semibold))
+                .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(AnheIconButtonStyle()).accessibilityLabel(label).disabled(next == current)
     }
 }
 
@@ -32,10 +62,16 @@ struct LyricsFontSizeControl: View {
     var body: some View {
         let current = LyricsFontSize.clamped(size)
         HStack(spacing: 8) {
+            Text("歌词字号")
+                .font(AnheTypography.sub.weight(.medium))
+                .foregroundStyle(AnheTheme.text)
+            Spacer(minLength: 4)
             step(-2, symbol: "minus", label: "减小歌词字号", current: current)
-            Text("歌词字号 \(current)")
-                .font(.footnote.weight(.medium)).monospacedDigit()
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            Text("\(current)")
+                .font(AnheTypography.sub.weight(.semibold).monospacedDigit())
+                .foregroundStyle(AnheTheme.text)
+                .frame(minWidth: 32)
+                .multilineTextAlignment(.center)
                 .accessibilityLabel("歌词字号 \(current) 点")
                 .accessibilityAdjustableAction { direction in
                     switch direction {
@@ -46,13 +82,15 @@ struct LyricsFontSizeControl: View {
                 }
             step(2, symbol: "plus", label: "增大歌词字号", current: current)
         }
+        .frame(minHeight: AppLayout.controlHeight)
     }
 
     private func step(_ amount: Int, symbol: String, label: String, current: Int) -> some View {
         let next = LyricsFontSize.clamped(current + amount)
         return Button { size = next } label: {
             Image(systemName: symbol).font(.subheadline.weight(.semibold))
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                .contentShape(Rectangle())
         }
         .buttonStyle(AnheIconButtonStyle()).accessibilityLabel(label).disabled(next == current)
     }
@@ -74,13 +112,13 @@ struct PlayerBar: View {
             HStack(spacing: 4) {
                 Button(action: open) {
                     HStack(spacing: 10) {
-                        PlaybackArtwork(track: track, image: image, cornerRadius: 12)
+                        PlaybackArtwork(track: track, image: image, cornerRadius: AnheShape.thumb)
                             .frame(width: AppLayout.thumbnail, height: AppLayout.thumbnail)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(track.title).font(AnheTypography.main.weight(.semibold))
                                 .foregroundStyle(AnheTheme.text).lineLimit(1)
                             Text(player.problem ?? playbackSubtitle(track)).font(AnheTypography.sub)
-                                .foregroundStyle(player.problem == nil ? AnheTheme.subText : Color.red).lineLimit(1)
+                                .foregroundStyle(player.problem == nil ? AnheTheme.subText : AnheTheme.danger).lineLimit(1)
                         }
                     }
                     .padding(.leading, 8).padding(.trailing, 4)
@@ -105,10 +143,14 @@ struct PlayerBar: View {
             .padding(.trailing, 8)
             .overlay(alignment: .bottomLeading) {
                 if !track.isRadio, player.duration > 0 {
-                    Rectangle().fill(AnheTheme.accent)
-                        .frame(width: min(area.size.width, max(0, area.size.width * min(1, max(0, player.elapsed / player.duration)))), height: 2)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(AnheTheme.trackInactive)
+                            .frame(width: area.size.width, height: 2.5)
+                        Capsule().fill(AnheTheme.accent)
+                            .frame(width: min(area.size.width, max(0, area.size.width * min(1, max(0, player.elapsed / player.duration)))), height: 2.5)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
         }
@@ -220,6 +262,9 @@ struct NowPlayingView: View {
                 case .artwork(let value): artworkChoice = Chosen(entryID: request.entryID, value: value)
                 }
             }
+            .preferredColorScheme(.dark)
+            .environment(\.colorScheme, .dark)
+            .tint(AnheTheme.accent)
             .anheSheetStyle(detents: [.medium, .large])
         }
         .onChange(of: player.currentEntry?.id) { _ in clearMatch() }
@@ -279,6 +324,8 @@ struct NowPlayingView: View {
             let presentation = PlaybackSongPresentation(local: localMusic.files, downloads: downloads.files)
             await lyricsState.load(track: track, entryID: entry.id, presentation: presentation,
                                    offlineOnly: player.offlineOnly, autoMatch: autoLyrics && canMatch, selected: lyricsSelection?.value)
+            guard !Task.isCancelled, lyricsState.entryID == entry.id, let loaded = lyricsState.lyrics else { return }
+            player.setBluetoothLyrics(loaded, for: entry.id)
         }
         .sheet(isPresented: $showQueue) {
             NavigationStack {
@@ -295,6 +342,9 @@ struct NowPlayingView: View {
                 AudioEffectsView(effects: player.effects)
                     .toolbar { ToolbarItem(placement: .confirmationAction) { PlayerSheetCloseButton { showAudioEffects = false } } }
             }
+            .preferredColorScheme(.dark)
+            .environment(\.colorScheme, .dark)
+            .tint(AnheTheme.accent)
             .anheSheetStyle(detents: [.medium, .large])
         }
     }
@@ -345,24 +395,28 @@ struct NowPlayingView: View {
                 })
                 .tag(false)
                 if supportsLyrics {
-                    VStack(spacing: 0) {
+                    VStack(spacing: 8) {
                         PlaybackLyrics(entryID: entry.id, state: lyricsState, position: draftPosition ?? player.elapsed,
                                        textSize: fullLyricsBaseSize * lyricsScale,
                                        openMatch: canMatch ? { openMatch(.lyrics, entry) } : nil)
                             .id(entry.id)
-                        VStack(spacing: 0) {
-                          HStack(spacing: 4) {
-                            if canMatch, lyricsState.lyrics != nil {
-                                Button { openMatch(.lyrics, entry) } label: {
-                                    Image(systemName: "magnifyingglass").frame(minWidth: 44, minHeight: 44)
-                                }.buttonStyle(AnheIconButtonStyle()).accessibilityLabel("查找其他歌词")
-                                Spacer(minLength: 0)
+                        VStack(spacing: 2) {
+                            HStack(spacing: 4) {
+                                if canMatch, lyricsState.lyrics != nil {
+                                    Button { openMatch(.lyrics, entry) } label: {
+                                        Image(systemName: "magnifyingglass")
+                                            .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                                    }
+                                    .buttonStyle(AnheIconButtonStyle())
+                                    .accessibilityLabel("查找其他歌词")
+                                }
+                                LyricsFontSizeControl(size: $lyricsFontSize)
                             }
-                            LyricsFontSizeControl(size: $lyricsFontSize)
-                          }
-                          LyricsLineSpacingControl(spacing: $lyricsLineSpacing)
+                            LyricsLineSpacingControl(spacing: $lyricsLineSpacing)
                         }
-                        .foregroundStyle(AnheTheme.subText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
                     }
                     .padding(.horizontal, AppLayout.playerInset)
                     .tag(true)
@@ -372,7 +426,8 @@ struct NowPlayingView: View {
             .frame(height: pageHeight)
             if entry.track.isRadio {
                 Label(player.problem ?? "正在收听直播", systemImage: "dot.radiowaves.left.and.right")
-                    .font(.caption).foregroundStyle(player.problem == nil ? .white : AnheTheme.color(0xFFBCC6))
+                    .font(AnheTypography.sub.weight(.medium))
+                    .foregroundStyle(player.problem == nil ? Color.white : AnheTheme.danger)
                     .frame(height: AppLayout.progressHeight).padding(.horizontal, AppLayout.playerInset)
             } else {
                 PlaybackTimeline(entryID: entry.id, draft: $draftPosition)
@@ -388,9 +443,23 @@ struct NowPlayingView: View {
         .frame(maxWidth: .infinity)
         .overlay(alignment: .bottom) {
             if let problem = player.problem ?? (entry.track.isRadio ? favorites.problem : (entry.track.isLocal ? localMusic.problem ?? listening.problem : listening.problem)) {
-                Text(problem).font(.caption).foregroundStyle(AnheTheme.color(0xFFBCC6))
-                    .padding(8).background(AnheTheme.playerBase, in: RoundedRectangle(cornerRadius: 8))
-                    .padding(.horizontal, AppLayout.playerInset).padding(.bottom, 58)
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .accessibilityHidden(true)
+                    Text(problem)
+                        .font(AnheTypography.sub)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(AnheTheme.danger)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(AnheTheme.dangerSurface, in: RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous)
+                        .stroke(AnheTheme.danger.opacity(0.28), lineWidth: 0.5)
+                }
+                .padding(.horizontal, AppLayout.playerInset).padding(.bottom, 58)
             }
         }
     }
@@ -685,7 +754,7 @@ private struct PlayerControl: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: emphasis.symbolSize, weight: .semibold))
-                .foregroundStyle(emphasis == .featured ? AnheTheme.playerBase : (highlighted ? AnheTheme.accent : AnheTheme.text))
+                .foregroundStyle(emphasis == .featured ? AnheTheme.onAccent : (highlighted ? AnheTheme.accent : AnheTheme.text))
                 .frame(width: emphasis.size, height: emphasis.size)
                 .background(emphasis == .featured ? AnheTheme.accent : (highlighted ? AnheTheme.accentSurface : Color.clear), in: Circle())
                 .contentShape(Circle())
@@ -788,7 +857,7 @@ private enum CatalogThumbnail {
 struct TrackThumbnail: View {
     let track: Track
     var edge: CGFloat = AppLayout.thumbnail
-    var radius: CGFloat = 9
+    var radius: CGFloat = AnheShape.thumb
     var catalogArtwork = false
 
     var body: some View {
@@ -800,6 +869,7 @@ struct TrackThumbnail: View {
 }
 
 private struct PlaybackArtwork: View {
+    @Environment(\.displayScale) private var displayScale
     let track: Track
     let image: UIImage?
     let cornerRadius: CGFloat
@@ -827,6 +897,10 @@ private struct PlaybackArtwork: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1 / max(displayScale, 1))
+        }
         .accessibilityHidden(true)
     }
 
@@ -932,17 +1006,41 @@ private struct PlaybackLyrics: View {
                 case .plain(let text):
                     ScrollView {
                         Text(text).font(.system(size: textSize, weight: .semibold)).lineSpacing(lineSpacing)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 16)
                     }
+                    .mask(lyricsEdgeFade)
                 }
             } else {
-                VStack(spacing: 10) {
-                    Label(state.offlineLyrics ? "暂无离线歌词" : "暂无歌词", systemImage: "quote.bubble").foregroundStyle(.secondary)
+                VStack(spacing: 12) {
+                    Image(systemName: "quote.bubble")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(AnheTheme.subText)
+                        .accessibilityHidden(true)
+                    Text(state.offlineLyrics ? "暂无离线歌词" : "暂无歌词")
+                        .font(AnheTypography.main)
+                        .foregroundStyle(AnheTheme.subText)
                     if let openMatch { Button("查找歌词", action: openMatch).buttonStyle(AnheButtonStyle(kind: .secondary)) }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var lyricsEdgeFade: some View {
+        if contrast == .increased {
+            Color.white
+        } else {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .white, location: 0.08),
+                    .init(color: .white, location: 0.92),
+                    .init(color: .clear, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
     }
 
     @ViewBuilder private var previewLines: some View {
@@ -992,8 +1090,9 @@ private struct PlaybackLyrics: View {
                         .id(position)
                     }
                 }
-                .padding(.vertical, 10)
+                .padding(.vertical, 16)
             }
+            .mask(lyricsEdgeFade)
             .onAppear { if let active { proxy.scrollTo(active, anchor: .center) } }
             .onChange(of: active) { position in
                 guard let position else { proxy.scrollTo(0, anchor: .top); return }

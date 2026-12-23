@@ -154,22 +154,6 @@ struct LibraryView: View {
         .fullScreenCover(isPresented: $showNowPlaying) {
             nowPlaying
         }
-        .sheet(item: Binding(
-            get: { showNowPlaying ? nil : sources.pendingUpdateQueue.first },
-            set: { next in
-                if next == nil, let first = sources.pendingUpdateQueue.first {
-                    sources.dismissUpdatePrompt(first.id)
-                }
-            }
-        )) { alert in
-            SourceUpdateAlertSheet(
-                alert: alert,
-                remainingCount: max(0, sources.pendingUpdateQueue.count - 1)
-            ) {
-                sources.dismissUpdatePrompt(alert.sourceID)
-            }
-            .environmentObject(sources)
-        }
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
             Button("创建") { playlists.create(playlistName, with: newPlaylistTrack); newPlaylistTrack = nil }
@@ -235,40 +219,52 @@ struct LibraryView: View {
 
     private var settings: some View {
         List {
-            Section("音源") {
-                shortcut(.sources, detail: sources.activity?.rawValue ?? sources.name ?? "未启用")
+            Section {
+                let sourceBase = sources.activity?.rawValue ?? sources.name ?? "未启用"
+                let sourceDetail = sources.updateAlerts.isEmpty ? sourceBase : "\(sourceBase) · 有更新"
+                shortcut(.sources, detail: sourceDetail)
+            } header: {
+                AnheItemOuterTitle("音源")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            Section("播放与显示") {
+            .anheSettingsRowInsets()
+            Section {
                 shortcut(.playbackSettings)
                 shortcut(.audioEffects)
                 shortcut(.presentation)
                 shortcut(.radioSettings)
+            } header: {
+                AnheItemOuterTitle("播放与显示")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            Section("通用") {
-                Picker("启动页面", selection: $startupPage) {
+            .anheSettingsRowInsets()
+            Section {
+                Picker(selection: $startupPage) {
                     ForEach(availableStartPages) { page in Text(page.title).tag(page) }
+                } label: {
+                    Label("启动页面", systemImage: "house")
                 }
                 shortcut(.extensions)
+            } header: {
+                AnheItemOuterTitle("通用")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            Section("数据与诊断") {
+            .anheSettingsRowInsets()
+            Section {
                 shortcut(.backup)
                 shortcut(.diagnostics)
+            } header: {
+                AnheItemOuterTitle("数据与诊断")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            .anheSettingsRowInsets()
             Section {
                 Button { player.play(Track.samples, from: 0) } label: {
                     LibraryEntryLabel(title: "播放随附音乐", symbol: "headphones", detail: "无需网络或音源")
                 }
                 .buttonStyle(AnheButtonStyle(kind: .plain))
             } header: {
-                Text("离线试听")
+                AnheItemOuterTitle("离线试听")
             } footer: {
-                Text("会用随附音乐替换当前播放队列，无需导入音源。")
+                AnheItemOuterTip("会用随附音乐替换当前播放队列，无需导入音源。")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            .anheSettingsRowInsets()
         }
         .anheSettingsListStyle()
         .font(AnheTypography.main)
@@ -284,17 +280,20 @@ struct LibraryView: View {
                 Toggle("QQ 音乐", isOn: $showQQ)
                 Toggle("电台", isOn: $showRadio)
             } header: {
-                Text("侧边菜单")
+                AnheItemOuterTitle("侧边菜单")
             } footer: {
-                Text("隐藏入口不会退出账号或清除数据。隐藏启动页后，下次打开会进入本地音乐。")
+                AnheItemOuterTip("隐藏入口不会退出账号或清除数据。隐藏启动页后，下次打开会进入本地音乐。")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            Section("汽水音乐") {
-                Text("可在搜索中找歌。暂未确认向第三方 iOS 播放器开放的个人歌单授权，本应用不提供账号登录。")
-                    .font(AnheTypography.sub)
-                    .foregroundStyle(AnheTheme.subText)
+            .anheSettingsRowInsets()
+            Section {
+                AnheItemInfo(tone: .info,
+                             text: "可在搜索中找歌。暂未确认向第三方 iOS 播放器开放的个人歌单授权，本应用不提供账号登录。",
+                             symbol: "info.circle")
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            } header: {
+                AnheItemOuterTitle("汽水音乐")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         }
         .anheSettingsListStyle()
         .font(AnheTypography.main)
@@ -408,9 +407,9 @@ struct LibraryView: View {
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityFocused($drawerHeadingFocused)
                     Spacer(minLength: 0)
-                    Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                        .font(.caption2.monospacedDigit()).foregroundStyle(AnheTheme.subText)
-                        .padding(5).background(AnheTheme.paper, in: RoundedRectangle(cornerRadius: 6))
+                    if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !version.isEmpty {
+                        AnheBadge(text: "v\(version)", foreground: AnheTheme.accent, background: AnheTheme.accentSurface)
+                    }
                     Button { setDrawerOpen(false) } label: {
                         Label("关闭侧边菜单", systemImage: "xmark").labelStyle(.iconOnly)
                     }
@@ -478,10 +477,10 @@ struct LibraryView: View {
             .padding(.leading, nested ? 20 : 16).padding(.trailing, 16).padding(.vertical, 8)
             .frame(minHeight: AppLayout.drawerRowHeight)
             .background(selected ? AnheTheme.accentSurface : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(selected ? AnheTheme.accent.opacity(0.35) : Color.clear, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous)
+                    .stroke(selected ? AnheTheme.accent.opacity(0.32) : Color.clear, lineWidth: 0.5)
             }
             .contentShape(Rectangle())
         }
@@ -520,7 +519,12 @@ struct LibraryView: View {
     @ViewBuilder private func playerInset(showingRadio: Bool) -> some View {
         if showingRadio {
             if let station = player.currentRadioStation {
-                RadioMiniBar(station: station) { showNowPlaying = true }
+                let bar = RadioMiniBar(station: station) { showNowPlaying = true }
+                if #available(iOS 18.0, *), !reduceMotion {
+                    bar.matchedTransitionSource(id: "mini-player", in: playerTransition)
+                } else {
+                    bar
+                }
             }
         } else if let track = player.current {
             miniPlayer(track)
@@ -549,6 +553,12 @@ struct LibraryView: View {
 struct PlaybackSettingsView: View {
     @EnvironmentObject private var player: Player
     @AppStorage(Player.radioReconnectKey) private var radioReconnect = true
+    @AppStorage(Player.autoSwitchSourceKey) private var autoSwitchSource = true
+    @AppStorage(Player.autoResumeOnLaunchKey) private var autoResumeOnLaunch = false
+    @AppStorage(Player.bluetoothLyricsKey) private var bluetoothLyrics = false
+    @AppStorage(Player.bluetoothLyricsModeKey) private var bluetoothLyricsModeRaw = BluetoothLyricsMode.title.rawValue
+    @AppStorage(Player.bluetoothLyricsOnlyConnectedKey) private var bluetoothLyricsOnlyConnected = true
+    @AppStorage(Player.bluetoothLyricsTranslationKey) private var bluetoothLyricsTranslation = false
     @AppStorage(LyricsFontSize.preferenceKey) private var lyricsFontSize = LyricsFontSize.defaultValue
     @AppStorage(LyricsLineSpacing.preferenceKey) private var lyricsLineSpacing = LyricsLineSpacing.defaultValue
     @ScaledMetric(relativeTo: .title2) private var lyricSampleSize: CGFloat = 22
@@ -556,6 +566,15 @@ struct PlaybackSettingsView: View {
 
     var body: some View {
         List {
+            Section {
+                Toggle("播放失败时自动换源", isOn: $autoSwitchSource)
+                Toggle("启动时自动续播", isOn: $autoResumeOnLaunch)
+            } header: {
+                AnheItemOuterTitle("播放行为")
+            } footer: {
+                AnheItemOuterTip("自动换源在当前音源无法取流或播放出错时，依次尝试同曲的其他平台与已导入音源。启动时自动续播仅在冷启动回到前台且存在上次音乐队列时生效，不影响电台。")
+            }
+            .anheSettingsRowInsets()
             Section {
                 Toggle("允许与其他应用同时播放", isOn: Binding(
                     get: { player.allowsAudioMixing },
@@ -565,27 +584,59 @@ struct PlaybackSettingsView: View {
                     }
                 ))
             } header: {
-                Text("音频会话")
+                AnheItemOuterTitle("音频会话")
             } footer: {
-                Text("开启后，歌曲和电台可以与其他应用同时出声。锁屏仍可收听，但 AnhePlayer 的播放卡片可能不显示，耳机按键由系统分配。")
+                AnheItemOuterTip("开启后，歌曲和电台可以与其他应用同时出声。锁屏仍可收听，但 AnhePlayer 的播放卡片可能不显示，耳机按键由系统分配。")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            Section("歌词显示") {
+            .anheSettingsRowInsets()
+            Section {
+                Toggle("蓝牙 / 车机歌词", isOn: $bluetoothLyrics)
+                if bluetoothLyrics {
+                    AnheSegmentedPicker(options: BluetoothLyricsMode.allCases, selection: Binding(
+                        get: { BluetoothLyricsMode.fromStoredValue(bluetoothLyricsModeRaw) },
+                        set: { bluetoothLyricsModeRaw = $0.rawValue }
+                    ), title: { $0.title })
+                    Text(BluetoothLyricsMode.fromStoredValue(bluetoothLyricsModeRaw).hint)
+                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    Toggle("仅连接蓝牙音频时开启", isOn: $bluetoothLyricsOnlyConnected)
+                    Toggle("同时显示翻译歌词", isOn: $bluetoothLyricsTranslation)
+                }
+            } header: {
+                AnheItemOuterTitle("蓝牙歌词")
+            } footer: {
+                AnheItemOuterTip("开启后，连接车载蓝牙或耳机播放时，将当前歌词同步显示在系统「正在播放」与车机屏幕；暂停、拖动进度或遇到无时间轴歌词时自动恢复原歌名。")
+            }
+            .anheSettingsRowInsets()
+            .onChange(of: bluetoothLyrics) { _ in player.applyBluetoothLyricsSettings() }
+            .onChange(of: bluetoothLyricsModeRaw) { _ in player.applyBluetoothLyricsSettings() }
+            .onChange(of: bluetoothLyricsOnlyConnected) { _ in player.applyBluetoothLyricsSettings() }
+            .onChange(of: bluetoothLyricsTranslation) { _ in player.applyBluetoothLyricsSettings() }
+            Section {
                 LyricsFontSizeControl(size: $lyricsFontSize)
                 LyricsLineSpacingControl(spacing: $lyricsLineSpacing)
-                Text("歌词排版预览\n跟随歌声，慢慢相伴")
-                    .font(.system(size: lyricSampleSize * CGFloat(LyricsFontSize.clamped(lyricsFontSize)) / CGFloat(LyricsFontSize.defaultValue)))
-                    .lineSpacing(CGFloat(LyricsLineSpacing.clamped(lyricsLineSpacing)))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("排版预览").font(AnheTypography.badge).foregroundStyle(AnheTheme.subText)
+                    Text("歌词排版预览\n跟随歌声，慢慢相伴")
+                        .font(.system(size: lyricSampleSize * CGFloat(LyricsFontSize.clamped(lyricsFontSize)) / CGFloat(LyricsFontSize.defaultValue), weight: .semibold))
+                        .foregroundStyle(AnheTheme.text)
+                        .lineSpacing(CGFloat(LyricsLineSpacing.clamped(lyricsLineSpacing)))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(14)
+                .background(AnheTheme.subtleSurface, in: RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
+                .padding(.vertical, 4)
+            } header: {
+                AnheItemOuterTitle("歌词显示")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            .anheSettingsRowInsets()
             Section {
                 Toggle("电台掉线与卡顿自动重连", isOn: $radioReconnect)
             } header: {
-                Text("在线电台")
+                AnheItemOuterTitle("在线电台")
             } footer: {
-                Text("只尝试恢复正在收听的频道，不会自动改播其他频道。")
+                AnheItemOuterTip("只尝试恢复正在收听的频道，不会自动改播其他频道。")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            .anheSettingsRowInsets()
         }
         .anheSettingsListStyle()
         .font(AnheTypography.main)
@@ -608,35 +659,50 @@ struct OnlinePlaylistRow: View {
         let description = [item.creator, item.songCount.map { "\($0) 首" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(spacing: 12) {
             Image(systemName: "music.note.list")
-                .font(.body.weight(.semibold))
+                .font(.system(size: AppLayout.itemIcon, weight: .semibold))
                 .foregroundStyle(AnheTheme.accent)
-                .frame(width: 46, height: 46)
-                .background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: 9))
+                .frame(width: AppLayout.thumbnail, height: AppLayout.thumbnail)
+                .background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: AnheShape.thumb, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                if !description.isEmpty { Text(description).font(.subheadline).foregroundStyle(.secondary) }
+                Text(item.title).font(AnheTypography.main.weight(.medium)).foregroundStyle(AnheTheme.text).lineLimit(2)
+                if !description.isEmpty { Text(description).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText) }
             }
             Spacer()
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-        }.contentShape(Rectangle())
+            Image(systemName: "chevron.right").font(AnheTypography.sub.weight(.semibold)).foregroundStyle(AnheTheme.subText.opacity(0.6))
+        }
+        .frame(minHeight: AppLayout.thumbnail)
+        .contentShape(Rectangle())
     }
 }
 
-func trackLabel(_ track: Track, album: String? = nil, catalogArtwork: Bool = false) -> some View {
+func trackLabel(_ track: Track, album: String? = nil, catalogArtwork: Bool = false,
+                qualityBadge: LocalSong.QualityBadge? = nil) -> some View {
     let artist = track.artist.isEmpty ? "未知歌手" : track.artist
     let albumName = album ?? track.sourceData?.meta.albumName ?? ""
     return HStack(spacing: 11) {
         TrackThumbnail(track: track, catalogArtwork: catalogArtwork)
         VStack(alignment: .leading, spacing: 3) {
-            Text(track.title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-            Text(albumName.isEmpty ? artist : "\(artist) · \(albumName)")
-                .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            Text(track.title).font(AnheTypography.main.weight(.medium)).foregroundStyle(AnheTheme.text).lineLimit(2)
+            HStack(spacing: 6) {
+                if let qualityBadge {
+                    let badgeStyle: (Color, Color) = {
+                        switch qualityBadge {
+                        case .hiRes: return (AnheTheme.warning, AnheTheme.warningSurface)
+                        case .sq: return (AnheTheme.info, AnheTheme.infoSurface)
+                        case .hq: return (AnheTheme.subText, AnheTheme.subtleSurface)
+                        }
+                    }()
+                    AnheBadge(text: qualityBadge.rawValue, foreground: badgeStyle.0, background: badgeStyle.1)
+                }
+                Text(albumName.isEmpty ? artist : "\(artist) · \(albumName)")
+                    .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(2)
+            }
         }
         Spacer(minLength: 2)
         if track.isRadio || track.seconds > 0 {
             Text(track.isRadio ? "直播" : clockText(Double(track.seconds)))
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .font(AnheTypography.sub.monospacedDigit()).foregroundStyle(AnheTheme.subText)
         }
     }
     .frame(minHeight: AppLayout.thumbnail)
@@ -717,26 +783,49 @@ private struct ListeningCollectionView: View {
         let visible = PlaylistTrackBrowsing(query: query, order: .original).visibleTracks(in: items)
         List {
             if let problem = listening.problem {
-                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                AnheItemInfo(tone: .error, text: problem)
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             }
             if let problem = playlists.problem {
-                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                AnheItemInfo(tone: .error, text: problem)
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             }
-            if let status = selection.status { Text(status).font(.subheadline).foregroundStyle(.secondary) }
+            if let status = selection.status {
+                AnheItemInfo(tone: .info, text: status)
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
+            }
             if selection.isSelecting {
                 TrackSelectionControls(selection: selection, tracks: items, visible: visible,
                                        removalTitle: collection == .recent ? "移除播放记录" : nil,
                                        remove: collection == .recent ? { removal = .selected($0) } : nil)
             }
             if items.isEmpty {
-                Label(collection == .favorites ? "还没有收藏的歌曲" : "还没有播放记录", systemImage: collection.symbol)
-                    .foregroundStyle(.secondary)
+                AnheStateCard(
+                    symbol: collection.symbol,
+                    title: collection == .favorites ? "还没有收藏的歌曲" : "还没有播放记录",
+                    message: collection == .favorites ? "在播放页或歌曲菜单点爱心即可收藏。" : "开始播放歌曲后，这里会记录最近听过的曲目。"
+                )
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
             } else {
                 if !selection.isSelecting && query.allSatisfy(\.isWhitespace) {
-                    Button { player.play(items, from: 0) } label: { Label("按顺序播放", systemImage: "play.fill") }
+                    Button { player.play(items, from: 0) } label: {
+                        Label("按顺序播放 · \(items.count) 首", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(AnheButtonStyle(kind: .secondary))
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
                 }
                 if visible.isEmpty {
-                    LibraryEntryLabel(title: "没有匹配的歌曲", symbol: "magnifyingglass")
+                    AnheStateCard(symbol: "magnifyingglass", title: "没有匹配的歌曲", message: "试试歌名或歌手关键词。", actionTitle: "清除搜索") {
+                        query = ""
+                    }
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
                 }
                 ForEach(visible) { track in
                     VStack(alignment: .leading, spacing: 4) {
@@ -750,7 +839,8 @@ private struct ListeningCollectionView: View {
                         }
                         if collection == .recent, let entry = listening.recent.first(where: { $0.id == track.id }) {
                             Text(entry.playedAt, format: .dateTime.month().day().hour().minute())
-                                .font(.caption2).foregroundStyle(.secondary)
+                                .font(AnheTypography.badge).foregroundStyle(AnheTheme.subText)
+                                .padding(.leading, AppLayout.thumbnail + 11)
                         }
                     }
                     .swipeActions(allowsFullSwipe: false) {
@@ -821,60 +911,92 @@ private struct SourcesView: View {
     @State private var pendingRemoval: SourceLibrary.SourceSummary?
     var body: some View {
         List {
-            Section("当前音源") {
-                Text(sources.name ?? "未启用")
-                if let activity = sources.activity { ProgressView(activity.rawValue) }
+            Section {
+                HStack(spacing: 10) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: AppLayout.itemIcon, weight: .medium))
+                        .foregroundStyle(sources.name == nil ? AnheTheme.subText : AnheTheme.accent)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                    Text(sources.name ?? "未启用")
+                        .font(AnheTypography.main.weight(.semibold))
+                        .foregroundStyle(AnheTheme.text)
+                    Spacer(minLength: 8)
+                    AnheBadge(
+                        text: sources.name == nil ? "未启用" : "已启用",
+                        foreground: sources.name == nil ? AnheTheme.subText : AnheTheme.success,
+                        background: sources.name == nil ? AnheTheme.subtleSurface : AnheTheme.successSurface
+                    )
+                }
+                .frame(minHeight: AppLayout.controlHeight)
+                if let activity = sources.activity {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(AnheTheme.accent)
+                        Text(activity.rawValue).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    }
+                    .frame(minHeight: AppLayout.controlHeight)
+                }
                 if let feedback = sources.feedback {
                     switch feedback {
-                    case .imported: Label("音源已导入并启用", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    case .replaced: Label("音源已替换为新版本", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    case .switched: Label("已切换音源", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    case .failure(let message): Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                    case .imported:
+                        AnheItemInfo(tone: .success, text: "音源已导入并启用", rounded: false)
+                    case .replaced:
+                        AnheItemInfo(tone: .success, text: "音源已替换为新版本", rounded: false)
+                    case .switched:
+                        AnheItemInfo(tone: .success, text: "已切换音源", rounded: false)
+                    case .failure(let message):
+                        AnheItemInfo(tone: .error, text: message, rounded: false)
                     }
                 }
+            } header: {
+                AnheItemOuterTitle("当前音源")
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            .anheSettingsRowInsets()
             if let incomingSource {
                 Section {
-                    Label(incomingSource.lastPathComponent, systemImage: "doc.text")
+                    AnheItemRow(title: incomingSource.lastPathComponent, symbol: "doc.text")
                     Button { importFile(incomingSource) } label: {
                         Label("导入并验证", systemImage: "checkmark.shield")
-                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(AnheButtonStyle(kind: .plain))
+                    .buttonStyle(AnheButtonStyle(kind: .primary))
                     Button { self.incomingSource = nil } label: {
-                        Text("忽略").frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        Text("忽略").frame(maxWidth: .infinity, minHeight: AppLayout.controlHeight, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(AnheButtonStyle(kind: .plain))
-                } header: { Text("收到音源文件") } footer: { Text("只有确认后才会执行脚本。请确认文件来自你信任的来源。") }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .disabled(sources.busy)
+                } header: {
+                    AnheItemOuterTitle("收到音源文件")
+                } footer: {
+                    AnheItemOuterTip("只有确认后才会执行脚本。请确认文件来自你信任的来源。")
+                }
+                .anheSettingsRowInsets()
+                .disabled(sources.busy)
             }
             if !sources.savedSources.isEmpty {
                 Section {
                     ForEach(sources.savedSources) { source in
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             Button {
                                 guard sources.activeID != source.id else { return }
                                 Task { await sources.select(source.id) }
                             } label: {
                                 HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text(source.name).font(AnheTypography.main).foregroundStyle(AnheTheme.text)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(source.name).font(AnheTypography.main.weight(sources.activeID == source.id ? .semibold : .regular))
+                                            .foregroundStyle(AnheTheme.text)
                                         if !source.version.isEmpty {
                                             Text(source.version).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
                                         }
                                     }
                                     Spacer(minLength: 8)
                                     if sources.activeID == source.id {
-                                        Label("使用中", systemImage: "checkmark.circle.fill").font(AnheTypography.sub).foregroundStyle(.green)
+                                        AnheBadge(text: "使用中", foreground: AnheTheme.success, background: AnheTheme.successSurface)
                                     } else {
-                                        Text("切换").font(AnheTypography.sub).foregroundStyle(AnheTheme.accent)
+                                        Text("切换").font(AnheTypography.sub.weight(.medium)).foregroundStyle(AnheTheme.accent)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: AppLayout.controlHeight, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(AnheButtonStyle(kind: .plain))
@@ -885,20 +1007,16 @@ private struct SourcesView: View {
                                     inspectingUpdateAlert = alert
                                 } label: {
                                     Label("更新", systemImage: "arrow.up.circle.fill")
-                                        .font(AnheTypography.sub)
-                                        .foregroundStyle(AnheTheme.accent)
                                 }
-                                .buttonStyle(AnheButtonStyle(kind: .plain))
+                                .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
                             }
 
                             Button {
                                 replaceTargetID = source.id
                             } label: {
                                 Text("替换")
-                                    .font(AnheTypography.sub)
-                                    .foregroundStyle(AnheTheme.subText)
                             }
-                            .buttonStyle(AnheButtonStyle(kind: .plain))
+                            .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
                         }
                         .swipeActions(allowsFullSwipe: false) {
                             Button(role: .destructive) {
@@ -906,30 +1024,34 @@ private struct SourcesView: View {
                             } label: { Label("移除", systemImage: "trash") }
                         }
                     }
-                } header: { Text("已导入音源") } footer: { Text("一次只启用一个音源。向左滑动可移除；移除当前音源后，可手动切换到其他音源。") }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .disabled(sources.busy)
+                } header: {
+                    AnheItemOuterTitle("已导入音源")
+                } footer: {
+                    AnheItemOuterTip("一次只启用一个音源。向左滑动可移除；移除当前音源后，可手动切换到其他音源。")
+                }
+                .anheSettingsRowInsets()
+                .disabled(sources.busy)
             }
             Section {
                 Button {
                     choosing = true
                 } label: {
-                    Label("从「文件」导入 .js", systemImage: "folder")
-                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                        .contentShape(Rectangle())
+                    AnheItemRow(title: "从「文件」导入 .js", symbol: "folder")
                 }
                 .buttonStyle(AnheButtonStyle(kind: .plain))
                 Button {
                     showLinkPrompt = true
                 } label: {
-                    Label("从链接导入", systemImage: "link")
-                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                        .contentShape(Rectangle())
+                    AnheItemRow(title: "从链接导入", symbol: "link")
                 }
                 .buttonStyle(AnheButtonStyle(kind: .plain))
-            } header: { Text("导入音源") } footer: { Text("最多保存 20 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。播放需当前音源支持所选平台。") }
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                .disabled(sources.busy || sources.unreadableStore)
+            } header: {
+                AnheItemOuterTitle("导入音源")
+            } footer: {
+                AnheItemOuterTip("最多保存 20 个音源，每个脚本需为不超过 2 MB 的 UTF-8 文本。只导入信任的脚本；验证成功后才会启用。播放需当前音源支持所选平台。")
+            }
+            .anheSettingsRowInsets()
+            .disabled(sources.busy || sources.unreadableStore)
             Section {
                 Picker("默认播放音质", selection: Binding(get: { sources.preferredQuality }, set: { sources.setPreferredQuality($0) })) {
                     ForEach(PlaybackQuality.allCases) { quality in Text(quality.title).tag(quality) }
@@ -937,28 +1059,30 @@ private struct SourcesView: View {
                 Picker("下载音质", selection: Binding(get: { sources.downloadQuality }, set: { sources.setDownloadQuality($0) })) {
                     ForEach(PlaybackQuality.allCases) { quality in Text(quality.title).tag(quality) }
                 }
-            } header: { Text("音质偏好") } footer: {
-                Text("仅在新的播放取流或下载任务开始时应用，不会改变正在播放的歌曲或进行中的下载。")
-                if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-                   let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
-                    Text("AnhePlayer \(version) (\(build))").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+            } header: {
+                AnheItemOuterTitle("音质偏好")
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    AnheItemOuterTip("仅在新的播放取流或下载任务开始时应用，不会改变正在播放的歌曲或进行中的下载。")
+                    if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+                       let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
+                        Text("AnhePlayer \(version) (\(build))").font(AnheTypography.badge).foregroundStyle(AnheTheme.subText)
+                    }
                 }
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            .anheSettingsRowInsets()
             if sources.unreadableStore {
                 Section {
                     Button(role: .destructive) { pendingRemoval = nil; confirmRemove = true } label: {
-                        Text("清除损坏的音源数据")
-                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                            .contentShape(Rectangle())
+                        AnheItemRow(title: "清除损坏的音源数据", symbol: "trash", destructive: true)
                     }
                     .buttonStyle(AnheButtonStyle(kind: .plain))
                 } header: {
-                    Text("数据修复")
+                    AnheItemOuterTitle("数据修复")
                 } footer: {
-                    Text("原文件会保留到你确认清除；清除后需重新导入音源。")
+                    AnheItemOuterTip("原文件会保留到你确认清除；清除后需重新导入音源。")
                 }
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                .anheSettingsRowInsets()
             }
         }
         .anheSettingsListStyle()
@@ -984,11 +1108,29 @@ private struct SourcesView: View {
                 }
             }
         }
-        .sheet(item: $inspectingUpdateAlert) { alert in
-            SourceUpdateAlertSheet(alert: alert) {
-                inspectingUpdateAlert = nil
+        .sheet(item: Binding(
+            get: { inspectingUpdateAlert ?? sources.pendingUpdateQueue.first },
+            set: { next in
+                if next == nil {
+                    if inspectingUpdateAlert != nil {
+                        inspectingUpdateAlert = nil
+                    } else if let first = sources.pendingUpdateQueue.first {
+                        sources.dismissUpdatePrompt(first.id)
+                    }
+                }
+            }
+        )) { alert in
+            let isManualInspect = inspectingUpdateAlert?.id == alert.id
+            SourceUpdateAlertSheet(
+                alert: alert,
+                remainingCount: isManualInspect ? 0 : max(0, sources.pendingUpdateQueue.count - 1)
+            ) {
+                if isManualInspect { inspectingUpdateAlert = nil }
+                else { sources.dismissUpdatePrompt(alert.sourceID) }
             }
             .environmentObject(sources)
+            .anheSheetStyle(detents: [.medium, .large])
+            .tint(AnheTheme.accent)
         }
         .alert("从链接导入", isPresented: $showLinkPrompt) {
             TextField("https://", text: $linkAddress)
@@ -1090,8 +1232,9 @@ private struct SourceUpdateAlertSheet: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 } header: {
-                    Text("「\(alert.sourceName)」发现新版本")
+                    AnheItemOuterTitle("「\(alert.sourceName)」发现新版本")
                 }
+                .anheSettingsRowInsets()
 
                 if let url = alert.updateURL {
                     Section {
@@ -1103,24 +1246,23 @@ private struct SourceUpdateAlertSheet: View {
                             openURL(url)
                         } label: {
                             Label("前往下载", systemImage: "safari")
-                                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                                .contentShape(Rectangle())
+                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(AnheButtonStyle(kind: .plain))
+                        .buttonStyle(AnheButtonStyle(kind: .primary))
                         Button {
                             UIPasteboard.general.string = url.absoluteString
                             copiedLink = true
                         } label: {
-                            Label(copiedLink ? "已复制下载链接" : "复制下载链接", systemImage: "doc.on.doc")
-                                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                                .contentShape(Rectangle())
+                            Label(copiedLink ? "已复制下载链接" : "复制下载链接", systemImage: copiedLink ? "checkmark" : "doc.on.doc")
+                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(AnheButtonStyle(kind: .plain))
+                        .buttonStyle(AnheButtonStyle(kind: .secondary))
                     } header: {
-                        Text("下载地址")
+                        AnheItemOuterTitle("下载地址")
                     } footer: {
-                        Text("在浏览器下载最新版 .js 脚本后，点击下方「选择文件替换」即可原位更新。")
+                        AnheItemOuterTip("在浏览器下载最新版 .js 脚本后，点击下方「选择文件替换」即可原位更新。")
                     }
+                    .anheSettingsRowInsets()
                 }
 
                 Section {
@@ -1130,9 +1272,9 @@ private struct SourceUpdateAlertSheet: View {
                         HStack {
                             Label("选择文件替换", systemImage: "folder")
                             Spacer()
-                            if replacing { ProgressView() }
+                            if replacing { ProgressView().tint(AnheTheme.accent) }
                         }
-                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: AppLayout.controlHeight, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(AnheButtonStyle(kind: .plain))
@@ -1148,15 +1290,17 @@ private struct SourceUpdateAlertSheet: View {
                     .disabled(replacing)
                 } footer: {
                     if let errorMessage {
-                        Text(errorMessage).foregroundStyle(.red)
+                        AnheItemInfo(tone: .error, text: errorMessage)
                     } else if alert.updateURL == nil {
-                        Text("请自行获取最新版 .js 脚本后，选择本地文件完成原位替换。")
+                        AnheItemOuterTip("请自行获取最新版 .js 脚本后，选择本地文件完成原位替换。")
                     }
                 }
+                .anheSettingsRowInsets()
             }
             .anheSettingsListStyle()
             .navigationTitle("音源更新提示")
             .navigationBarTitleDisplayMode(.inline)
+            .anheNavigationStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭", action: onDismiss).disabled(replacing)

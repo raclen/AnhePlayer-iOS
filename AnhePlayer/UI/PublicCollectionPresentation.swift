@@ -50,12 +50,12 @@ struct PublicCollectionHeader<Actions: View>: View {
     let symbol: String
     @ViewBuilder let actions: () -> Actions
     @State private var expanded = false
-    @ScaledMetric private var coverSize: CGFloat = 64
+    @ScaledMetric private var coverSize: CGFloat = 68
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                PublicCollectionArtwork(artwork: artwork, symbol: symbol, size: min(coverSize, 96))
+                PublicCollectionArtwork(artwork: artwork, symbol: symbol, size: min(coverSize, 96), radius: AnheShape.small)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(title).font(AnheTypography.title).foregroundStyle(AnheTheme.text).lineLimit(3)
                         .accessibilityAddTraits(.isHeader)
@@ -65,14 +65,16 @@ struct PublicCollectionHeader<Actions: View>: View {
             }
             if !description.isEmpty {
                 DisclosureGroup("查看说明", isExpanded: $expanded) {
-                    Text(description).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(description).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-                }.font(.subheadline)
+                }
+                .font(AnheTypography.sub)
+                .tint(AnheTheme.accent)
             }
             actions()
         }
         .padding(AppLayout.padding)
-        .anheCardSurface()
+        .anheCardSurface(radius: AnheShape.small)
     }
 }
 
@@ -80,16 +82,20 @@ struct PublicCollectionArtwork: View {
     let artwork: URL?
     let symbol: String
     let size: CGFloat
+    var radius: CGFloat = AnheShape.thumb
     @State private var image: UIImage?
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Group {
             if let image { Image(uiImage: image).resizable().scaledToFill() }
-            else { RoundedRectangle(cornerRadius: 10).fill(AnheTheme.panel)
+            else { shape.fill(AnheTheme.subtleSurface)
                 .overlay { Image(systemName: symbol).foregroundStyle(AnheTheme.accent) } }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(AnheTheme.stroke, lineWidth: 1 / max(displayScale, 1)) }
         .accessibilityHidden(true)
         .task(id: artwork) {
             image = nil
@@ -117,14 +123,15 @@ struct PublicPlaylistRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            PublicCollectionArtwork(artwork: artwork, symbol: "music.note.list", size: 48)
+            PublicCollectionArtwork(artwork: artwork, symbol: "music.note.list", size: AppLayout.thumbnail)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.title).font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(2)
                 let subtitle = [item.creator, item.songCount.map { "\($0) 首" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
                 if !subtitle.isEmpty { Text(subtitle).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(1) }
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                .foregroundStyle(AnheTheme.subText.opacity(0.6)).accessibilityHidden(true)
         }.frame(minHeight: AppLayout.rowHeight).contentShape(Rectangle())
     }
 }

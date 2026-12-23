@@ -30,7 +30,13 @@ struct QQMusicView: View {
     var body: some View {
         List {
             accountSection
-            if let problem = account.problem { Section { Text(problem).foregroundStyle(.secondary) } }
+            if let problem = account.problem {
+                Section {
+                    AnheItemInfo(tone: .warning, text: problem)
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
+            }
             if account.profile != nil {
                 Section {
                     AnheSegmentedPicker(options: QQMusicTab.allCases, selection: $tab, title: { $0.rawValue })
@@ -39,12 +45,19 @@ struct QQMusicView: View {
                 .listRowSeparator(.hidden).listRowBackground(AnheTheme.paper)
                 contentSection
             }
-            if let notice { Section { Text(notice).font(.footnote).foregroundStyle(.secondary) } }
+            if let notice {
+                Section {
+                    AnheItemInfo(tone: .info, text: notice)
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
+            }
             Section {
-                Text("账号仅用于读取本人授权的推荐与歌单。播放继续使用支持 QQ 音乐的洛雪音源，授权不会交给音源脚本。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Text("此 iOS 官方网页登录接入尚待真机验收；官方页面、回调或权限不支持时，会明确提示，不能保证一定登录成功。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                AnheItemInfo(tone: .info,
+                             text: "账号仅用于读取本人授权的推荐与歌单。播放继续使用支持 QQ 音乐的洛雪音源，授权不会交给音源脚本。",
+                             detail: "此 iOS 官方网页登录接入尚待真机验收；官方页面、回调或权限不支持时，会明确提示，不能保证一定登录成功。")
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             }
         }
         .anheLibraryListStyle()
@@ -66,7 +79,7 @@ struct QQMusicView: View {
         .onChange(of: scenePhase) { phase in if phase != .active { account.cancelWork() } }
         .onDisappear { account.cancelWork() }
         .sheet(isPresented: $showLogin, onDismiss: { account.cancelLogin() }) {
-            QQMusicLoginView(account: account)
+            QQMusicLoginView(account: account).anheSheetStyle()
         }
         .confirmationDialog("退出 QQ 音乐账号？", isPresented: $showLogout, titleVisibility: .visible) {
             Button("退出并移除本机授权", role: .destructive) { account.logout(); notice = nil }
@@ -88,40 +101,86 @@ struct QQMusicView: View {
         Section {
             if let profile = account.profile {
                 HStack {
-                    Label(profile.nickname, systemImage: "person.crop.circle").privacySensitive()
+                    Label {
+                        Text(profile.nickname).font(AnheTypography.main.weight(.semibold)).foregroundStyle(AnheTheme.text).lineLimit(1)
+                    } icon: {
+                        Image(systemName: "person.crop.circle").foregroundStyle(AnheTheme.accent)
+                    }
+                    .privacySensitive()
                     Spacer()
                     Menu {
                         Button("切换账号") { openLogin() }
                         Button("退出账号", role: .destructive) { showLogout = true }
                     } label: {
-                        Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }.accessibilityLabel("QQ 音乐账号管理")
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(AnheTheme.subText)
+                            .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(AnheIconButtonStyle())
+                    .accessibilityLabel("QQ 音乐账号管理")
                 }
             } else {
-                Label("QQ 音乐账号专区", systemImage: "music.note").font(.headline)
-                Text("在官方网页中自行选择普通登录或扫码，并完成本人授权。仅核验成功后保存本机钥匙串。")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                if account.verifying { ProgressView("正在核验已保存的账号…") }
-                Button("打开官方登录网页") { openLogin() }.disabled(account.verifying)
-                if account.hasSavedLogin {
-                    Button("重新核验本机授权") {
-                        Task { await account.restore(force: true) }
-                    }.disabled(account.verifying)
-                    Button("移除本机授权", role: .destructive) { showLogout = true }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "music.note")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(AnheTheme.accent)
+                            .frame(width: 38, height: 38)
+                            .background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: AnheShape.thumb, style: .continuous))
+                            .accessibilityHidden(true)
+                        Text("QQ 音乐账号专区").font(AnheTypography.title).foregroundStyle(AnheTheme.text)
+                    }
+                    Text("在官方网页中自行选择普通登录或扫码，并完成本人授权。仅核验成功后保存本机钥匙串。")
+                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    if account.verifying {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(AnheTheme.accent)
+                            Text("正在核验已保存的账号…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        }
+                        .frame(minHeight: AppLayout.controlHeight)
+                    }
+                    Button("打开官方登录网页") { openLogin() }
+                        .buttonStyle(AnheButtonStyle(kind: .primary))
+                        .disabled(account.verifying)
+                    if account.hasSavedLogin {
+                        Button("重新核验本机授权") {
+                            Task { await account.restore(force: true) }
+                        }
+                        .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                        .disabled(account.verifying)
+                        Button("移除本机授权", role: .destructive) { showLogout = true }
+                            .font(AnheTypography.sub).foregroundStyle(AnheTheme.danger)
+                            .frame(minHeight: AppLayout.controlHeight)
+                            .buttonStyle(AnheButtonStyle(kind: .plain))
+                    }
                 }
+                .padding(AppLayout.padding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .anheCardSurface(radius: AnheShape.small)
+                .listRowInsets(EdgeInsets(top: 6, leading: AnheTheme.contentInset, bottom: 6, trailing: AnheTheme.contentInset))
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
             }
         }
     }
 
     @ViewBuilder private var contentSection: some View {
-        Section(tab.rawValue) {
+        Section {
             if tab == .recommendations {
                 if let tracks = account.recommendations {
-                    if tracks.isEmpty { Text("官方暂未返回猜你喜欢曲目。可稍后刷新，不会用游客推荐替代。").foregroundStyle(.secondary) }
-                    else {
-                        HStack {
-                            Button { player.play(tracks, from: 0) } label: { Label("全部播放", systemImage: "play.fill") }
-                            Spacer()
+                    if tracks.isEmpty {
+                        AnheStateCard(symbol: "music.note", title: "官方暂未返回猜你喜欢曲目",
+                                      message: "可稍后刷新，不会用游客推荐替代。",
+                                      actionTitle: "刷新", action: { revision &+= 1 })
+                            .listRowBackground(AnheTheme.paper)
+                            .listRowSeparator(.hidden)
+                    } else {
+                        HStack(spacing: 10) {
+                            Button { player.play(tracks, from: 0) } label: {
+                                Label("全部播放", systemImage: "play.fill").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
                             Menu {
                                 Button("新建本地歌单") { createName = "QQ 音乐推荐"; showCreate = true }
                                 ForEach(playlists.lists) { list in
@@ -129,8 +188,17 @@ struct QQMusicView: View {
                                         notice = playlists.add(tracks, to: list.id) ? "已添加到本地歌单。" : playlists.problem
                                     }
                                 }
-                            } label: { Label("保存", systemImage: "plus") }
+                            } label: {
+                                Label("保存", systemImage: "plus")
+                                    .font(AnheTypography.main.weight(.semibold))
+                                    .foregroundStyle(AnheTheme.accent)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 38)
+                                    .background(AnheTheme.accentSurface, in: Capsule())
+                            }
                         }
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                         ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                             QQMusicTrackRow(track: track, play: { player.play(tracks, from: index) })
                         }
@@ -142,29 +210,50 @@ struct QQMusicView: View {
                         QQMusicPlaylistView(account: account, playlist: playlist, session: account.sessionID)
                     } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "music.note.list").font(.title2).foregroundStyle(AnheTheme.accent)
-                                .frame(width: 48, height: 48).background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: 10))
+                            Image(systemName: "music.note.list").font(.title3).foregroundStyle(AnheTheme.accent)
+                                .frame(width: AppLayout.thumbnail, height: AppLayout.thumbnail)
+                                .background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: AnheShape.thumb, style: .continuous))
                                 .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(playlist.title).font(.headline).lineLimit(2)
-                                if !playlist.creator.isEmpty { Text(playlist.creator).font(.caption).foregroundStyle(.secondary) }
-                                if let count = playlist.songCount { Text("\(count) 首").font(.caption).foregroundStyle(.secondary) }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(playlist.title).font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(2)
+                                let meta = [playlist.creator.isEmpty ? nil : playlist.creator, playlist.songCount.map { "\($0) 首" }]
+                                    .compactMap { $0 }.joined(separator: " · ")
+                                if !meta.isEmpty { Text(meta).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(1) }
                             }
-                        }.frame(minHeight: 64)
+                        }.frame(minHeight: AppLayout.rowHeight)
                     }
                 }
                 if !account.loading && account.playlists.isEmpty && account.contentProblem == nil {
-                    Text("尚无已加载的歌单。").foregroundStyle(.secondary)
+                    AnheStateCard(symbol: "music.note.list", title: "尚无已加载的歌单")
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                 }
                 if account.nextPlaylistOffset != nil {
-                    Button("加载更多") { Task { await account.load(tab, more: true) } }.disabled(account.loading)
+                    Button("加载更多") { Task { await account.load(tab, more: true) } }
+                        .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                        .disabled(account.loading)
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                 }
             }
-            if account.loading { ProgressView("正在读取官方账号内容…") }
-            if let error = account.contentProblem {
-                Text(error).font(.subheadline).foregroundStyle(.secondary)
-                Button("重试") { revision &+= 1 }
+            if account.loading {
+                HStack(spacing: 10) {
+                    ProgressView().tint(AnheTheme.accent)
+                    Text("正在读取官方账号内容…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                }
+                .frame(minHeight: AppLayout.controlHeight)
             }
+            if let error = account.contentProblem {
+                VStack(alignment: .leading, spacing: 8) {
+                    AnheItemInfo(tone: .warning, text: error)
+                    Button("重试") { revision &+= 1 }
+                        .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                }
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
+            }
+        } header: {
+            AnheItemOuterTitle(tab.rawValue)
         }
     }
     private func openLogin() { account.beginLogin(); notice = nil; showLogin = true }
@@ -200,36 +289,79 @@ private struct QQMusicPlaylistView: View {
     var body: some View {
         List {
             if account.sessionID != session {
-                Text("账号会话已变化，请返回重新打开歌单。").foregroundStyle(.secondary)
+                AnheItemInfo(tone: .warning, text: "账号会话已变化，请返回重新打开歌单。")
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             } else {
                 Section {
-                    Text("只读取当前账号获准访问的内容；播放、保存只使用当前已加载的 \(tracks.count) 首曲目。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    HStack {
-                        Button { player.play(tracks, from: 0) } label: { Label("播放已加载", systemImage: "play.fill") }
-                        Spacer()
-                        Menu {
-                            Button("新建本地歌单") { name = String(playlist.title.prefix(80)); showCreate = true }
-                            ForEach(playlists.lists) { list in
-                                Button("添加到 \(list.name)") {
-                                    notice = playlists.add(tracks, to: list.id) ? "已添加到本地歌单。" : playlists.problem
-                                }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("只读取当前账号获准访问的内容；播放、保存只使用当前已加载的 \(tracks.count) 首曲目。")
+                            .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        HStack(spacing: 10) {
+                            Button { player.play(tracks, from: 0) } label: {
+                                Label("播放已加载", systemImage: "play.fill").frame(maxWidth: .infinity)
                             }
-                        } label: { Label("保存", systemImage: "plus") }
-                    }.disabled(tracks.isEmpty)
+                            .buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
+                            Menu {
+                                Button("新建本地歌单") { name = String(playlist.title.prefix(80)); showCreate = true }
+                                ForEach(playlists.lists) { list in
+                                    Button("添加到 \(list.name)") {
+                                        notice = playlists.add(tracks, to: list.id) ? "已添加到本地歌单。" : playlists.problem
+                                    }
+                                }
+                            } label: {
+                                Label("保存", systemImage: "plus")
+                                    .font(AnheTypography.main.weight(.semibold))
+                                    .foregroundStyle(AnheTheme.accent)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 38)
+                                    .background(AnheTheme.accentSurface, in: Capsule())
+                            }
+                        }.disabled(tracks.isEmpty)
+                    }
+                    .padding(AppLayout.padding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .anheCardSurface(radius: AnheShape.small)
+                    .listRowInsets(EdgeInsets(top: 6, leading: AnheTheme.contentInset, bottom: 6, trailing: AnheTheme.contentInset))
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
                 }
                 Section {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                         QQMusicTrackRow(track: track, play: { player.play(tracks, from: index) })
                     }
-                    if loading { ProgressView("正在读取歌单…") }
-                    if let problem { Text(problem).foregroundStyle(.secondary) }
+                    if loading {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(AnheTheme.accent)
+                            Text("正在读取歌单…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        }
+                        .frame(minHeight: AppLayout.controlHeight)
+                    }
+                    if let problem {
+                        AnheItemInfo(tone: .warning, text: problem)
+                            .listRowBackground(AnheTheme.paper)
+                            .listRowSeparator(.hidden)
+                    }
                     if nextOffset != nil {
                         Button(problem == nil ? "加载更多" : "重试当前页") {
                             moreTask?.cancel(); moreTask = Task { await loadPage() }
-                        }.disabled(loading)
-                    } else if !loading && tracks.isEmpty { Text("该歌单暂无可读取曲目。").foregroundStyle(.secondary) }
-                    if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+                        }
+                        .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                        .disabled(loading)
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                    } else if !loading && tracks.isEmpty {
+                        AnheStateCard(symbol: "music.note", title: "该歌单暂无可读取曲目")
+                            .listRowBackground(AnheTheme.paper)
+                            .listRowSeparator(.hidden)
+                    }
+                    if let notice {
+                        AnheItemInfo(tone: .info, text: notice)
+                            .listRowBackground(AnheTheme.paper)
+                            .listRowSeparator(.hidden)
+                    }
+                } header: {
+                    AnheItemOuterTitle("歌曲")
                 }
             }
         }
@@ -287,11 +419,16 @@ private struct QQMusicTrackRow: View {
                     }
                     if playlists.lists.isEmpty { Text("请先新建本地歌单") }
                 } label: {
-                    Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }.accessibilityLabel("\(track.title)的歌单操作")
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(AnheTheme.subText)
+                        .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AnheIconButtonStyle())
+                .accessibilityLabel("\(track.title)的歌单操作")
             }
-            if let problem { Text(problem).font(.caption).foregroundStyle(.secondary) }
-        }.frame(minHeight: 64)
+            if let problem { Text(problem).font(AnheTypography.sub).foregroundStyle(AnheTheme.danger) }
+        }.frame(minHeight: AppLayout.rowHeight)
     }
 }
 
@@ -305,25 +442,41 @@ private struct QQMusicLoginView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     Text("请在下面的官方网页自行选择普通登录或扫码，并亲自同意授权。")
-                        .font(.subheadline)
+                        .font(AnheTypography.main).foregroundStyle(AnheTheme.text)
                     Text("所有二维码与回调留在同一临时网页会话。安禾不自动同意、不转交票据、不读取其他域的凭据。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let problem = session.problem { Text(problem).font(.caption).foregroundStyle(.secondary) }
-                    HStack {
-                        Button("我已授权，验证账号") { session.verify(account: account) { dismiss() } }
-                            .buttonStyle(.borderedProminent).disabled(session.verifying || session.loading || session.pageFailed || !session.active)
-                        Button("重新登录") { session.restart(account: account) }
-                            .buttonStyle(.bordered).disabled(session.verifying)
+                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    if let problem = session.problem {
+                        AnheItemInfo(tone: .warning, text: problem)
                     }
-                    if session.verifying { ProgressView("正在核验当前本人账号…") }
-                }.padding(16)
-                if session.loading { ProgressView().progressViewStyle(.linear).frame(maxWidth: .infinity) }
+                    HStack(spacing: 10) {
+                        Button("我已授权，验证账号") { session.verify(account: account) { dismiss() } }
+                            .buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
+                            .disabled(session.verifying || session.loading || session.pageFailed || !session.active)
+                        Button("重新登录") { session.restart(account: account) }
+                            .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                            .disabled(session.verifying)
+                    }
+                    if session.verifying {
+                        HStack(spacing: 8) {
+                            ProgressView().tint(AnheTheme.accent)
+                            Text("正在核验当前本人账号…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        }
+                    }
+                }
+                .padding(AppLayout.padding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AnheTheme.panel)
+                Rectangle().fill(AnheTheme.stroke).frame(height: 0.5)
+                if session.loading { ProgressView().progressViewStyle(.linear).tint(AnheTheme.accent).frame(maxWidth: .infinity) }
                 if let webView = session.webView {
                     QQMusicWebPane(webView: webView).privacySensitive()
                 } else {
-                    Text("官方登录网页已关闭，请重新打开登录。").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    AnheStateCard(symbol: "globe", title: "官方登录网页已关闭", message: "请重新打开登录。")
+                        .padding(AppLayout.padding)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(AnheTheme.paper)
                 }
             }
             .navigationTitle("QQ 音乐官方授权").navigationBarTitleDisplayMode(.inline)
@@ -332,6 +485,8 @@ private struct QQMusicLoginView: View {
             .onChange(of: scenePhase) { session.setActive($0 == .active, account: account) }
             .onDisappear { session.close(account: account) }
         }
+        .anheNavigationStyle()
+        .tint(AnheTheme.accent)
     }
 }
 

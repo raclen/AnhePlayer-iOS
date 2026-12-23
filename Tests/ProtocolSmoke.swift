@@ -481,6 +481,8 @@ enum ProtocolSmoke {
         checkPlaybackQueueEditing()
         checkListOrdering()
         checkSongDetails()
+        try QmcCryptoSmoke.run()
+        try FeaturePortSmoke.run()
         checkNowPlayingArtworkState()
         func file(_ name: String) -> URL { URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(name) }
         let rows = try NeteaseCatalog.parse(Data(contentsOf: file("Tests/fixtures/catalog.json"))).tracks

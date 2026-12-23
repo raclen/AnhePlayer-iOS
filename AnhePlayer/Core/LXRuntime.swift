@@ -194,6 +194,10 @@ final class LXRuntime {
         let id = UUID().uuidString
         let text = try await perform(id: id, seconds: timeout) { runtime in runtime.invoke("resolve", [id, json, preferredQuality.rawValue], owner: id) }
         try Task.checkCancellation()
+        struct Packet: Decodable { let url: String; let ekey: String? }
+        if let data = text.data(using: .utf8), let packet = try? JSONDecoder().decode(Packet.self, from: data) {
+            return try Web.playbackAddress(packet.url, explicitEkey: packet.ekey)
+        }
         return try Web.playbackAddress(text)
     }
 
@@ -214,6 +218,7 @@ final class LXRuntime {
             let requestedQuality: String?
             let attemptedQuality: String?
             let resolvedQuality: String?
+            let ekey: String?
         }
         let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
         let id = UUID().uuidString
@@ -223,7 +228,7 @@ final class LXRuntime {
         try Task.checkCancellation()
         let packet = try JSONDecoder().decode(Packet.self, from: Data(text.utf8))
         func known(_ raw: String?) -> String? { raw.flatMap(PlaybackQuality.init(rawValue:))?.rawValue }
-        return DownloadResolution(address: try Web.playbackAddress(packet.url), requestedQuality: requestedQuality?.rawValue,
+        return DownloadResolution(address: try Web.playbackAddress(packet.url, explicitEkey: packet.ekey), requestedQuality: requestedQuality?.rawValue,
                                   attemptedQuality: known(packet.attemptedQuality), resolvedQuality: known(packet.resolvedQuality))
     }
 

@@ -83,7 +83,10 @@ struct MusicSearchView: View {
         .onChange(of: query) { text in
             if request?.criteria.query != text { reset() }
         }
-        .onChange(of: platform) { _ in changeScope() }
+        .onChange(of: platform) { newPlatform in
+            if kind == .playlists && !PlaylistSearch.supports(newPlatform) { kind = .songs }
+            changeScope()
+        }
         .onChange(of: kind) { _ in changeScope() }
         .sheet(item: $preview) { PlaylistImportView(onlineItem: $0).anheSheetStyle() }
         .sheet(item: $artistPreview) { OnlineArtistView(artist: $0).anheSheetStyle() }
@@ -99,7 +102,12 @@ struct MusicSearchView: View {
             } else {
                 HStack(spacing: 8) { searchField; submitButton }
             }
-            AnheSegmentedPicker(options: Kind.allCases, selection: $kind, title: { $0.rawValue })
+            AnheSegmentedPicker(
+                options: Kind.allCases,
+                selection: $kind,
+                title: { $0.rawValue },
+                isEnabled: { $0 != .playlists || PlaylistSearch.supports(platform) }
+            )
                 .accessibilityLabel("搜索内容")
             PublicPlatformBar(platforms: MusicPlatform.allCases, selection: Binding(get: { platform }, set: { option in
                 if initialSearch != nil { scopedPlatform = option } else { preferredPlatform = option }
@@ -110,16 +118,18 @@ struct MusicSearchView: View {
 
     private var searchField: some View {
         HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            Image(systemName: "magnifyingglass").foregroundStyle(AnheTheme.subText).accessibilityHidden(true)
             TextField(searchPrompt, text: $draft)
+                .font(AnheTypography.main)
+                .foregroundStyle(AnheTheme.text)
                 .focused($editing).submitLabel(.search).onSubmit { submit() }
-                .frame(minHeight: 44)
+                .frame(minHeight: AppLayout.controlHeight)
             if !draft.isEmpty {
                 Button {
                     draft = ""; reset(); editing = true
                 } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        .frame(minWidth: 44, minHeight: 44)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(AnheTheme.subText)
+                        .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(AnheIconButtonStyle()).accessibilityLabel("清空搜索词")
@@ -165,73 +175,121 @@ struct MusicSearchView: View {
         let matches = LocalSong.matching(query, in: library.songs)
         let results = matches.map(\.track)
         if !matches.isEmpty {
-            Section("本地 · 歌曲（\(matches.count) 首）") {
-                Button { play(results, from: 0) } label: { Label("播放本地结果", systemImage: "play.fill") }
+            Section {
+                Button { play(results, from: 0) } label: {
+                    Label("播放本地结果", systemImage: "play.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
                 ForEach(matches) { song in
                     songRow(song.track, in: results) { localSongLabel(song) }
                 }
+            } header: {
+                AnheItemOuterTitle("本地 · 歌曲（\(matches.count) 首）")
             }
         } else if let problem = library.problem, !library.loaded, !library.busy {
-            Section("本地曲库") {
-                Text(problem).foregroundStyle(.secondary)
-                Button("重试读取曲库") { Task { await library.reload() } }
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    AnheItemInfo(tone: .warning, text: problem)
+                    Button("重试读取曲库") { Task { await library.reload() } }
+                        .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                }
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
+            } header: {
+                AnheItemOuterTitle("本地曲库")
             }
         } else if !library.loaded {
-            Section("本地曲库") { ProgressView("正在读取本地曲库…") }
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView().tint(AnheTheme.accent)
+                    Text("正在读取本地曲库…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                }
+                .frame(minHeight: AppLayout.controlHeight)
+            } header: {
+                AnheItemOuterTitle("本地曲库")
+            }
         }
     }
 
     @ViewBuilder private var localPlaylists: some View {
         let matches = playlists.lists.filter { $0.name.localizedStandardContains(query) }
         if !matches.isEmpty {
-            Section("本地 · 我的歌单") {
+            Section {
                 ForEach(matches) { list in
                     Button {
                         editing = false; openPlaylist(list.id)
                     } label: {
-                        HStack {
-                            Label(list.name, systemImage: "music.note.list").foregroundStyle(.primary)
-                            Spacer()
-                            Text("\(list.tracks.count) 首").font(.caption).foregroundStyle(.secondary)
-                            Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            LibraryEntryLabel(title: list.name, symbol: "music.note.list", detail: "\(list.tracks.count) 首")
+                            Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                                .foregroundStyle(AnheTheme.subText.opacity(0.6))
                         }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(AnheButtonStyle(kind: .plain))
                 }
+            } header: {
+                AnheItemOuterTitle("本地 · 我的歌单")
             }
         }
     }
 
     private var onlineResults: some View {
-        Section("\(platform.title) · \(kind.rawValue)") {
+        Section {
             if !isSupported {
-                Text("\(platform.title)不支持在线歌单搜索，可切换平台。").foregroundStyle(.secondary)
+                AnheItemInfo(tone: .info, text: "\(platform.title)不支持在线歌单搜索，可切换平台。")
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             } else if let request, request.criteria == criteria {
                 if kind == .songs, !tracks.isEmpty {
-                    Button { play(tracks, from: 0) } label: { Label("播放在线结果", systemImage: "play.fill") }
+                    Button { play(tracks, from: 0) } label: {
+                        Label("播放在线结果", systemImage: "play.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
                     ForEach(tracks) { track in songRow(track, in: tracks) { trackLabel(track, catalogArtwork: true) } }
                 } else if kind == .playlists {
                     ForEach(playlistRows) { item in
                         Button { editing = false; preview = item } label: { OnlinePlaylistRow(item: item) }
+                            .buttonStyle(AnheButtonStyle(kind: .plain))
                     }
                 } else if kind == .artists {
                     ForEach(artistRows) { item in
                         Button { editing = false; artistPreview = item } label: { OnlineArtistRow(item: item) }
+                            .buttonStyle(AnheButtonStyle(kind: .plain))
                     }
                 }
                 if completed != request {
-                    ProgressView(request.offset == 0 ? "正在搜索…" : "正在加载更多…")
+                    HStack(spacing: 10) {
+                        ProgressView().tint(AnheTheme.accent)
+                        Text(request.offset == 0 ? "正在搜索…" : "正在加载更多…")
+                            .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    }
+                    .frame(minHeight: AppLayout.controlHeight)
                 } else if let problem {
-                    Text(problem).foregroundStyle(.secondary)
-                    Button { loadPage(request.offset) } label: { Label("重试", systemImage: "arrow.clockwise") }
+                    VStack(alignment: .leading, spacing: 8) {
+                        AnheItemInfo(tone: .warning, text: problem)
+                        Button { loadPage(request.offset) } label: { Label("重试", systemImage: "arrow.clockwise") }
+                            .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                    }
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
                 } else if let nextOffset {
-                    Button { loadPage(nextOffset) } label: { Label("加载更多", systemImage: "arrow.down.circle") }
-                        .anhePaginationMarker()
+                    AnhePaginationFooter(loading: false, error: nil, hasMore: true) { loadPage(nextOffset) }
                 } else if tracks.isEmpty && playlistRows.isEmpty && artistRows.isEmpty {
-                    Text("没有找到匹配的在线\(kind.rawValue)。").foregroundStyle(.secondary)
+                    AnheStateCard(symbol: "magnifyingglass", title: "没有找到匹配的在线\(kind.rawValue)",
+                                  message: "可以换个关键词，或切换上方在线平台再试。")
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                 }
             } else {
-                Text("点「搜索」查询在线目录。").foregroundStyle(.secondary)
+                Text("点「搜索」查询在线目录。").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
             }
+        } header: {
+            AnheItemOuterTitle("\(platform.title) · \(kind.rawValue)")
         }
     }
 
@@ -241,7 +299,7 @@ struct MusicSearchView: View {
             Button {
                 editing = false
                 if current { player.toggle() }
-                else if let index = results.firstIndex(where: { $0.id == track.id }) { play(results, from: index) }
+                else { player.playSearchResult(track) }
             } label: {
                 HStack {
                     title()
@@ -255,9 +313,13 @@ struct MusicSearchView: View {
             Menu {
                 TrackActions(track: track) { editing = false; createPlaylist($0) }
             } label: {
-                Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(AnheTheme.subText)
+                    .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                    .contentShape(Rectangle())
             }.buttonStyle(AnheIconButtonStyle()).accessibilityLabel("\(track.title)的更多操作")
         }
+        .frame(minHeight: AppLayout.rowHeight)
         .contextMenu { TrackActions(track: track) { editing = false; createPlaylist($0) } }
         .listRowBackground(AnheTheme.paper)
     }

@@ -25,19 +25,23 @@ struct QueueView: View {
                 Section { queueSummary(entries: entries, visible: visible) }
                     .listRowBackground(AnheTheme.panel)
                 if let status {
-                    Label(status, systemImage: "info.circle")
-                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
-                        .listRowBackground(AnheTheme.panel)
+                    Section {
+                        AnheItemInfo(tone: .info, text: status)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
                 }
                 if entries.isEmpty { queueEmptyState(filtered: false) }
                 if player.offlineOnly {
-                    Label("此队列只使用离线音频，不会转为在线取流。", systemImage: "wifi.slash")
-                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
-                        .listRowBackground(AnheTheme.panel)
+                    Section {
+                        AnheItemInfo(tone: .warning, text: "此队列只使用离线音频，不会转为在线取流。", symbol: "wifi.slash")
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
                 }
-                if isSelecting { selectionControls(entries: entries, visible: visible) }
+                if isSelecting { selectionHeader(entries: entries, visible: visible) }
                 if !entries.isEmpty {
-                    Section("\(browsing.isFiltering ? "搜索结果" : "队列") · \(visible.count) 项") {
+                    Section {
                         if visible.isEmpty {
                             queueEmptyState(filtered: true)
                         }
@@ -50,17 +54,25 @@ struct QueueView: View {
                             guard canReorder else { return }
                             player.moveQueueEntries(from: offsets, to: destination, expectedIDs: entries.map(\.id))
                         }
+                    } header: {
+                        AnheItemOuterTitle("\(browsing.isFiltering ? "搜索结果" : "队列") · \(visible.count) 项")
+                    } footer: {
+                        if !player.isRadio, player.mode == .shuffle || browsing.isFiltering {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if player.mode == .shuffle {
+                                    AnheItemOuterTip("当前显示随机播放顺序，编辑不会改变原来的顺序。")
+                                }
+                                if browsing.isFiltering {
+                                    AnheItemOuterTip("搜索只筛选展示；清除搜索后可调整队列顺序。")
+                                }
+                            }
+                        }
                     }
                 }
-                if player.mode == .shuffle, !entries.isEmpty, !player.isRadio {
-                    Text("当前显示随机播放顺序，编辑不会改变原来的顺序。")
-                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
-                        .listRowBackground(AnheTheme.panel)
-                }
-                if browsing.isFiltering, !player.isRadio {
-                    Text("搜索只筛选展示；清除搜索后可调整队列顺序。")
-                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
-                        .listRowBackground(AnheTheme.panel)
+            }
+            .safeAreaInset(edge: .bottom) {
+                if isSelecting {
+                    selectionFloatingBar(entries: entries, visible: visible)
                 }
             }
             .listStyle(.insetGrouped)
@@ -198,23 +210,13 @@ struct QueueView: View {
     }
 
     private func queueEmptyState(filtered: Bool) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: filtered ? "magnifyingglass" : (player.isRadio ? "radio" : "music.note.list"))
-                .font(.system(size: 24, weight: .medium)).foregroundStyle(AnheTheme.accent)
-                .frame(width: 56, height: 56).background(AnheTheme.accentSurface, in: Circle())
-                .accessibilityHidden(true)
-            Text(filtered ? "没有匹配的队列条目" : (player.isRadio ? "电台队列为空" : "播放队列为空"))
-                .font(AnheTypography.section).foregroundStyle(AnheTheme.text)
-            Text(filtered ? "试试歌曲或歌手名称，筛选不会改变播放顺序。" : "开始播放后，可在这里查看当前队列。")
-                .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
-            if filtered {
-                Button("清除搜索") { query = "" }
-                    .buttonStyle(AnheButtonStyle(kind: .secondary))
-            }
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity).padding(20)
-        .anheCardSurface(radius: AnheShape.small)
+        AnheStateCard(
+            symbol: filtered ? "magnifyingglass" : (player.isRadio ? "radio" : "music.note.list"),
+            title: filtered ? "没有匹配的队列条目" : (player.isRadio ? "电台队列为空" : "播放队列为空"),
+            message: filtered ? "试试歌曲或歌手名称，筛选不会改变播放顺序。" : "开始播放后，可在这里查看当前队列。",
+            actionTitle: filtered ? "清除搜索" : nil,
+            action: filtered ? { query = "" } : nil
+        )
         .listRowInsets(EdgeInsets())
         .listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
@@ -254,28 +256,69 @@ struct QueueView: View {
         }
     }
 
-    private func selectionControls(entries: [PlaybackQueueEntry], visible: [PlaybackQueueEntry]) -> some View {
+    @ViewBuilder
+    private func selectionHeader(entries: [PlaybackQueueEntry], visible: [PlaybackQueueEntry]) -> some View {
+        let visibleIDs = Set(visible.map(\.id))
+        let chosen = selection.ids.intersection(entries.map(\.id))
+        let hiddenCount = chosen.subtracting(visibleIDs).count
+        if hiddenCount > 0 {
+            Section {
+                AnheItemInfo(tone: .info, text: "其中 \(hiddenCount) 项不在当前显示列表中，移除操作仍会包含这些条目。")
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+        }
+    }
+
+    private func selectionFloatingBar(entries: [PlaybackQueueEntry], visible: [PlaybackQueueEntry]) -> some View {
         let visibleIDs = Set(visible.map(\.id))
         let chosen = selection.ids.intersection(entries.map(\.id))
         let allVisible = !visibleIDs.isEmpty && visibleIDs.isSubset(of: chosen)
-        let hiddenCount = chosen.subtracting(visibleIDs).count
-        return Section("已选 \(chosen.count) 项") {
-            Button { selection.toggleVisible(visibleIDs) } label: {
-                Label(allVisible ? "取消全选当前列表" : "全选当前列表", systemImage: allVisible ? "square" : "checkmark.square")
-            }
-            .buttonStyle(AnheButtonStyle(kind: .secondary))
-            .disabled(visibleIDs.isEmpty)
-            if hiddenCount > 0 {
-                Text("其中 \(hiddenCount) 项不在当前显示列表中，移除操作仍会包含这些条目。")
-                    .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
-            }
-            Button(role: .destructive) { pendingRemoval = chosen } label: {
-                Label("移除所选项", systemImage: "trash").foregroundStyle(.red)
-            }
-                .buttonStyle(AnheButtonStyle(kind: .plain))
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                Button { selection.toggleVisible(visibleIDs) } label: {
+                    Label(allVisible ? "取消全选" : "全选", systemImage: allVisible ? "square" : "checkmark.square")
+                }
+                .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                .disabled(visibleIDs.isEmpty)
+                Spacer(minLength: 4)
+                Text("已选 \(chosen.count) 项")
+                    .font(AnheTypography.sub.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(AnheTheme.subText)
+                Button(role: .destructive) { pendingRemoval = chosen } label: {
+                    Label("移除", systemImage: "trash")
+                }
+                .buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
                 .disabled(chosen.isEmpty)
+            }
+            VStack(spacing: 8) {
+                HStack {
+                    Text("已选 \(chosen.count) 项")
+                        .font(AnheTypography.sub.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(AnheTheme.subText)
+                    Spacer()
+                }
+                HStack(spacing: 10) {
+                    Button { selection.toggleVisible(visibleIDs) } label: {
+                        Label(allVisible ? "取消全选" : "全选", systemImage: allVisible ? "square" : "checkmark.square")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                    .disabled(visibleIDs.isEmpty)
+                    Button(role: .destructive) { pendingRemoval = chosen } label: {
+                        Label("移除所选项", systemImage: "trash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
+                    .disabled(chosen.isEmpty)
+                }
+            }
         }
-        .listRowBackground(AnheTheme.panel)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .anheFloatingSurface(radius: AnheShape.medium)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 
     private func endSelection() {

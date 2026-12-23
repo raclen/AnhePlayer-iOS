@@ -41,13 +41,18 @@ struct AnhePlayerApp: App {
                 .onReceive(state.radioFavorites.$stations) { state.player.updateRadioFavorites($0) }
                 .onReceive(state.downloads.$presentationVersions) { state.player.updateDownloadedArtworkVersions($0) }
                 .onReceive(state.localMusic.$presentationVersions) { state.player.updateLocalArtworkVersions($0) }
-                .task { await state.sources.restore() }
-                .task { await state.localMusic.reload() }
-                .task { await state.downloads.reload() }
+                .task {
+                    async let restoreSources: Void = state.sources.restore()
+                    async let reloadLocal: Void = state.localMusic.reload()
+                    async let reloadDownloads: Void = state.downloads.reload()
+                    _ = await (restoreSources, reloadLocal, reloadDownloads)
+                    state.player.attemptAutoResumeOnLaunch(isForeground: scenePhase == .active)
+                }
                 .onAppear { state.webDAV.setForeground(scenePhase == .active) }
                 .onChange(of: scenePhase) { phase in
                     state.webDAV.setForeground(phase == .active)
-                    if phase != .active { state.player.savePlaybackPosition() }
+                    if phase == .active { state.player.attemptAutoResumeOnLaunch(isForeground: true) }
+                    else { state.player.savePlaybackPosition() }
                 }
         }
     }

@@ -75,3 +75,45 @@ struct PlaybackQueueRemoval {
         shouldAutoplay = successor != nil
     }
 }
+
+struct PlaybackQueueSearchInsertion {
+    let entries: [PlaybackQueueEntry]
+    let targetIndex: Int
+    let targetID: UUID
+    let insertedNextID: UUID?
+    let replacedExisting: Bool
+
+    // 搜索单曲插播：队列已有同曲则跳到该项并补齐缺失信息，否则插到当前播放项之后。
+    static func plan(track: Track, in entries: [PlaybackQueueEntry], currentIndex: Int) -> Self {
+        if let existingIndex = entries.firstIndex(where: { $0.track.id == track.id }) {
+            var updated = entries
+            let existing = entries[existingIndex]
+            let merged = Self.mergeMetadata(existing: existing.track, incoming: track)
+            if merged != existing.track {
+                updated[existingIndex] = PlaybackQueueEntry(id: existing.id, track: merged)
+            }
+            return Self(entries: updated, targetIndex: existingIndex, targetID: existing.id,
+                        insertedNextID: nil, replacedExisting: true)
+        }
+        let newEntry = PlaybackQueueEntry(track: track)
+        guard !entries.isEmpty else {
+            return Self(entries: [newEntry], targetIndex: 0, targetID: newEntry.id,
+                        insertedNextID: nil, replacedExisting: false)
+        }
+        let safeCurrent = entries.indices.contains(currentIndex) ? currentIndex : entries.count - 1
+        let insertAt = min(safeCurrent + 1, entries.count)
+        var updated = entries
+        updated.insert(newEntry, at: insertAt)
+        return Self(entries: updated, targetIndex: insertAt, targetID: newEntry.id,
+                    insertedNextID: newEntry.id, replacedExisting: false)
+    }
+
+    private static func mergeMetadata(existing: Track, incoming: Track) -> Track {
+        guard existing.sourceData == nil, let incomingData = incoming.sourceData else { return existing }
+        return Track(source: existing.source, sourceId: existing.sourceId,
+                     title: existing.title.isEmpty ? incoming.title : existing.title,
+                     artist: existing.artist.isEmpty ? incoming.artist : existing.artist,
+                     seconds: existing.seconds > 0 ? existing.seconds : incoming.seconds,
+                     sourceData: incomingData, backupOrigin: existing.backupOrigin)
+    }
+}

@@ -20,9 +20,19 @@ struct DownloadQualityView: View {
         NavigationStack {
             List {
                 Section {
-                    Text(selection.track.title).font(.headline)
-                    Text(selection.track.artist).font(.subheadline).foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        TrackThumbnail(track: selection.track)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(selection.track.title).font(AnheTypography.main.weight(.semibold))
+                                .foregroundStyle(AnheTheme.text).lineLimit(2)
+                            Text(selection.track.artist.isEmpty ? "未知歌手" : selection.track.artist)
+                                .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 2)
                 }
+                .anheSettingsRowInsets()
                 Section {
                     ForEach(selection.plan.options) { option in
                         Button {
@@ -30,27 +40,37 @@ struct DownloadQualityView: View {
                                   downloads.start(selection, quality: quality) else { return }
                             dismiss()
                         } label: {
-                            HStack {
+                            HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(option.title)
+                                    Text(option.title).font(AnheTypography.main.weight(.medium))
+                                        .foregroundStyle(AnheTheme.text)
                                     if let size = option.sizeLabel {
-                                        Text("目录大小：\(size)").font(.caption).foregroundStyle(.secondary)
+                                        Text("目录大小：\(size)").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
                                     }
                                 }
-                                Spacer()
-                                Image(systemName: "arrow.down.circle").foregroundStyle(AnheTheme.accent)
-                            }.frame(minHeight: 44).contentShape(Rectangle())
+                                Spacer(minLength: 8)
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: AppLayout.itemIcon, weight: .medium))
+                                    .foregroundStyle(AnheTheme.accent)
+                            }
+                            .frame(minHeight: AppLayout.controlHeight)
+                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AnheButtonStyle(kind: .plain))
                         .disabled(downloads.selection?.id != selection.id)
                         .accessibilityLabel("下载\(option.title)" + (option.sizeLabel.map { "，目录大小\($0)" } ?? ""))
                     }
-                } header: { Text("选择下载音质") } footer: {
-                    Text("只显示歌曲与当前音源共同声明的档位。目录大小仅供参考；音源可能返回不同编码，下载完成后以音源报告与文件实测信息为准。每次只下载一首，不影响播放音质。")
+                } header: {
+                    AnheItemOuterTitle("选择下载音质")
+                } footer: {
+                    AnheItemOuterTip("只显示歌曲与当前音源共同声明的档位。目录大小仅供参考；音源可能返回不同编码，下载完成后以音源报告与文件实测信息为准。每次只下载一首，不影响播放音质。")
                 }
+                .anheSettingsRowInsets()
             }
+            .anheSettingsListStyle()
             .navigationTitle("下载歌曲")
             .navigationBarTitleDisplayMode(.inline)
+            .anheNavigationStyle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { downloads.cancelSelection(selection.id); dismiss() }
@@ -58,6 +78,7 @@ struct DownloadQualityView: View {
             }
             .tint(AnheTheme.accent)
         }
+        .anheSheetStyle(detents: [.medium, .large])
     }
 }
 
@@ -76,18 +97,29 @@ private struct DownloadQualitySheetModifier: ViewModifier {
         .onDisappear { downloads.cancelSelectionPresentation(hostID) }
         .overlay(alignment: .bottom) {
             if let result = downloads.result {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(AnheTheme.success)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("音频已保存 · \(result.track.title)").font(.footnote.weight(.semibold)).lineLimit(1)
-                        Text(result.quality.audio.summary).font(.caption).lineLimit(2)
-                        if let warning = result.quality.warning { Text(warning).font(.caption2).foregroundStyle(.orange).lineLimit(2) }
+                        Text("音频已保存 · \(result.track.title)").font(AnheTypography.sub.weight(.semibold))
+                            .foregroundStyle(AnheTheme.text).lineLimit(1)
+                        Text(result.quality.audio.summary).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(2)
+                        if let warning = result.quality.warning {
+                            Text(warning).font(AnheTypography.badge).foregroundStyle(AnheTheme.warning).lineLimit(2)
+                        }
                     }
                     Spacer(minLength: 0)
                     Button { downloads.dismissResult() } label: {
-                        Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
+                        Image(systemName: "xmark").frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
                     }.buttonStyle(AnheIconButtonStyle()).accessibilityLabel("关闭下载结果")
-                }.foregroundStyle(AnheTheme.text).padding(12).anheCardSurface()
-                    .frame(maxWidth: 420).padding(.horizontal, 16).padding(.bottom, 76)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .anheFloatingSurface(radius: AnheShape.medium)
+                .frame(maxWidth: 420).padding(.horizontal, 16).padding(.bottom, 76)
             }
         }
     }
@@ -102,15 +134,15 @@ struct DownloadQualityResultView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(result.audio.summary).font(.subheadline)
+            Text(result.audio.summary).font(AnheTypography.sub).foregroundStyle(AnheTheme.text)
             if let requested = result.requestedQuality.flatMap(PlaybackQuality.init(rawValue:)) {
-                Text("请求档位：\(requested.title)").font(.caption).foregroundStyle(.secondary)
-            } else { Text("目录档位未知，未手选音质").font(.caption).foregroundStyle(.secondary) }
+                Text("请求档位：\(requested.title)").font(AnheTypography.badge).foregroundStyle(AnheTheme.subText)
+            } else { Text("目录档位未知，未手选音质").font(AnheTypography.badge).foregroundStyle(AnheTheme.subText) }
             if let resolved = result.resolvedQuality.flatMap(PlaybackQuality.init(rawValue:)) {
-                Text("音源报告：\(resolved.title)").font(.caption).foregroundStyle(.secondary)
-            } else { Text("音源未报告实际档位；请以文件实测信息为准。").font(.caption).foregroundStyle(.secondary) }
+                Text("音源报告：\(resolved.title)").font(AnheTypography.badge).foregroundStyle(AnheTheme.subText)
+            } else { Text("音源未报告实际档位；请以文件实测信息为准。").font(AnheTypography.badge).foregroundStyle(AnheTheme.subText) }
             if let warning = result.warning {
-                Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                AnheItemInfo(tone: .warning, text: warning, rounded: false)
             }
         }
     }

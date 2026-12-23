@@ -29,35 +29,71 @@ struct OfflineDownloadsView: View {
         List {
             if let job = downloads.job { activeDownload(job) }
             if let failure = downloads.failure {
-                Section("下载失败") {
+                Section {
                     trackLabel(failure.track)
-                    Text(failure.message).font(.caption).foregroundStyle(.secondary)
-                    Button { downloads.retry() } label: { Label("重新下载", systemImage: "arrow.clockwise") }
+                    AnheItemInfo(tone: .error, text: failure.message, rounded: false)
+                    HStack(spacing: 10) {
+                        Button { downloads.retry() } label: {
+                            Label("重新下载", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
                         .disabled(!downloads.canStart)
-                    Button("关闭提示", role: .cancel) { downloads.dismissFailure() }
+                        Button("关闭提示", role: .cancel) { downloads.dismissFailure() }
+                            .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
+                    }
+                } header: {
+                    AnheItemOuterTitle("下载失败")
                 }
             }
             if let message = downloads.presentationMessage {
-                Section("离线歌词与封面") {
-                    Text(message).font(.caption).foregroundStyle(.secondary)
+                Section {
+                    AnheItemInfo(tone: .info, text: message, rounded: false)
+                } header: {
+                    AnheItemOuterTitle("离线歌词与封面")
                 }
             }
             if let result = downloads.result {
-                Section("音频下载完成") {
-                    Text(result.track.title).font(.headline)
+                Section {
+                    Text(result.track.title).font(AnheTypography.main.weight(.semibold)).foregroundStyle(AnheTheme.text)
                     DownloadQualityResultView(result: result.quality)
                     Button("关闭提示") { downloads.dismissResult() }
+                        .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
+                } header: {
+                    AnheItemOuterTitle("音频下载完成")
                 }
             }
             Section {
-                if downloads.loading { ProgressView("正在读取离线副本…") }
-                if let problem = downloads.storeProblem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary) }
-                if downloads.unreadable > 0 {
-                    Text("有 \(downloads.unreadable) 条离线记录无法读取，原数据未更改。").font(.caption).foregroundStyle(.secondary)
+                if downloads.loading {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(AnheTheme.accent)
+                        Text("正在读取离线副本…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    }
+                    .frame(minHeight: AppLayout.controlHeight)
                 }
-                if items.isEmpty && !downloads.loading { Text("还没有下载的歌曲。").foregroundStyle(.secondary) }
+                if let problem = downloads.storeProblem {
+                    AnheItemInfo(tone: .warning, text: problem)
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
+                if downloads.unreadable > 0 {
+                    AnheItemInfo(tone: .warning, text: "有 \(downloads.unreadable) 条离线记录无法读取，原数据未更改。")
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
+                if items.isEmpty && !downloads.loading {
+                    AnheStateCard(symbol: "arrow.down.circle", title: "还没有下载的歌曲",
+                                  message: "在歌曲更多操作中选择「下载歌曲」，即可将离线副本保存在本机。")
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
                 if !tracks.isEmpty {
-                    Button { player.play(tracks, from: 0) } label: { Label("播放全部可用副本", systemImage: "play.fill") }
+                    Button { player.play(tracks, from: 0) } label: {
+                        Label("播放全部可用副本", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(AnheButtonStyle(kind: .secondary))
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
                 }
                 ForEach(items) { item in
                     if item.available {
@@ -73,9 +109,13 @@ struct OfflineDownloadsView: View {
                                 }.disabled(!downloads.canStart)
                                 removeButton(item)
                             } label: {
-                                Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
+                                Image(systemName: "ellipsis")
+                                    .foregroundStyle(AnheTheme.subText)
+                                    .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                                    .contentShape(Rectangle())
                             }.accessibilityLabel("\(item.record.track.title)的更多操作")
                         }
+                        .frame(minHeight: AppLayout.rowHeight)
                         .contextMenu {
                             TrackActions(track: item.record.track, createPlaylist: createPlaylist)
                             Button { downloads.fillPresentation(for: item.record.track) } label: {
@@ -85,17 +125,21 @@ struct OfflineDownloadsView: View {
                         }
                         .swipeActions(allowsFullSwipe: false) { removeButton(item) }
                     } else {
-                        downloadRow(item).swipeActions(allowsFullSwipe: false) { removeButton(item) }
+                        downloadRow(item)
+                            .frame(minHeight: AppLayout.rowHeight)
+                            .swipeActions(allowsFullSwipe: false) { removeButton(item) }
                     }
                 }
             } header: {
-                Text("\(tracks.count) 首可用 · 音频占用 \(sizeLabel(bytes))")
+                AnheItemOuterTitle("\(tracks.count) 首可用 · 音频占用 \(sizeLabel(bytes))")
             } footer: {
-                Text("每次只下载一首。长按已下载的歌曲可补齐歌词和封面，不会重新下载音频。请仅保存获准下载的内容。")
+                AnheItemOuterTip("每次只下载一首。长按已下载的歌曲可补齐歌词和封面，不会重新下载音频。请仅保存获准下载的内容。")
             }
         }
+        .anheLibraryListStyle()
         .navigationTitle("下载管理")
         .navigationBarTitleDisplayMode(.inline)
+        .tint(AnheTheme.accent)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { Task { await downloads.reload(force: true) } } label: { Label("刷新离线下载", systemImage: "arrow.clockwise") }
@@ -118,20 +162,40 @@ struct OfflineDownloadsView: View {
     }
 
     private func activeDownload(_ job: OfflineDownloads.Job) -> some View {
-        Section(job.savingPresentation ? "离线资料" : "下载进度") {
-            Text(job.track.title).lineLimit(2)
-            if job.cancelling { ProgressView("正在取消…") }
-            else if job.savingPresentation { ProgressView("音频已保存，正在获取歌词和封面…") }
-            else if let progress = job.progress {
-                if let total = progress.total {
-                    if progress.received < total {
-                        ProgressView(value: Double(progress.received), total: Double(total)) {
-                            Text("\(sizeLabel(progress.received)) / \(sizeLabel(total))")
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(job.track.title).font(AnheTypography.main.weight(.semibold)).foregroundStyle(AnheTheme.text).lineLimit(2)
+                if job.cancelling {
+                    HStack(spacing: 8) { ProgressView().tint(AnheTheme.accent); Text("正在取消…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText) }
+                } else if job.savingPresentation {
+                    HStack(spacing: 8) { ProgressView().tint(AnheTheme.accent); Text("音频已保存，正在获取歌词和封面…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText) }
+                } else if let progress = job.progress {
+                    if let total = progress.total {
+                        if progress.received < total {
+                            ProgressView(value: Double(progress.received), total: Double(total)) {
+                                Text("\(sizeLabel(progress.received)) / \(sizeLabel(total))")
+                                    .font(AnheTypography.sub.monospacedDigit()).foregroundStyle(AnheTheme.subText)
+                            }
+                            .tint(AnheTheme.accent)
+                        } else {
+                            HStack(spacing: 8) { ProgressView().tint(AnheTheme.accent); Text("正在校验音频…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText) }
                         }
-                    } else { ProgressView("正在校验音频…") }
-                } else { ProgressView("已接收 \(sizeLabel(progress.received))") }
-            } else { ProgressView("正在从音源获取地址…") }
-            Button(job.savingPresentation ? "停止获取资料" : "取消下载", role: .cancel) { downloads.cancel(job.id) }.disabled(job.cancelling)
+                    } else {
+                        HStack(spacing: 8) { ProgressView().tint(AnheTheme.accent); Text("已接收 \(sizeLabel(progress.received))").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText) }
+                    }
+                } else {
+                    HStack(spacing: 8) { ProgressView().tint(AnheTheme.accent); Text("正在从音源获取地址…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText) }
+                }
+                Button(job.savingPresentation ? "停止获取资料" : "取消下载", role: .cancel) { downloads.cancel(job.id) }
+                    .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
+                    .disabled(job.cancelling)
+            }
+            .padding(14)
+            .anheCardSurface(radius: AnheShape.small)
+            .listRowBackground(AnheTheme.paper)
+            .listRowSeparator(.hidden)
+        } header: {
+            AnheItemOuterTitle(job.savingPresentation ? "离线资料" : "下载进度")
         }
     }
 
@@ -141,9 +205,10 @@ struct OfflineDownloadsView: View {
         return VStack(alignment: .leading, spacing: 4) {
             trackLabel(record.track)
             Text(item.available ? "\(platform) · \(record.format.rawValue.uppercased()) · \(sizeLabel(record.byteCount))" : "副本不可用，请移除后重新下载")
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(AnheTypography.badge)
+                .foregroundStyle(item.available ? AnheTheme.subText : AnheTheme.warning)
             if let quality = record.qualityResult { DownloadQualityResultView(result: quality) }
-        }.contentShape(Rectangle())
+        }.padding(.vertical, 4).contentShape(Rectangle())
     }
 
     private func removeButton(_ item: OfflineDownloadFiles.Item) -> some View {

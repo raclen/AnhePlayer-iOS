@@ -61,27 +61,41 @@ struct WebDAVSettingsView: View {
 
     private var connection: some View {
         Section {
-            TextField("HTTPS WebDAV 目录地址", text: $address)
+            AnheItemEdit(title: "服务地址", placeholder: "HTTPS WebDAV 目录地址", text: $address, symbol: "link")
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-            TextField("用户名", text: $username)
+            AnheItemEdit(title: "用户名", placeholder: "用户名", text: $username, symbol: "person")
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-            SecureField(sync.configuration == nil ? "密码或应用密码" : "密码（留空保留已保存的密码）", text: $password)
+            AnheItemEdit(title: "密码", placeholder: sync.configuration == nil ? "密码或应用密码" : "密码（留空保留已保存的密码）",
+                         text: $password, symbol: "key", secure: true)
             Toggle("前台自动同步", isOn: $autoSync)
-            Button { sync.test(address: address, username: username, password: password) } label: {
-                Label("测试连接", systemImage: "checkmark.circle")
+            HStack(spacing: 10) {
+                Button { sync.test(address: address, username: username, password: password) } label: {
+                    Label("测试连接", systemImage: "checkmark.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                Button {
+                    if sync.save(address: address, username: username, password: password, autoSync: autoSync, content: content) { loadDraft() }
+                } label: {
+                    Label("保存配置", systemImage: "key")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
+                .disabled(editingSavedConfiguration)
             }
-            Button {
-                if sync.save(address: address, username: username, password: password, autoSync: autoSync, content: content) { loadDraft() }
-            } label: { Label("保存配置", systemImage: "key") }
-            .disabled(editingSavedConfiguration)
+            .padding(.vertical, 2)
             if sync.configuration != nil {
-                Button("清除本机配置", role: .destructive) { confirmation = .clear }
+                Button(role: .destructive) { confirmation = .clear } label: {
+                    AnheItemRow(title: "清除本机配置", symbol: "trash", destructive: true)
+                }
+                .buttonStyle(AnheButtonStyle(kind: .plain))
             }
         } header: {
-            Text("WebDAV 连接")
+            AnheItemOuterTitle("WebDAV 连接")
         } footer: {
-            Text("填写服务端目录而非 JSON 文件地址。只支持 HTTPS；连接配置保存在本机钥匙串。自动同步需主动开启并保存，只在 App 前台启动。")
+            AnheItemOuterTip("填写服务端目录而非 JSON 文件地址。只支持 HTTPS；连接配置保存在本机钥匙串。自动同步需主动开启并保存，只在 App 前台启动。")
         }
+        .anheSettingsRowInsets()
         .disabled(sync.operation != nil || sync.preview != nil)
     }
 
@@ -97,49 +111,76 @@ struct WebDAVSettingsView: View {
                 }
             ))
             if content.lxSources {
-                Text("脚本原文会上传，可能包含私有令牌；恢复须验证且不会自动启用。")
-                    .font(.footnote).foregroundStyle(.orange)
+                AnheItemInfo(tone: .warning, text: "脚本原文会上传，可能包含私有令牌；恢复须验证且不会自动启用。", rounded: false)
             }
-        } header: { Text("同步内容 · 仅本机设置") } footer: {
-            Text("修改后请保存配置。关闭不会删除云端副本，重新开启先取并集。在线歌单只同步公开路由和展示信息，不同步曲目明细或账号歌单。")
+        } header: {
+            AnheItemOuterTitle("同步内容 · 仅本机设置")
+        } footer: {
+            AnheItemOuterTip("修改后请保存配置。关闭不会删除云端副本，重新开启先取并集。在线歌单只同步公开路由和展示信息，不同步曲目明细或账号歌单。")
         }
+        .anheSettingsRowInsets()
         .disabled(sync.operation != nil || sync.preview != nil)
     }
 
     private var operations: some View {
         Section {
-            Button { sync.backup() } label: { Label("备份到 WebDAV", systemImage: "icloud.and.arrow.up") }
-            Button { sync.loadPreview() } label: { Label("读取恢复预览", systemImage: "icloud.and.arrow.down") }
             Button { sync.synchronize() } label: {
-                LibraryEntryLabel(title: "立即同步", symbol: "arrow.triangle.2.circlepath", emphasized: true)
+                Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+                    .frame(maxWidth: .infinity)
             }
-            .listRowBackground(AnheTheme.accentSurface)
+            .buttonStyle(AnheButtonStyle(kind: .primary))
+            Button { sync.backup() } label: {
+                AnheItemRow(title: "备份到 WebDAV", symbol: "icloud.and.arrow.up")
+            }
+            .buttonStyle(AnheButtonStyle(kind: .plain))
+            Button { sync.loadPreview() } label: {
+                AnheItemRow(title: "读取恢复预览", symbol: "icloud.and.arrow.down")
+            }
+            .buttonStyle(AnheButtonStyle(kind: .plain))
         } header: {
-            Text("备份与同步")
+            AnheItemOuterTitle("备份与同步")
         } footer: {
-            if !editingSavedConfiguration { Text("请先保存当前连接配置。") }
-            else { Text("旧歌曲备份仍取并集，不传播删除。扩展收藏首次取并集，后续传播删除；删除与修改冲突保留仍存在的内容并计数。仅操作已开启内容；不包含音频、历史、队列或账号登录态。") }
+            if !editingSavedConfiguration {
+                AnheItemOuterTip("请先保存当前连接配置。")
+            } else {
+                AnheItemOuterTip("旧歌曲备份仍取并集，不传播删除。扩展收藏首次取并集，后续传播删除；删除与修改冲突保留仍存在的内容并计数。仅操作已开启内容；不包含音频、历史、队列或账号登录态。")
+            }
         }
+        .anheSettingsRowInsets()
         .disabled(!editingSavedConfiguration || sync.operation != nil || sync.preview != nil)
     }
 
     private func restorePreview(_ preview: WebDAVRestorePreview) -> some View {
-        Section("恢复预览") {
+        Section {
             if let date = preview.date { LabeledContent("备份时间") { Text(date, format: .dateTime.year().month().day().hour().minute()) } }
             LabeledContent("歌单", value: "\(preview.playlists) 张 · \(preview.songs) 首")
             LabeledContent("歌曲收藏", value: "\(preview.favorites) 首")
             LabeledContent("旧全球电台收藏", value: "\(preview.stations) 个")
             companionCounts(preview.companion)
             if preview.skipped > 0 {
-                Text("有 \(preview.skipped) 条记录不受支持或格式不完整。追加时不导入，云端扩展未知条目仍保留；为避免误删，不允许覆盖恢复。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                AnheItemInfo(tone: .warning,
+                             text: "有 \(preview.skipped) 条记录不受支持或格式不完整。追加时不导入，云端扩展未知条目仍保留；为避免误删，不允许覆盖恢复。",
+                             rounded: false)
             }
-            Button("追加恢复 · 保留本机内容") { sync.restore(replacing: false) }
+            Button { sync.restore(replacing: false) } label: {
+                Label("追加恢复 · 保留本机内容", systemImage: "plus.circle")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(AnheButtonStyle(kind: .primary))
             if preview.canReplace {
-                Button("覆盖恢复…", role: .destructive) { confirmation = .replace }
+                Button(role: .destructive) { confirmation = .replace } label: {
+                    AnheItemRow(title: "覆盖恢复…", symbol: "arrow.counterclockwise", destructive: true)
+                }
+                .buttonStyle(AnheButtonStyle(kind: .plain))
             }
-            Button("关闭预览") { sync.discardPreview() }
+            Button { sync.discardPreview() } label: {
+                AnheItemRow(title: "关闭预览", symbol: "xmark")
+            }
+            .buttonStyle(AnheButtonStyle(kind: .plain))
+        } header: {
+            AnheItemOuterTitle("恢复预览")
         }
+        .anheSettingsRowInsets()
         .disabled(sync.operation != nil)
     }
 
@@ -154,8 +195,7 @@ struct WebDAVSettingsView: View {
             LabeledContent("音源脚本", value: "\(summary.lxSources) 个 · 恢复后不自动启用")
         }
         if summary.conflicts > 0 {
-            Text("\(summary.conflicts) 处冲突保留了仍存在的内容；双方不同修改优先保留本机版本。")
-                .font(.footnote).foregroundStyle(.orange)
+            AnheItemInfo(tone: .warning, text: "\(summary.conflicts) 处冲突保留了仍存在的内容；双方不同修改优先保留本机版本。", rounded: false)
         }
         if summary.skipped > 0 {
             LabeledContent("保留的未知扩展条目", value: "\(summary.skipped) 条")
@@ -163,13 +203,22 @@ struct WebDAVSettingsView: View {
     }
 
     private var status: some View {
-        Section("操作状态") {
-            if let operation = sync.operation { ProgressView(operation) }
-            if let message = sync.message { Label(message, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
-            if let problem = sync.problem { Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red) }
+        Section {
+            if let operation = sync.operation {
+                HStack(spacing: 10) {
+                    ProgressView().tint(AnheTheme.accent)
+                    Text(operation).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                }
+                .frame(minHeight: AppLayout.controlHeight)
+            }
+            if let message = sync.message { AnheItemInfo(tone: .success, text: message, rounded: false) }
+            if let problem = sync.problem { AnheItemInfo(tone: .error, text: problem, rounded: false) }
             if let summary = sync.companionSummary { companionCounts(summary) }
             if let date = sync.lastSync { LabeledContent("本次会话最近同步") { Text(date, format: .dateTime.month().day().hour().minute()) } }
+        } header: {
+            AnheItemOuterTitle("操作状态")
         }
+        .anheSettingsRowInsets()
     }
 
     private func loadDraft() {

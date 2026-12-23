@@ -17,6 +17,10 @@
 		C912A602C8444C89AA300101 /* NeteaseRecommendations.swift */ = {isa = PBXBuildFile; fileRef = C912A602C8444C89AA300201 /* NeteaseRecommendations.swift */; };
 		C912A602C8444C89AA300102 /* NeteaseAccount.swift */ = {isa = PBXBuildFile; fileRef = C912A602C8444C89AA300202 /* NeteaseAccount.swift */; };
 		C912A602C8444C89AA300103 /* NeteaseRecommendationsView.swift */ = {isa = PBXBuildFile; fileRef = C912A602C8444C89AA300203 /* NeteaseRecommendationsView.swift */; };
+		D1A2B3C4E5F60718293A0101 /* BluetoothLyrics.swift */ = {isa = PBXBuildFile; fileRef = D1A2B3C4E5F60718293A0201 /* BluetoothLyrics.swift */; };
+		D1A2B3C4E5F60718293A0102 /* PlaybackAudioDetails.swift */ = {isa = PBXBuildFile; fileRef = D1A2B3C4E5F60718293A0202 /* PlaybackAudioDetails.swift */; };
+		D1A2B3C4E5F60718293A0103 /* QmcCrypto.swift */ = {isa = PBXBuildFile; fileRef = D1A2B3C4E5F60718293A0203 /* QmcCrypto.swift */; };
+		D1A2B3C4E5F60718293A0104 /* QmcStreamResourceLoader.swift */ = {isa = PBXBuildFile; fileRef = D1A2B3C4E5F60718293A0204 /* QmcStreamResourceLoader.swift */; };
 
 		BF77E4A18F5642F5AD110101 /* AudioEffects.swift */ = {isa = PBXBuildFile; fileRef = BF77E4A18F5642F5AD110201 /* AudioEffects.swift */; };
 		BF77E4A18F5642F5AD110102 /* AudioEffectsProcessor.swift */ = {isa = PBXBuildFile; fileRef = BF77E4A18F5642F5AD110202 /* AudioEffectsProcessor.swift */; };
@@ -222,6 +226,10 @@
 
 /* Begin PBXFileReference section */
 		EFB098FD700D449CAB110201 /* MP3ArtworkWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MP3ArtworkWriter.swift; sourceTree = "<group>"; };
+		D1A2B3C4E5F60718293A0201 /* BluetoothLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothLyrics.swift; sourceTree = "<group>"; };
+		D1A2B3C4E5F60718293A0202 /* PlaybackAudioDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackAudioDetails.swift; sourceTree = "<group>"; };
+		D1A2B3C4E5F60718293A0203 /* QmcCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QmcCrypto.swift; sourceTree = "<group>"; };
+		D1A2B3C4E5F60718293A0204 /* QmcStreamResourceLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QmcStreamResourceLoader.swift; sourceTree = "<group>"; };
 		6AB38946D96A665CE1BC5FAE /* NeteaseOfficialLoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeteaseOfficialLoginView.swift; sourceTree = "<group>"; };
 		4F97E520681D24DF8BB93399 /* PublicCollectionPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PublicCollectionPresentation.swift; sourceTree = "<group>"; };
 		DBAE532970B8B0E8B1A4727A /* QQMusicView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QQMusicView.swift; sourceTree = "<group>"; };
@@ -582,6 +590,9 @@
 				C912A602C8444C89AA300202 /* NeteaseAccount.swift */,
 				BF77E4A18F5642F5AD110201 /* AudioEffects.swift */,
 				5D71BE98B40F4ACD9F5E0201 /* SongDetails.swift */,
+				D1A2B3C4E5F60718293A0201 /* BluetoothLyrics.swift */,
+				D1A2B3C4E5F60718293A0202 /* PlaybackAudioDetails.swift */,
+				D1A2B3C4E5F60718293A0203 /* QmcCrypto.swift */,
 				1A93D48E5BC640708E210001 /* EmbeddedSongLyrics.swift */,
 				1A93D48E5BC640708E210002 /* SongMetadataMatcher.swift */,
 				F38182AD00BD435D8DEA0001 /* WebDAVBackup.swift */,
@@ -626,6 +637,7 @@
 			children = (
 				BF77E4A18F5642F5AD110202 /* AudioEffectsProcessor.swift */,
 				DF5AA9E984BD6955DB9B650F /* Player.swift */,
+				D1A2B3C4E5F60718293A0204 /* QmcStreamResourceLoader.swift */,
 			);
 			path = "Playback";
 			sourceTree = "<group>";
@@ -798,6 +810,9 @@
 				BF77E4A18F5642F5AD110103 /* AudioEffectsView.swift */,
 				BF77E4A18F5642F5AD110104 /* AnheEQDSP.c */,
 				5D71BE98B40F4ACD9F5E0101 /* SongDetails.swift */,
+				D1A2B3C4E5F60718293A0101 /* BluetoothLyrics.swift */,
+				D1A2B3C4E5F60718293A0102 /* PlaybackAudioDetails.swift */,
+				D1A2B3C4E5F60718293A0103 /* QmcCrypto.swift */,
 				5D71BE98B40F4ACD9F5E0102 /* SongDetailsView.swift */,
 				73A6DD74AE834BF6A4C00101 /* TrackSelectionView.swift */,
 				73A6DD74AE834BF6A4C00102 /* PlaybackQueue.swift */,
@@ -841,6 +856,7 @@
 				E99BA8FF039E6D1A6223BBF4 /* SourceLibrary.swift */,
 				3A5D2122C24D1E4AD2438238 /* Web.swift */,
 				CDBDA5A2F73D3B81A388DF42 /* Player.swift */,
+				D1A2B3C4E5F60718293A0104 /* QmcStreamResourceLoader.swift */,
 				B64554B1B0C146ECB11F68DD /* AnheTheme.swift */,
 				52DC23916D05F03528DBC13F /* LibraryView.swift */,
 				2638B85655C9498AB25B7B82 /* MusicSearchView.swift */,
@@ -889,11 +905,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 48;
+				CURRENT_PROJECT_VERSION = 49;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.36;
+				MARKETING_VERSION = 0.1.37;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -912,11 +928,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 48;
+				CURRENT_PROJECT_VERSION = 49;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.36;
+				MARKETING_VERSION = 0.1.37;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.loc.anheplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

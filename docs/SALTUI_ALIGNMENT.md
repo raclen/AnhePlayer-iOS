@@ -8,18 +8,19 @@
 
 ## 参考基线
 
-2026-12-13 核对 [SaltUI 源码](https://github.com/Moriafly/SaltUI/tree/8da6660535bfefcb2443c0382e8607163afe0b7a)，本地参考仓位于 Git 忽略的 `gittemp/SaltUI/`。
+2026-12-23 基于 [SaltUI 3.1.0 源码](https://github.com/Moriafly/SaltUI/tree/8da6660535bfefcb2443c0382e8607163afe0b7a) 完成全量 24 个 UI 视图的 SaltUI 3.1.0 iOS 视觉体系深度对齐，本地参考仓位于 Git 忽略的 `gittemp/SaltUI/`。
 
 | 领域 | 上游参考 | SwiftUI 映射 |
 | --- | --- | --- |
-| 颜色 | `SaltColors.kt` 的 iOS 页面、卡片、浮层颜色 | `AnheTheme.paper`、`panel`、`popup`；珊瑚红强调色保留品牌，辅助文字提高可读性 |
-| 尺寸 | `SaltDimens.kt`：iOS Item 52、图标 22、主边距 16、次边距 12 | `AppLayout` 的设置尺寸；歌曲行 64、封面 48、迷你播放器 64 与播放器留白 32 保持既有约定 |
-| 圆角 | `SaltShapes.ios.kt`：16 / 26 / 36 | `AnheShape`；独立卡片使用 continuous 圆角，设置分组保留系统原生形状 |
-| 字体 | `SaltTextStyles.ios.kt` 与共享文字层级 | `AnheTypography` 使用动态字体：callout、caption、semibold title2；不固定系统字体缩放 |
-| 页面 | [BasicScreen / ScreenCard](https://moriafly.com/program/salt-ui/screen.html) | 原生标题栏、外部分组标题、分主题的 insetGrouped 设置列表与说明文字 |
-| 选择与按钮 | [Item](https://moriafly.com/program/salt-ui/components/items.html)、[基础组件](https://moriafly.com/program/salt-ui/components/primitives.html) | 整行开关、胶囊主次按钮、44pt 图标命中区、按压透明度、可访问的选择状态 |
-| 模态面板 | [Sheet](https://moriafly.com/program/salt-ui/sheet.html) | 原生 medium / large 停靠、可见手柄、关闭操作；iOS 16.4 起设置背景与圆角，16.0 保留系统面板外观 |
-| 侧栏 | 安卓 MainNavigation.kt：屏宽 78%，限制 272–320dp | 对齐相同逻辑宽度规则；主内容同步平推，不缩放 |
+| 颜色与语义 | `SaltColors.kt` 的 iOS 页面、卡片、浮层颜色与语义色 | `AnheTheme.paper`、`panel`、`popup`、`text`、`subText`、`stroke`、`subtleSurface`、`trackInactive`；珊瑚红 `accent` / `accentSurface` / `onAccent` 保留品牌，新增 `success` / `warning` / `danger` / `info` 四组语义前景色与淡底色 |
+| 尺寸与发丝线 | `SaltDimens.kt`：iOS Item 52、图标 22、主边距 16、次边距 12 | `AppLayout` 的设置尺寸（52 / 22 / 16 / 12）与 1 物理像素 hairline 描边；歌曲行 64、封面 48、迷你播放器 64、按钮最小热区 44 与播放器留白 32 保持既有约定 |
+| 圆角与质感 | `SaltShapes.ios.kt`：16 / 26 / 36 | `AnheShape`（`badge = 8`、`thumb = 10`、`small = 16`、`medium = 26`、`large = 36`）全部采用 `.continuous` 曲率；`.anheCardSurface(radius:)` 与 `.anheFloatingSurface(radius:)` 提供统一卡片与悬浮毛玻璃胶囊表面 |
+| 字体 | `SaltTextStyles.ios.kt` 与共享文字层级 | `AnheTypography`（`main`、`sub`、`paragraph`、`title`、`sheetTitle`、`section`、`outerTitle`、`badge`）全部支持动态字体缩放，不锁死字号 |
+| 页面与列表 | [BasicScreen / ScreenCard](https://moriafly.com/program/salt-ui/screen.html) | 原生标题栏 `.anheNavigationStyle()`、分组标题 `AnheItemOuterTitle`、底部说明 `AnheItemOuterTip`、分主题 `.anheSettingsListStyle()` / `.anheLibraryListStyle()` |
+| 控件与状态 | [Item](https://moriafly.com/program/salt-ui/components/items.html)、[基础组件](https://moriafly.com/program/salt-ui/components/primitives.html) | `AnheButtonStyle`（`.primary`/`.secondary`/`.subtle`/`.plain` + `compact` + 弹簧按压缩放）、`AnhePillButtonStyle`、`AnheIconButtonStyle`、`AnheSegmentedPicker`、`AnheItemInfo`、`AnheItemRow`、`AnheItemSlider`、`AnheItemEdit`、`AnheBadge`、`AnheStateCard`、`AnhePaginationFooter` |
+| 悬浮底栏 | Salt Player 悬浮迷你播放器胶囊 | `PlayerBar` 与 `RadioMiniBar` 统一为 `AnheShape.medium` 悬浮毛玻璃胶囊（12pt 水平边距、64pt 高度、独立 44pt 控制热区） |
+| 模态面板 | [Sheet](https://moriafly.com/program/salt-ui/sheet.html) | `.anheSheetStyle(detents:)` 统一原生 medium / large 停靠、可见手柄与圆角；深色播放页内嵌的歌词/匹配/音效面板保持暗色沉浸体验；iOS 16.4 起设置背景与圆角，16.0 保留系统面板外观 |
+| 侧栏 | 安卓 MainNavigation.kt：屏宽 78%，限制 272–320dp | 对齐相同逻辑宽度规则；主内容、标题栏与悬浮底栏同步平推，不缩放 |
 
 ## 不可破坏的交互
 

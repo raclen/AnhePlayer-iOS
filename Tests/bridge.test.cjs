@@ -456,3 +456,32 @@ test('updateAlert 只发送一次并过滤非 http(s) 链接', () => {
   rUnsafe.run("lx.send('updateAlert', { log: '仅说明', updateUrl: 'javascript:alert(1)' })")
   assert.deepEqual(unsafeAlerts, [{ log: '仅说明', url: '' }])
 })
+
+test('musicUrl 返回 ekey 时透传，非法字段被拒绝且普通 URL 协议不变', async () => {
+  const r = runtime()
+  r.run(`lx.on('request', ({info}) => {
+    const id = info.musicInfo.id
+    if (id === 'nested') return { data: { url: 'https://fixture.invalid/c.mflac', ek: 'NESTED_EK' } }
+    if (id === 'alias') return { url: 'https://fixture.invalid/a.mflac', key: 'ALIAS_KEY' }
+    if (id === 'bad-key') return { url: 'https://fixture.invalid/b.mflac', ekey: 123 }
+    if (id === 'too-long') return { url: 'https://fixture.invalid/b.mflac', ekey: 'A'.repeat(5000) }
+    return { url: 'https://fixture.invalid/q.mflac', ekey: '  EKEY_VAL  ' }
+  }); lx.send('inited', {sources: {wy: {type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k']}}})`)
+  const song = { ...info, meta: { ...info.meta, qualitys: [{ type: '128k' }, { type: '320k' }], _qualitys: {} } }
+
+  await r.bridge.resolve('qmc-play', JSON.stringify(song), '320k')
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), { url: 'https://fixture.invalid/q.mflac', ekey: 'EKEY_VAL' })
+  const playableStart = r.finished.length
+  for (const id of ['nested', 'alias', 'bad-key', 'too-long']) {
+    await r.bridge.resolve('qmc-' + id, JSON.stringify({ ...song, id }), '320k')
+  }
+  assert.deepEqual(JSON.parse(r.finished[playableStart][2]), { url: 'https://fixture.invalid/c.mflac', ekey: 'NESTED_EK' })
+  assert.deepEqual(JSON.parse(r.finished[playableStart + 1][2]), { url: 'https://fixture.invalid/a.mflac', ekey: 'ALIAS_KEY' })
+  assert.equal(r.finished[playableStart + 2][1], false)
+  assert.equal(r.finished[playableStart + 3][1], false)
+
+  await r.bridge.resolveDownload('qmc-download', JSON.stringify(song), '320k', '')
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), {
+    url: 'https://fixture.invalid/q.mflac', requestedQuality: null, attemptedQuality: '320k', resolvedQuality: null, ekey: 'EKEY_VAL'
+  })
+})

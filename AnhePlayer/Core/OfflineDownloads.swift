@@ -109,7 +109,22 @@ struct OfflineDownloadFiles: Sendable {
         var keep = false
         defer { if !keep { try? fm.removeItem(at: stage) } }
         let payload = stage.appendingPathComponent("payload")
-        let (format, count) = try await transfer(url, to: payload, using: session, progress: progress)
+        let sourceUrl = resolution?.address.url.absoluteString ?? url.absoluteString
+        let cipher = resolution?.address.qmcCipher
+        let encrypted = QmcFormatDetector.isQmcPath(sourceUrl)
+        let (downloadFormat, downloadedCount) = try await transfer(url, to: payload, using: session, progress: progress,
+                                                                   encryptedQMC: encrypted)
+        var format = downloadFormat
+        var count = downloadedCount
+        if encrypted {
+            let decrypted = stage.appendingPathComponent("payload.decrypted")
+            let result = try QmcDownloadDecryptor.decryptFileIfNeeded(source: payload, destination: decrypted,
+                                                                       sourceUrl: sourceUrl, explicitCipher: cipher)
+            guard let mapped = LocalSong.Format(rawValue: result.detectedFormat) else { throw PlayerIssue("解密后的音频格式不受支持。") }
+            try fm.removeItem(at: payload)
+            try fm.moveItem(at: decrypted, to: payload)
+            format = mapped; count = result.byteCount
+        }
         let file = media(in: stage, format: format)
         try fm.moveItem(at: payload, to: file)
         let audio = try await Self.validateAudio(file, expectedSeconds: track.seconds, format: format)
@@ -217,6 +232,7 @@ struct OfflineDownloadFiles: Sendable {
     }
 
     private func transfer(_ url: URL, to output: URL, using session: URLSession,
+                          encryptedQMC: Bool = false,
                           progress: @Sendable (Progress) async -> Void) async throws -> (LocalSong.Format, Int64) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -224,13 +240,13 @@ struct OfflineDownloadFiles: Sendable {
         defer { bytes.task.cancel() }
         let total = try expectedLength(response)
         return try await withTaskCancellationHandler {
-            try await writeAudio(bytes, to: output, total: total, progress: progress)
+            try await writeAudio(bytes, to: output, total: total, encryptedQMC: encryptedQMC, progress: progress)
         } onCancel: {
             bytes.task.cancel()
         }
     }
 
-    private func writeAudio(_ bytes: URLSession.AsyncBytes, to output: URL, total: Int64?,
+    private func writeAudio(_ bytes: URLSession.AsyncBytes, to output: URL, total: Int64?, encryptedQMC: Bool,
                             progress: @Sendable (Progress) async -> Void) async throws -> (LocalSong.Format, Int64) {
         await progress(Progress(received: 0, total: total))
         try Task.checkCancellation()
@@ -250,7 +266,7 @@ struct OfflineDownloadFiles: Sendable {
             guard count <= byteLimit else { throw Self.tooLarge }
             if let total, count > total { throw Self.incomplete }
             buffer.append(byte)
-            if written == 0, buffer.count == 12 { format = try Self.detectFormat(buffer) }
+            if !encryptedQMC, written == 0, buffer.count == 12 { format = try Self.detectFormat(buffer) }
             if buffer.count == chunk {
                 try Task.checkCancellation()
                 try writer.write(contentsOf: buffer)
@@ -265,11 +281,11 @@ struct OfflineDownloadFiles: Sendable {
         try Task.checkCancellation()
         let count = written + Int64(buffer.count)
         guard count > 0, total.map({ $0 == count }) ?? true else { throw Self.incomplete }
-        guard let format else { throw Self.invalidAudio }
+        if !encryptedQMC, format == nil { throw Self.invalidAudio }
         if !buffer.isEmpty { try writer.write(contentsOf: buffer) }
         try writer.synchronize()
         await progress(Progress(received: count, total: total ?? count))
-        return (format, count)
+        return (format ?? .mp3, count)
     }
 
     private static let tooLarge = PlayerIssue("单首歌曲的下载不能超过 128 MiB。")

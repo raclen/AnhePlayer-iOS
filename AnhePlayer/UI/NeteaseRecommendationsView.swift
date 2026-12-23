@@ -28,7 +28,11 @@ struct NeteaseRecommendationsView: View {
             if account.profile != nil { tabs }
             accountSection
             if let problem = account.problem {
-                Section { Text(problem).font(.subheadline).foregroundStyle(.secondary) }
+                Section {
+                    AnheItemInfo(tone: .warning, text: problem)
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
             }
             if account.profile != nil { recommendationSection }
         }
@@ -46,10 +50,11 @@ struct NeteaseRecommendationsView: View {
             await account.load(current.tab, force: current.revision > refreshHandled)
             if !Task.isCancelled, request == current { refreshHandled = current.revision }
         }
-        .sheet(isPresented: $showLogin) { NeteaseLoginView().environmentObject(account) }
+        .sheet(isPresented: $showLogin) { NeteaseLoginView().environmentObject(account).anheSheetStyle() }
         .sheet(item: $myPlaylistsSession) { session in
             NeteaseMyPlaylistsView(session: session.id, createPlaylist: createPlaylist).environmentObject(account)
                 .downloadQualitySheet()
+                .anheSheetStyle()
         }
         .confirmationDialog("退出网易云账号？", isPresented: $showLogout, titleVisibility: .visible) {
             Button("退出并移除本机授权", role: .destructive) { account.logout() }
@@ -58,24 +63,26 @@ struct NeteaseRecommendationsView: View {
     }
 
     private var tabs: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             ForEach(NeteaseRecommendationTab.allCases) { option in
                 Button { tab = option } label: {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 5) {
                         Image(systemName: option == .radar ? "dot.radiowaves.left.and.right" : option == .daily ? "flame" : "waveform")
-                            .font(.system(size: 18)).accessibilityHidden(true)
-                        Text(option.title).font(.subheadline.weight(tab == option ? .semibold : .regular))
+                            .font(.system(size: 18, weight: tab == option ? .semibold : .regular)).accessibilityHidden(true)
+                        Text(option.title).font(AnheTypography.sub.weight(tab == option ? .semibold : .regular))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 64)
-                    .foregroundStyle(tab == option ? AnheTheme.accent : Color.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 60)
+                    .foregroundStyle(tab == option ? AnheTheme.accent : AnheTheme.subText)
                     .background(tab == option ? AnheTheme.accentSurface : Color.clear,
-                                in: RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
+                                in: RoundedRectangle(cornerRadius: AnheShape.small - 4, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(AnheButtonStyle(kind: .plain)).accessibilityAddTraits(tab == option ? .isSelected : [])
             }
         }
-        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        .padding(4)
+        .anheCardSurface(radius: AnheShape.small)
+        .listRowInsets(EdgeInsets(top: 8, leading: AnheTheme.contentInset, bottom: 8, trailing: AnheTheme.contentInset))
         .listRowSeparator(.hidden).listRowBackground(AnheTheme.paper)
     }
 
@@ -83,29 +90,72 @@ struct NeteaseRecommendationsView: View {
         Section {
             if let profile = account.profile {
                 HStack {
-                    Label(profile.nickname, systemImage: "person.crop.circle").lineLimit(1).privacySensitive()
+                    Label {
+                        Text(profile.nickname).font(AnheTypography.main.weight(.semibold)).foregroundStyle(AnheTheme.text).lineLimit(1)
+                    } icon: {
+                        Image(systemName: "person.crop.circle").foregroundStyle(AnheTheme.accent)
+                    }
+                    .privacySensitive()
                     Spacer()
                     Menu {
                         Button("切换账号") { showLogin = true }
                         Button("退出账号", role: .destructive) { showLogout = true }
-                    } label: { Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
-                        .accessibilityLabel("网易云账号管理")
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(AnheTheme.subText)
+                            .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(AnheIconButtonStyle())
+                    .accessibilityLabel("网易云账号管理")
                 }
                 Button { myPlaylistsSession = .init(id: account.sessionID) } label: {
-                    Label("我的歌单 · 创建与收藏", systemImage: "music.note.list")
+                    HStack(spacing: 8) {
+                        LibraryEntryLabel(title: "我的歌单 · 创建与收藏", symbol: "music.note.list")
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                            .foregroundStyle(AnheTheme.subText.opacity(0.6))
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(AnheButtonStyle(kind: .plain))
             } else if account.verifying {
-                ProgressView("正在验证网易云账号…")
-            } else {
-                Label("网易云音乐专属推荐", systemImage: "waveform")
-                    .font(.headline).foregroundStyle(AnheTheme.accent)
-                Text("登录后查看我的歌单、私人雷达、每日推荐与私人漫游。账号只用于读取账号内容，播放仍需要支持网易云的洛雪音源。")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Button(account.expired ? "重新授权网易云账号" : "登录网易云音乐") { showLogin = true }
-                if account.hasSavedLogin && !account.expired {
-                    Button("重新验证已保存的账号") { revision &+= 1; Task { await account.restore(force: true) } }
+                HStack(spacing: 10) {
+                    ProgressView().tint(AnheTheme.accent)
+                    Text("正在验证网易云账号…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
                 }
-                if account.hasSavedLogin { Button("移除本机授权", role: .destructive) { showLogout = true } }
+                .frame(minHeight: AppLayout.controlHeight)
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(AnheTheme.accent)
+                            .frame(width: 38, height: 38)
+                            .background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: AnheShape.thumb, style: .continuous))
+                            .accessibilityHidden(true)
+                        Text("网易云音乐专属推荐").font(AnheTypography.title).foregroundStyle(AnheTheme.text)
+                    }
+                    Text("登录后查看我的歌单、私人雷达、每日推荐与私人漫游。账号只用于读取账号内容，播放仍需要支持网易云的洛雪音源。")
+                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    Button(account.expired ? "重新授权网易云账号" : "登录网易云音乐") { showLogin = true }
+                        .buttonStyle(AnheButtonStyle(kind: .primary))
+                    if account.hasSavedLogin && !account.expired {
+                        Button("重新验证已保存的账号") { revision &+= 1; Task { await account.restore(force: true) } }
+                            .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                    }
+                    if account.hasSavedLogin {
+                        Button("移除本机授权", role: .destructive) { showLogout = true }
+                            .font(AnheTypography.sub).foregroundStyle(AnheTheme.danger)
+                            .frame(minHeight: AppLayout.controlHeight)
+                            .buttonStyle(AnheButtonStyle(kind: .plain))
+                    }
+                }
+                .padding(AppLayout.padding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .anheCardSurface(radius: AnheShape.small)
+                .listRowInsets(EdgeInsets(top: 6, leading: AnheTheme.contentInset, bottom: 6, trailing: AnheTheme.contentInset))
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
             }
         }
     }
@@ -114,27 +164,52 @@ struct NeteaseRecommendationsView: View {
         Section {
             if let collection = account.collections[tab] {
                 collectionHeader(collection)
-                if collection.tracks.isEmpty { Text("暂无推荐曲目，可点击刷新重试。").foregroundStyle(.secondary) }
+                    .listRowInsets(EdgeInsets(top: 6, leading: AnheTheme.contentInset, bottom: 6, trailing: AnheTheme.contentInset))
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
+                if collection.tracks.isEmpty {
+                    AnheStateCard(symbol: "waveform", title: "暂无推荐曲目",
+                                  message: "可点击刷新重试。", actionTitle: "刷新", action: { revision &+= 1 })
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
                 ForEach(Array(collection.tracks.enumerated()), id: \.element.id) { index, track in
                     HStack(spacing: 8) {
                         Button { player.play(collection.tracks, from: index) } label: { trackLabel(track, catalogArtwork: true) }
                             .buttonStyle(.plain)
                         Menu { TrackActions(track: track, createPlaylist: createPlaylist) } label: {
-                            Image(systemName: "ellipsis").frame(minWidth: 36, minHeight: 44).contentShape(Rectangle())
-                        }.accessibilityLabel("\(track.title)的操作")
+                            Image(systemName: "ellipsis")
+                                .foregroundStyle(AnheTheme.subText)
+                                .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(AnheIconButtonStyle())
+                        .accessibilityLabel("\(track.title)的操作")
                     }
                     .frame(minHeight: AppLayout.rowHeight)
                     .contextMenu { TrackActions(track: track, createPlaylist: createPlaylist) }
                 }
             }
-            if account.loading == tab { ProgressView("正在加载\(tab.title)…") }
+            if account.loading == tab {
+                HStack(spacing: 10) {
+                    ProgressView().tint(AnheTheme.accent)
+                    Text("正在加载\(tab.title)…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                }
+                .frame(minHeight: AppLayout.controlHeight)
+            }
             if let message = account.errors[tab] {
-                Text(message).font(.subheadline).foregroundStyle(.secondary)
-                Button("重试") { revision &+= 1 }
+                VStack(alignment: .leading, spacing: 8) {
+                    AnheItemInfo(tone: .warning, text: message)
+                    Button("重试") { revision &+= 1 }
+                        .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                }
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
             }
             if sources.name == nil {
-                Label("请在设置中启用支持网易云的洛雪音源后播放。", systemImage: "info.circle")
-                    .font(.footnote).foregroundStyle(.secondary)
+                AnheItemInfo(tone: .info, text: "请在设置中启用支持网易云的洛雪音源后播放。")
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             }
         }
     }
@@ -143,30 +218,31 @@ struct NeteaseRecommendationsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 if let first = collection.tracks.first {
-                    TrackThumbnail(track: first, edge: 64, radius: 14, catalogArtwork: true).accessibilityHidden(true)
+                    TrackThumbnail(track: first, edge: 64, radius: AnheShape.small, catalogArtwork: true).accessibilityHidden(true)
                 } else {
-                    Image(systemName: "waveform").font(.system(size: 30)).foregroundStyle(AnheTheme.accent)
-                        .frame(width: 64, height: 64).background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: 14))
+                    Image(systemName: "waveform").font(.system(size: 28, weight: .medium)).foregroundStyle(AnheTheme.accent)
+                        .frame(width: 64, height: 64)
+                        .background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
                         .accessibilityHidden(true)
                 }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(collection.title).font(.headline)
-                    Text("精选收录 \(collection.tracks.count) 首").font(.caption).foregroundStyle(AnheTheme.accent)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(collection.title).font(AnheTypography.title).foregroundStyle(AnheTheme.text)
+                    AnheBadge(text: "精选收录 \(collection.tracks.count) 首")
                 }
             }
-            Text(collection.detail).font(.subheadline).foregroundStyle(.secondary)
+            Text(collection.detail).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
             HStack(spacing: 10) {
                 Button { player.play(collection.tracks, from: 0) } label: {
-                    Label("全部播放", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 32)
-                }.buttonStyle(AnheButtonStyle(kind: .primary))
+                    Label("全部播放", systemImage: "play.fill").frame(maxWidth: .infinity)
+                }.buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
                 Button { player.playShuffled(collection.tracks) } label: {
-                    Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity, minHeight: 32)
-                }.buttonStyle(AnheButtonStyle(kind: .secondary))
+                    Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity)
+                }.buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
             }
-            .tint(AnheTheme.accent).disabled(collection.tracks.isEmpty)
+            .disabled(collection.tracks.isEmpty)
         }
         .padding(AppLayout.padding).frame(maxWidth: .infinity, alignment: .leading)
-        .anheCardSurface()
+        .anheCardSurface(radius: AnheShape.small)
     }
 }
 
@@ -183,29 +259,51 @@ private struct NeteaseMyPlaylistsView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("仅查看当前已验证账号创建和收藏的歌单。私有歌单不使用公开链接兜底，也不会向公开链接传递授权；浏览不会改变正在播放的队列。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Text("已载入 \(account.myPlaylists.count) 个歌单\(account.myPlaylistsLoaded && account.myPlaylistsNextOffset == nil ? " · 已全部载入" : "")")
-                        .font(.caption).foregroundStyle(AnheTheme.accent)
+                    AnheItemInfo(tone: .info,
+                                 text: "已载入 \(account.myPlaylists.count) 个歌单\(account.myPlaylistsLoaded && account.myPlaylistsNextOffset == nil ? " · 已全部载入" : "")",
+                                 detail: "仅查看当前已验证账号创建和收藏的歌单。私有歌单不使用公开链接兜底，也不会向公开链接传递授权；浏览不会改变正在播放的队列。")
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                 }
                 if account.sessionID == session, account.profile != nil {
                     playlistSection("我创建的歌单", createdByMe: true)
                     playlistSection("我收藏的歌单", createdByMe: false)
                     Section {
-                        if account.myPlaylistsLoading { ProgressView("正在读取我的歌单…") }
+                        if account.myPlaylistsLoading {
+                            HStack(spacing: 10) {
+                                ProgressView().tint(AnheTheme.accent)
+                                Text("正在读取我的歌单…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                            }
+                            .frame(minHeight: AppLayout.controlHeight)
+                        }
                         if let error = account.myPlaylistsError {
-                            Text(error).font(.subheadline).foregroundStyle(.secondary)
-                            Button("重试本次读取") { revision &+= 1 }
+                            VStack(alignment: .leading, spacing: 8) {
+                                AnheItemInfo(tone: .warning, text: error)
+                                Button("重试本次读取") { revision &+= 1 }
+                                    .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                            }
+                            .listRowBackground(AnheTheme.paper)
+                            .listRowSeparator(.hidden)
                         } else if account.myPlaylistsNextOffset != nil {
-                            Button("加载更多歌单") { request(force: false, allRemaining: false) }
-                            Button("载入全部剩余歌单") { request(force: false, allRemaining: true) }
+                            HStack(spacing: 10) {
+                                Button("加载更多歌单") { request(force: false, allRemaining: false) }
+                                    .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                                Button("载入全部剩余") { request(force: false, allRemaining: true) }
+                                    .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
+                            }
+                            .listRowBackground(AnheTheme.paper)
+                            .listRowSeparator(.hidden)
                         }
                         if account.myPlaylistsLoaded && account.myPlaylists.isEmpty {
-                            Text("当前账号暂无创建或收藏的歌单。").foregroundStyle(.secondary)
+                            AnheStateCard(symbol: "music.note.list", title: "当前账号暂无创建或收藏的歌单")
+                                .listRowBackground(AnheTheme.paper)
+                                .listRowSeparator(.hidden)
                         }
                     }.disabled(account.myPlaylistsLoading)
                 } else {
-                    Text("账号会话已改变，请关闭后重新进入我的歌单。").foregroundStyle(.secondary)
+                    AnheItemInfo(tone: .warning, text: "账号会话已改变，请关闭后重新进入我的歌单。")
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                 }
             }
             .anheLibraryListStyle().privacySensitive()
@@ -223,6 +321,8 @@ private struct NeteaseMyPlaylistsView: View {
             }
             .onChange(of: account.sessionID) { _ in dismiss() }
         }
+        .anheNavigationStyle()
+        .tint(AnheTheme.accent)
     }
 
     private func request(force: Bool, allRemaining: Bool) {
@@ -230,22 +330,28 @@ private struct NeteaseMyPlaylistsView: View {
     }
 
     private func playlistSection(_ title: String, createdByMe: Bool) -> some View {
-        Section(title) {
+        Section {
             ForEach(account.myPlaylists.filter { $0.createdByMe == createdByMe }) { item in
                 NavigationLink {
                     NeteaseMyPlaylistDetailView(item: item, session: session, version: account.myPlaylistsVersion, createPlaylist: createPlaylist)
                 } label: {
                     HStack(spacing: 12) {
                         Image(systemName: createdByMe ? "music.note.list" : "bookmark")
-                            .foregroundStyle(AnheTheme.accent).frame(width: 44, height: 48).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(item.title).font(.body).lineLimit(2)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(AnheTheme.accent)
+                            .frame(width: AppLayout.thumbnail, height: AppLayout.thumbnail)
+                            .background(AnheTheme.accentSurface, in: RoundedRectangle(cornerRadius: AnheShape.thumb, style: .continuous))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title).font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(2)
                             Text([item.songCount.map { "\($0) 首" }, item.creator.isEmpty ? nil : item.creator].compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(1)
                         }
                     }.frame(minHeight: AppLayout.rowHeight)
                 }
             }
+        } header: {
+            AnheItemOuterTitle(title)
         }
     }
 }
@@ -269,47 +375,88 @@ private struct NeteaseMyPlaylistDetailView: View {
             if validSession {
                 if let loaded = account.myPlaylist, loaded.detail.id == item.id {
                     Section {
-                        Text(loaded.detail.title).font(.headline)
-                        Text("已载入 \(loaded.tracks.count) 首 · 已读取 \(loaded.nextOffset ?? loaded.detail.songIDs.count)/\(loaded.detail.songIDs.count) 个歌曲位置")
-                            .font(.caption).foregroundStyle(AnheTheme.accent)
-                        Text("播放仅使用当前已载入的歌曲；授权不交给洛雪音源或公开链接。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        HStack {
-                            Button { player.play(loaded.tracks, from: 0) } label: { Label("播放已载入", systemImage: "play.fill") }
-                                .buttonStyle(.borderedProminent)
-                            Button { player.playShuffled(loaded.tracks) } label: { Label("随机播放", systemImage: "shuffle") }
-                                .buttonStyle(.bordered)
-                        }.tint(AnheTheme.accent).disabled(loaded.tracks.isEmpty)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(loaded.detail.title).font(AnheTypography.title).foregroundStyle(AnheTheme.text)
+                            AnheBadge(text: "已载入 \(loaded.tracks.count) 首 · 已读取 \(loaded.nextOffset ?? loaded.detail.songIDs.count)/\(loaded.detail.songIDs.count) 个歌曲位置")
+                            Text("播放仅使用当前已载入的歌曲；授权不交给洛雪音源或公开链接。")
+                                .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                            HStack(spacing: 10) {
+                                Button { player.play(loaded.tracks, from: 0) } label: {
+                                    Label("播放已载入", systemImage: "play.fill").frame(maxWidth: .infinity)
+                                }.buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
+                                Button { player.playShuffled(loaded.tracks) } label: {
+                                    Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity)
+                                }.buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                            }.disabled(loaded.tracks.isEmpty)
+                        }
+                        .padding(AppLayout.padding)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .anheCardSurface(radius: AnheShape.small)
+                        .listRowInsets(EdgeInsets(top: 6, leading: AnheTheme.contentInset, bottom: 6, trailing: AnheTheme.contentInset))
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                     }
-                    Section("歌曲") {
+                    Section {
                         ForEach(Array(loaded.tracks.enumerated()), id: \.element.id) { index, track in
                             HStack(spacing: 8) {
                                 Button { player.play(loaded.tracks, from: index) } label: { trackLabel(track, catalogArtwork: true) }
                                     .buttonStyle(.plain)
                                 Menu { TrackActions(track: track, createPlaylist: createPlaylist) } label: {
-                                    Image(systemName: "ellipsis").frame(minWidth: 36, minHeight: 44).contentShape(Rectangle())
-                                }.accessibilityLabel("\(track.title)的操作")
+                                    Image(systemName: "ellipsis")
+                                        .foregroundStyle(AnheTheme.subText)
+                                        .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(AnheIconButtonStyle())
+                                .accessibilityLabel("\(track.title)的操作")
                             }.frame(minHeight: AppLayout.rowHeight)
                                 .contextMenu { TrackActions(track: track, createPlaylist: createPlaylist) }
                         }
-                        if loaded.detail.songIDs.isEmpty { Text("这个歌单暂无歌曲。").foregroundStyle(.secondary) }
+                        if loaded.detail.songIDs.isEmpty {
+                            AnheStateCard(symbol: "music.note", title: "这个歌单暂无歌曲")
+                                .listRowBackground(AnheTheme.paper)
+                                .listRowSeparator(.hidden)
+                        }
+                    } header: {
+                        AnheItemOuterTitle("歌曲")
                     }
                 }
                 Section {
-                    if account.myPlaylistLoading { ProgressView("正在读取歌单歌曲…") }
+                    if account.myPlaylistLoading {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(AnheTheme.accent)
+                            Text("正在读取歌单歌曲…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        }
+                        .frame(minHeight: AppLayout.controlHeight)
+                    }
                     if let error = account.myPlaylistError {
-                        Text(error).font(.subheadline).foregroundStyle(.secondary)
-                        Button("重试本次读取") { revision &+= 1 }
+                        VStack(alignment: .leading, spacing: 8) {
+                            AnheItemInfo(tone: .warning, text: error)
+                            Button("重试本次读取") { revision &+= 1 }
+                                .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                        }
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                     } else if account.myPlaylist?.detail.id == item.id, account.myPlaylist?.nextOffset != nil {
-                        Button("加载更多歌曲") { request(force: false, allRemaining: false) }
-                        Button("载入全部剩余歌曲") { request(force: false, allRemaining: true) }
+                        HStack(spacing: 10) {
+                            Button("加载更多歌曲") { request(force: false, allRemaining: false) }
+                                .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                            Button("载入全部剩余") { request(force: false, allRemaining: true) }
+                                .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
+                        }
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                     }
                     if sources.name == nil {
-                        Label("播放需要启用支持网易云的洛雪音源。", systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)
+                        AnheItemInfo(tone: .info, text: "播放需要启用支持网易云的洛雪音源。")
+                            .listRowBackground(AnheTheme.paper)
+                            .listRowSeparator(.hidden)
                     }
                 }.disabled(account.myPlaylistLoading)
             } else {
-                Text("账号或歌单列表已改变，请返回我的歌单重新打开。旧会话内容已不可用。").foregroundStyle(.secondary)
+                AnheItemInfo(tone: .warning, text: "账号或歌单列表已改变，请返回我的歌单重新打开。旧会话内容已不可用。")
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             }
         }
         .anheLibraryListStyle().privacySensitive()
@@ -353,18 +500,27 @@ private struct NeteaseLoginView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("授权方式", selection: $mode) { ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.segmented).disabled(submitting)
+                AnheSegmentedPicker(options: Mode.allCases, selection: $mode, title: { $0.rawValue })
+                    .accessibilityLabel("授权方式")
+                    .disabled(submitting)
                     .padding(.horizontal, AnheTheme.contentInset).padding(.vertical, 8)
                 if mode == .web {
                     NeteaseOfficialLoginPane(authorized: { dismiss() })
                 } else {
                     List {
                         if mode == .qr { qrSection } else { cookieSection }
-                        if let problem { Section { Text(problem).foregroundStyle(.red).font(.subheadline) } }
+                        if let problem {
+                            Section {
+                                AnheItemInfo(tone: .error, text: problem)
+                                    .listRowBackground(AnheTheme.paper)
+                                    .listRowSeparator(.hidden)
+                            }
+                        }
                         Section {
-                            Text("仅向网易云官方 HTTPS 接口发送授权；授权只存本机钥匙串，不会加入备份、诊断信息或交给音源脚本。")
-                                .font(.footnote).foregroundStyle(.secondary)
+                            AnheItemInfo(tone: .info,
+                                         text: "仅向网易云官方 HTTPS 接口发送授权；授权只存本机钥匙串，不会加入备份、诊断信息或交给音源脚本。")
+                                .listRowBackground(AnheTheme.paper)
+                                .listRowSeparator(.hidden)
                         }
                     }
                     .anheLibraryListStyle()
@@ -377,35 +533,65 @@ private struct NeteaseLoginView: View {
             .onChange(of: mode) { _ in problem = nil; cookie = "" }
             .onDisappear { loginTask?.cancel(); account.cancelLogin(); cookie = ""; qrURL = nil; qrImage = nil }
         }
+        .anheNavigationStyle()
+        .tint(AnheTheme.accent)
     }
 
     private var qrSection: some View {
         Section {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 if let qrImage {
                     Image(uiImage: qrImage).interpolation(.none).resizable().scaledToFit()
-                        .frame(maxWidth: 240, maxHeight: 240).padding(12).background(.white, in: RoundedRectangle(cornerRadius: 12))
+                        .frame(maxWidth: 232, maxHeight: 232).padding(12)
+                        .background(.white, in: RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous).strokeBorder(AnheTheme.stroke, lineWidth: 1))
                         .accessibilityLabel("网易云登录二维码").privacySensitive()
-                } else if generatingQR { ProgressView().frame(height: 160) }
-                else { Image(systemName: "qrcode").font(.system(size: 64)).foregroundStyle(.secondary).frame(height: 160) }
-                Text(qrStatus).font(.subheadline).multilineTextAlignment(.center)
+                } else if generatingQR { ProgressView().tint(AnheTheme.accent).frame(height: 160) }
+                else { Image(systemName: "qrcode").font(.system(size: 64)).foregroundStyle(AnheTheme.subText).frame(height: 160) }
+                Text(qrStatus).font(AnheTypography.main.weight(.medium)).foregroundStyle(AnheTheme.text).multilineTextAlignment(.center)
                 Text("使用网易云音乐扫描二维码并确认。也可保存截图后从相册识别，或切换官方网页与 Cookie 登录。")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let qrURL { Link("打开网易云授权页", destination: qrURL) }
-                Button("刷新二维码") { revision &+= 1 }.disabled(account.verifying)
+                    .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).multilineTextAlignment(.center)
+                if let qrURL {
+                    Link("打开网易云授权页", destination: qrURL)
+                        .font(AnheTypography.main.weight(.semibold))
+                        .foregroundStyle(AnheTheme.accent)
+                        .frame(minHeight: AppLayout.controlHeight)
+                }
+                Button("刷新二维码") { revision &+= 1 }
+                    .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                    .disabled(account.verifying)
             }
-            .frame(maxWidth: .infinity).padding(.vertical, 12)
+            .frame(maxWidth: .infinity).padding(AppLayout.padding)
+            .anheCardSurface(radius: AnheShape.small)
+            .listRowInsets(EdgeInsets(top: 6, leading: AnheTheme.contentInset, bottom: 6, trailing: AnheTheme.contentInset))
+            .listRowBackground(AnheTheme.paper)
+            .listRowSeparator(.hidden)
         }
     }
 
     private var cookieSection: some View {
         Section {
-            SecureField("粘贴包含 MUSIC_U 的 Cookie", text: $cookie)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
-                .disabled(submitting)
-            if submitting { ProgressView("正在验证账号…") }
-            Button("验证并登录") { submitCookie() }.disabled(cookie.isEmpty || submitting)
-        } footer: { Text("只使用本人账号的授权。Cookie 等同登录凭据，请勿发送给他人；取消后会清空输入。") }
+            VStack(alignment: .leading, spacing: 12) {
+                AnheItemEdit(title: "Cookie", placeholder: "粘贴包含 MUSIC_U 的 Cookie", text: $cookie, symbol: "key.horizontal", secure: true)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .privacySensitive()
+                    .disabled(submitting)
+                if submitting {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(AnheTheme.accent)
+                        Text("正在验证账号…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    }
+                    .frame(minHeight: AppLayout.controlHeight)
+                }
+                Button("验证并登录") { submitCookie() }
+                    .buttonStyle(AnheButtonStyle(kind: .primary))
+                    .disabled(cookie.isEmpty || submitting)
+            }
+            .listRowBackground(AnheTheme.paper)
+            .listRowSeparator(.hidden)
+        } footer: {
+            AnheItemOuterTip("只使用本人账号的授权。Cookie 等同登录凭据，请勿发送给他人；取消后会清空输入。")
+        }
     }
 
     @MainActor private func submitCookie() {

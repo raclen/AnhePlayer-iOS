@@ -13,7 +13,8 @@ struct OnlineArtistRow: View {
                 if !summary.isEmpty { Text(summary).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText) }
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                .foregroundStyle(AnheTheme.subText.opacity(0.6)).accessibilityHidden(true)
         }
         .frame(minHeight: AppLayout.rowHeight).contentShape(Rectangle())
     }
@@ -50,16 +51,26 @@ struct OnlineArtistView: View {
                                        artwork: artist.artwork, description: "只播放、入队或加入歌单当前已加载的歌曲。下载沿用歌曲菜单的逐首下载。",
                                        symbol: "person.fill") {
                     if !tracks.isEmpty && !selection.isSelecting {
-                        Button { player.play(tracks, from: 0) } label: { Label("播放已加载歌曲", systemImage: "play.fill") }
-                            .buttonStyle(AnheButtonStyle(kind: .primary))
+                        Button { player.play(tracks, from: 0) } label: {
+                            Label("播放已加载歌曲", systemImage: "play.fill").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
                     }
                 }
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowInsets(EdgeInsets(top: 6, leading: AnheTheme.contentInset, bottom: 6, trailing: AnheTheme.contentInset))
                 .listRowSeparator(.hidden).listRowBackground(AnheTheme.paper)
-                if let problem = playlists.problem { Text(problem).foregroundStyle(.red) }
-                if let status = selection.status { Text(status).font(.subheadline).foregroundStyle(.secondary) }
+                if let problem = playlists.problem {
+                    AnheItemInfo(tone: .error, text: problem)
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
+                if let status = selection.status {
+                    AnheItemInfo(tone: .info, text: status)
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
                 if selection.isSelecting { TrackSelectionControls(selection: selection, tracks: tracks, visible: tracks) }
-                Section("歌曲 · 已加载 \(tracks.count) 首") {
+                Section {
                     ForEach(tracks) { track in
                         if selection.isSelecting {
                             TrackSelectionRow(track: track, selected: selection.ids.contains(track.id)) { selection.toggle(track.id) }
@@ -67,16 +78,30 @@ struct OnlineArtistView: View {
                         } else { songRow(track) }
                     }
                     if loading != nil || completed != current {
-                        ProgressView(current.offset == 0 ? "正在读取歌手曲目…" : "正在加载更多…")
+                        HStack(spacing: 10) {
+                            ProgressView().tint(AnheTheme.accent)
+                            Text(current.offset == 0 ? "正在读取歌手曲目…" : "正在加载更多…")
+                                .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        }
+                        .frame(minHeight: AppLayout.controlHeight)
                     } else if let problem {
-                        Text(problem).foregroundStyle(.secondary)
-                        Button("重试") { loadPage(failedOffset ?? current.offset) }
+                        VStack(alignment: .leading, spacing: 8) {
+                            AnheItemInfo(tone: .warning, text: problem)
+                            Button("重试") { loadPage(failedOffset ?? current.offset) }
+                                .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                        }
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
                     } else if let nextOffset {
-                        Button { loadPage(nextOffset) } label: { Label("加载更多歌曲", systemImage: "arrow.down.circle") }
-                            .anhePaginationMarker()
+                        AnhePaginationFooter(loading: false, error: nil, hasMore: true) { loadPage(nextOffset) }
                     } else if tracks.isEmpty {
-                        Text("没有找到该歌手的公开曲目。").foregroundStyle(.secondary)
+                        AnheStateCard(symbol: "person.fill", title: "没有找到该歌手的公开曲目",
+                                      actionTitle: "刷新", action: { loadPage(0) })
+                            .listRowBackground(AnheTheme.paper)
+                            .listRowSeparator(.hidden)
                     }
+                } header: {
+                    AnheItemOuterTitle("歌曲 · 已加载 \(tracks.count) 首")
                 }
             }
             .anheLibraryListStyle()
@@ -110,6 +135,7 @@ struct OnlineArtistView: View {
                 Button("取消", role: .cancel) { newPlaylistTrack = nil }
             }
         }
+        .anheNavigationStyle()
         .tint(AnheTheme.accent)
         .downloadQualitySheet()
     }
@@ -130,9 +156,13 @@ struct OnlineArtistView: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.borderless)
             Menu { TrackActions(track: track, createPlaylist: createPlaylist) } label: {
-                Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(AnheTheme.subText)
+                    .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                    .contentShape(Rectangle())
             }.buttonStyle(AnheIconButtonStyle()).accessibilityLabel("\(track.title)的更多操作")
         }
+        .frame(minHeight: AppLayout.rowHeight)
         .contextMenu { TrackActions(track: track, createPlaylist: createPlaylist) }
         .listRowBackground(AnheTheme.paper)
     }

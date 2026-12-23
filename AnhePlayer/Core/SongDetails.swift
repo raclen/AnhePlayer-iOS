@@ -66,8 +66,11 @@ struct SongDetails {
 
 struct SongFileDetails: Sendable {
     let format: String
+    let codec: String?
     let byteCount: Int64
+    let bitrate: Int?
     let sampleRate: Double?
+    let bitsPerSample: Int?
     let channelCount: UInt32?
 
     static func read(for track: Track, local: LocalMusicFiles, downloads: OfflineDownloadFiles) throws -> Self? {
@@ -79,7 +82,23 @@ struct SongFileDetails: Sendable {
         guard url.isFileURL, values.isRegularFile == true, values.isSymbolicLink != true,
               let size = values.fileSize, size > 0 else { throw PlayerIssue("这份音频副本不可用。") }
         let audio = try? AVAudioFile(forReading: url)
-        return Self(format: url.pathExtension.uppercased(), byteCount: Int64(size),
-                    sampleRate: audio?.fileFormat.sampleRate, channelCount: audio?.fileFormat.channelCount)
+        let asbd = audio?.fileFormat.streamDescription.pointee
+        let parsed = asbd.map { PlaybackAudioDetailsParser.parse(asbd: $0) }
+        let seconds: Double = {
+            if let audio, audio.fileFormat.sampleRate > 0, audio.length > 0 {
+                return Double(audio.length) / audio.fileFormat.sampleRate
+            }
+            return track.seconds > 0 ? Double(track.seconds) : 0
+        }()
+        let estimatedBitrate: Int? = seconds > 0 ? Int((Double(size) * 8.0 / seconds).rounded()) : nil
+        return Self(
+            format: url.pathExtension.uppercased(),
+            codec: parsed?.codec,
+            byteCount: Int64(size),
+            bitrate: parsed?.bitrate ?? estimatedBitrate,
+            sampleRate: audio?.fileFormat.sampleRate ?? parsed?.sampleRate,
+            bitsPerSample: parsed?.bitsPerSample,
+            channelCount: audio?.fileFormat.channelCount
+        )
     }
 }

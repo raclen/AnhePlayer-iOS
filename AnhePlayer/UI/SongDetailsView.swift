@@ -57,6 +57,8 @@ private struct SongBrowserSheet: View {
                 .navigationDestination(for: SongPage.self) { content(for: $0) }
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
         }
+        .anheNavigationStyle()
+        .anheSheetStyle(detents: [.large])
         .environment(\.openSongPage, { path.append($0) })
         .tint(AnheTheme.accent)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -124,6 +126,7 @@ struct SongListRow: View {
     @EnvironmentObject private var player: Player
     let track: Track
     var album: String? = nil
+    var qualityBadge: LocalSong.QualityBadge? = nil
     let createPlaylist: (Track) -> Void
     var removeCopy: (() -> Void)? = nil
     var canRemoveCopy = true
@@ -133,7 +136,7 @@ struct SongListRow: View {
         HStack(spacing: 6) {
             Button(action: play) {
                 HStack(spacing: 6) {
-                    trackLabel(track, album: album)
+                    trackLabel(track, album: album, qualityBadge: qualityBadge)
                     if player.current?.id == track.id {
                         Image(systemName: player.wantsPlay ? "speaker.wave.2.fill" : "pause.fill")
                             .font(.caption.weight(.semibold)).foregroundStyle(AnheTheme.accent)
@@ -142,7 +145,10 @@ struct SongListRow: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.borderless)
             Menu { actions } label: {
-                Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(AnheTheme.subText)
+                    .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("\(track.title)的更多操作")
         }
@@ -176,33 +182,41 @@ private struct SongDetailsView: View {
         List {
             Section {
                 HStack(alignment: .top, spacing: 14) {
-                    TrackThumbnail(track: track, edge: 76, radius: 14)
+                    TrackThumbnail(track: track, edge: 76, radius: AnheShape.small)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(details.title).font(AnheTypography.title).accessibilityAddTraits(.isHeader)
-                        Text(details.artist.isEmpty ? "未知歌手" : details.artist).font(.subheadline).foregroundStyle(.secondary)
-                        Text(details.sourceTitle).font(.caption).foregroundStyle(.secondary)
+                        Text(details.title).font(AnheTypography.title).foregroundStyle(AnheTheme.text)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(details.artist.isEmpty ? "未知歌手" : details.artist).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        AnheBadge(text: details.sourceTitle, foreground: AnheTheme.subText, background: AnheTheme.subtleSurface)
                     }
                     Spacer(minLength: 0)
                 }.padding(.vertical, 6)
-                HStack {
+                HStack(spacing: 10) {
                     Button { player.play([track], from: 0) } label: {
-                        Text("播放").frame(minWidth: 64, alignment: .center)
+                        Label("播放", systemImage: "play.fill").frame(minWidth: 72, alignment: .center)
                     }
-                    .buttonStyle(AnheButtonStyle(kind: .primary))
+                    .buttonStyle(AnheButtonStyle(kind: .primary, compact: true))
                     Spacer()
                     if track.source != "demo" {
+                        let isFav = listening.isFavorite(track)
                         Button { listening.toggleFavorite(track) } label: {
-                            Image(systemName: listening.isFavorite(track) ? "heart.fill" : "heart")
-                                .frame(minWidth: 44, minHeight: 44)
+                            Image(systemName: isFav ? "heart.fill" : "heart")
+                                .foregroundStyle(isFav ? AnheTheme.accent : AnheTheme.subText)
+                                .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
                         }.buttonStyle(AnheIconButtonStyle())
-                            .accessibilityLabel(listening.isFavorite(track) ? "取消收藏" : "收藏歌曲")
+                            .accessibilityLabel(isFav ? "取消收藏" : "收藏歌曲")
                     }
                     Menu { TrackActions(track: track, createPlaylist: createPlaylist) } label: {
-                        Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)
-                    }.accessibilityLabel("歌曲的更多操作")
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(AnheTheme.subText)
+                            .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                    }
+                    .buttonStyle(AnheIconButtonStyle())
+                    .accessibilityLabel("歌曲的更多操作")
                 }
             }
-            Section("歌曲信息") {
+            .anheSettingsRowInsets()
+            Section {
                 detailRow("歌名", details.title)
                 if details.artists.isEmpty { detailRow("歌手", "未知歌手") }
                 ForEach(details.artists, id: \.self) { name in
@@ -218,22 +232,52 @@ private struct SongDetailsView: View {
                     if let number = song.discNumber { detailRow("碟号", String(number)) }
                 }
                 detailRow("媒体 ID", track.id)
+            } header: {
+                AnheItemOuterTitle("歌曲信息")
             }
-            Section("音频副本") {
+            .anheSettingsRowInsets()
+            Section {
+                let liveStream: AudioStreamDetails? = {
+                    guard fileDetails == nil, !player.isRadio,
+                          let current = player.currentAudioDetails,
+                          current.trackID == track.id,
+                          current.entryID == player.currentEntry?.id else { return nil }
+                    return current.details
+                }()
                 if let fileDetails {
                     detailRow("格式", fileDetails.format)
+                    if let codec = fileDetails.codec, codec != fileDetails.format { detailRow("编码", codec) }
+                    if let bitrate = fileDetails.bitrate, bitrate > 0 {
+                        detailRow("码率", "\(max(1, Int((Double(bitrate) / 1000.0).rounded()))) kbps")
+                    }
                     detailRow("文件大小", ByteCountFormatter.string(fromByteCount: fileDetails.byteCount, countStyle: .file))
                     if let rate = fileDetails.sampleRate, rate.isFinite, rate > 0 {
                         detailRow("采样率", "\(rate.formatted(.number.precision(.fractionLength(0...2)))) Hz")
                     }
+                    if let bits = fileDetails.bitsPerSample, bits > 0 { detailRow("位深", "\(bits) bit") }
                     if let channels = fileDetails.channelCount, channels > 0 { detailRow("声道", "\(channels)") }
+                } else if let liveStream {
+                    detailRow("编码", liveStream.codec ?? "未知")
+                    if let mime = liveStream.mimeType { detailRow("MIME 类型", mime) }
+                    detailRow("码率", liveStream.bitrateText ?? "未知")
+                    detailRow("采样率", liveStream.sampleRateText ?? "未知")
+                    if let bits = liveStream.bitsPerSampleText { detailRow("位深", bits) }
+                    detailRow("声道", liveStream.channelText ?? "未知")
+                    detailRow("音频大小", liveStream.sizeBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "未知")
                 } else if !fileChecked {
-                    ProgressView("正在读取音频信息…")
+                    HStack(spacing: 10) {
+                        ProgressView().tint(AnheTheme.accent)
+                        Text("正在读取音频信息…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    }
+                    .frame(minHeight: AppLayout.controlHeight)
                 } else {
-                    Text(track.isLocal ? "这份本地音频副本不可用。" : "没有可读取的离线副本。")
-                        .foregroundStyle(.secondary)
+                    Text(track.isLocal ? "这份本地音频副本不可用。" : "没有可读取的离线副本；正在播放在线歌曲时可查看实时音频流参数。")
+                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
                 }
+            } header: {
+                AnheItemOuterTitle(fileDetails == nil && player.currentAudioDetails?.trackID == track.id && player.currentAudioDetails?.entryID == player.currentEntry?.id ? "实时音频流" : "音频副本")
             }
+            .anheSettingsRowInsets()
         }
         .anheSettingsListStyle()
         .navigationTitle("歌曲详情").navigationBarTitleDisplayMode(.inline)
@@ -242,8 +286,8 @@ private struct SongDetailsView: View {
 
     private func detailRow(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(value).foregroundStyle(.primary).textSelection(.enabled)
+            Text(label).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+            Text(value).font(AnheTypography.main).foregroundStyle(AnheTheme.text).textSelection(.enabled)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3)
     }
 
@@ -252,9 +296,10 @@ private struct SongDetailsView: View {
             Button { open(SongPage(.browse(target))) } label: {
                 HStack {
                     detailRow(label, value)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(AnheTypography.sub.weight(.semibold)).foregroundStyle(AnheTheme.subText.opacity(0.6))
                 }.contentShape(Rectangle())
             }
+            .buttonStyle(AnheButtonStyle(kind: .plain))
         } else {
             detailRow(label, value)
         }
@@ -281,28 +326,52 @@ private struct LocalSongGroupView: View {
         let visible = LocalSong.matching(query, in: songs)
         List {
             Section {
-                HStack(spacing: 14) {
-                    if let first = songs.first { TrackThumbnail(track: first.track, edge: 76, radius: 14) }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(group.title).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
-                        Text("本地\(group.kind.rawValue) · \(songs.count) 首").font(.subheadline).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 14) {
+                        if let first = songs.first { TrackThumbnail(track: first.track, edge: 76, radius: AnheShape.small) }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(group.title).font(AnheTypography.title).foregroundStyle(AnheTheme.text).accessibilityAddTraits(.isHeader)
+                            Text("本地\(group.kind.rawValue) · \(songs.count) 首").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        }
+                        Spacer(minLength: 0)
                     }
-                }.padding(.vertical, 6)
-                if !songs.isEmpty {
-                    Button { player.play(songs.map(\.track), from: 0) } label: { Label("播放全部", systemImage: "play.fill") }
+                    if !songs.isEmpty {
+                        Button { player.play(songs.map(\.track), from: 0) } label: {
+                            Label("播放全部", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(AnheButtonStyle(kind: .secondary))
+                    }
                 }
-                if let problem = library.problem { Text(problem).foregroundStyle(.secondary) }
+                .padding(14)
+                .anheCardSurface(radius: AnheShape.small)
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
+                if let problem = library.problem {
+                    AnheItemInfo(tone: .error, text: problem)
+                        .listRowBackground(AnheTheme.paper)
+                        .listRowSeparator(.hidden)
+                }
             }
-            Section("歌曲 · \(visible.count) 首") {
+            Section {
                 if visible.isEmpty {
-                    Text(query.contains { !$0.isWhitespace } ? "没有匹配的歌曲。" : "暂无可用的本地歌曲。")
-                        .foregroundStyle(.secondary)
+                    AnheStateCard(
+                        symbol: query.contains { !$0.isWhitespace } ? "magnifyingglass" : "music.note",
+                        title: query.contains { !$0.isWhitespace } ? "没有匹配的歌曲" : "暂无可用的本地歌曲",
+                        actionTitle: query.contains { !$0.isWhitespace } ? "清除搜索" : nil,
+                        action: query.contains { !$0.isWhitespace } ? { query = "" } : nil
+                    )
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
                 }
                 ForEach(visible) { song in
-                    SongListRow(track: song.track, album: song.album, createPlaylist: createPlaylist) {
+                    SongListRow(track: song.track, album: song.album, qualityBadge: song.audioQualityBadge,
+                                createPlaylist: createPlaylist) {
                         if let index = songs.firstIndex(where: { $0.id == song.id }) { player.play(songs.map(\.track), from: index) }
                     }
                 }
+            } header: {
+                AnheItemOuterTitle("歌曲 · \(visible.count) 首")
             }
         }
         .anheLibraryListStyle()

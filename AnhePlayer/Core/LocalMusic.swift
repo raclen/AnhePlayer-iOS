@@ -1,10 +1,18 @@
 import AVFoundation
+import AudioToolbox
 import Combine
+import CoreMedia
 import CryptoKit
 import Foundation
 
 struct LocalSong: Identifiable, Codable, Equatable {
     enum Format: String, Codable, CaseIterable { case mp3, m4a, flac }
+
+    enum QualityBadge: String, Equatable, Sendable {
+        case hiRes = "Hi-Res"
+        case sq = "SQ"
+        case hq = "HQ"
+    }
 
     let id, title, artist, album: String
     let seconds: Int
@@ -15,7 +23,21 @@ struct LocalSong: Identifiable, Codable, Equatable {
     var year: Int? = nil
     var trackNumber: Int? = nil
     var discNumber: Int? = nil
+    var bitRate: Int? = nil
+    var sampleRate: Double? = nil
+    var bitDepth: Int? = nil
     var metadataVersion: Int? = nil
+
+    var audioQualityBadge: QualityBadge? {
+        if format == .flac {
+            if let rate = sampleRate, rate > 48_000 { return .hiRes }
+            if let depth = bitDepth, depth >= 24 { return .hiRes }
+            return .sq
+        }
+        if let depth = bitDepth, depth >= 24, (sampleRate ?? 0) > 48_000 { return .hiRes }
+        if let bitRate, bitRate >= 256_000 { return .hq }
+        return nil
+    }
 
     var track: Track {
         .init(source: "local", sourceId: id, title: title, artist: artist, seconds: seconds, sourceData: nil)
@@ -108,7 +130,7 @@ struct LocalMusicFiles: Sendable {
     private static let maximumCoverSize = 4 * 1024 * 1024
     private static let coverExtensions = ["jpg", "jpeg", "png", "webp", "heic"]
     private static let maximumRecordSize = 32 * 1024
-    private static let metadataVersion = 1
+    private static let metadataVersion = 2
     static let batchLimit = 100
     private static let missing = PlayerIssue("本地音频不可读或已移除。可重新导入相同文件后重试。")
 
@@ -575,21 +597,59 @@ struct LocalMusicFiles: Sendable {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    private struct AudioSpecs: Sendable {
+        var bitRate: Int?
+        var sampleRate: Double?
+        var bitDepth: Int?
+    }
+
+    private func readAudioSpecs(from asset: AVURLAsset) async -> AudioSpecs {
+        guard let track = (try? await asset.loadTracks(withMediaType: .audio))?.first else { return AudioSpecs() }
+        var specs = AudioSpecs()
+        if let rate = try? await track.load(.estimatedDataRate), rate.isFinite, rate > 0 {
+            specs.bitRate = Int(rate.rounded())
+        }
+        if let descriptions = try? await track.load(.formatDescriptions) {
+            for raw in descriptions {
+                if let basic = CMAudioFormatDescriptionGetStreamBasicDescription(raw)?.pointee {
+                    if basic.mSampleRate.isFinite, basic.mSampleRate > 0 { specs.sampleRate = basic.mSampleRate }
+                    if basic.mBitsPerChannel > 0 { specs.bitDepth = Int(basic.mBitsPerChannel) }
+                    if basic.mFormatID == kAudioFormatFLAC || basic.mFormatID == kAudioFormatAppleLossless {
+                        // 对于 FLAC / ALAC，若 ASBD 未填位深，则从格式标志位推断常见 16/24 位。
+                        if specs.bitDepth == nil {
+                            switch basic.mFormatFlags {
+                            case 1: specs.bitDepth = 16
+                            case 2: specs.bitDepth = 20
+                            case 3: specs.bitDepth = 24
+                            case 4: specs.bitDepth = 32
+                            default: break
+                            }
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        return specs
+    }
+
     private func inspect(_ url: URL, id: String, format: LocalSong.Format, nameHint: String,
                          progress: (@Sendable (LocalMusicImportPhase) -> Void)?, staging: LocalMusicImportDirectory) async throws -> LocalSong {
         let asset = Self.asset(at: url)
         let invalid = PlayerIssue("文件损坏、受保护或不受系统播放器支持。")
         let seconds: Int
+        let specs: AudioSpecs
         do {
-            seconds = try await LocalImportDeadline.run(seconds: 15, message: "音频检查超时，请重试或更换文件。",
-                                                        onCancel: { asset.cancelLoading() }) {
+            (seconds, specs) = try await LocalImportDeadline.run(seconds: 15, message: "音频检查超时，请重试或更换文件。",
+                                                                 onCancel: { asset.cancelLoading() }) {
                 defer { withExtendedLifetime(staging) {} }
                 let playable = try await asset.load(.isPlayable)
                 let protected = try await asset.load(.hasProtectedContent)
                 let audioTracks = try await asset.loadTracks(withMediaType: .audio)
                 let duration = try await asset.load(.duration).seconds
                 guard playable, !protected, !audioTracks.isEmpty, duration.isFinite, duration > 0, duration <= Double(Int32.max) else { throw invalid }
-                return max(1, Int(duration.rounded()))
+                let specs = await self.readAudioSpecs(from: asset)
+                return (max(1, Int(duration.rounded())), specs)
             }
         } catch let issue as PlayerIssue {
             try Task.checkCancellation()
@@ -607,7 +667,8 @@ struct LocalMusicFiles: Sendable {
                          artist: tags.artist, album: tags.album, seconds: seconds, format: format,
                          originalName: fallback.isEmpty ? nil : "\(fallback).\(format.rawValue)",
                          genre: tags.genre.isEmpty ? nil : tags.genre, year: tags.year, trackNumber: tags.trackNumber,
-                         discNumber: tags.discNumber, metadataVersion: inspectedTags == nil ? nil : Self.metadataVersion)
+                         discNumber: tags.discNumber, bitRate: specs.bitRate, sampleRate: specs.sampleRate,
+                         bitDepth: specs.bitDepth, metadataVersion: inspectedTags == nil ? nil : Self.metadataVersion)
     }
 
     private func readTags(at url: URL, staging: LocalMusicImportDirectory? = nil) async throws -> LocalSongTags {
@@ -648,9 +709,13 @@ struct LocalMusicFiles: Sendable {
         guard song.metadataVersion != Self.metadataVersion else { return song }
         let url = try playbackAddress(for: song.track).url
         let tags = try await readTags(at: url)
+        let specs = await readAudioSpecs(from: Self.asset(at: url))
         // 从磁盘重取记录，避免覆盖并行导入刚补上的分类或其他有效字段。
         let current = try storedSong(at: url.deletingLastPathComponent(), id: song.id)
-        let updated = Self.merge(tags, into: current)
+        var updated = Self.merge(tags, into: current)
+        updated.bitRate = updated.bitRate ?? specs.bitRate
+        updated.sampleRate = updated.sampleRate ?? specs.sampleRate
+        updated.bitDepth = updated.bitDepth ?? specs.bitDepth
         try Task.checkCancellation()
         try writeSong(updated, in: url.deletingLastPathComponent())
         return updated
@@ -671,6 +736,7 @@ struct LocalMusicFiles: Sendable {
                          genre: genre.isEmpty ? nil : genre, year: song.year.flatMap { (1000...9999).contains($0) ? $0 : nil } ?? tags.year,
                          trackNumber: song.trackNumber.flatMap { (1...9999).contains($0) ? $0 : nil } ?? tags.trackNumber,
                          discNumber: song.discNumber.flatMap { (1...9999).contains($0) ? $0 : nil } ?? tags.discNumber,
+                         bitRate: song.bitRate, sampleRate: song.sampleRate, bitDepth: song.bitDepth,
                          metadataVersion: metadataVersion)
     }
 

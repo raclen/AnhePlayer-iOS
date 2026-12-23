@@ -33,20 +33,32 @@ struct LocalMusicView: View {
         let songs = LocalSong.matching(query, in: library.songs)
         List {
             if library.busy {
-                HStack {
-                    ProgressView(library.importPhase?.rawValue ?? "正在处理本地曲库…")
+                HStack(spacing: 10) {
+                    ProgressView().tint(AnheTheme.accent)
+                    Text(library.importPhase?.rawValue ?? "正在处理本地曲库…")
+                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.text)
                     Spacer()
-                    if library.importing { Button("取消导入") { library.cancelImport() } }
+                    if library.importing {
+                        Button("取消导入") { library.cancelImport() }
+                            .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
+                    }
                 }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .anheCardSurface(radius: AnheShape.small)
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
             }
             if let problem = pickerProblem ?? library.problem {
-                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
+                AnheItemInfo(tone: .warning, text: problem)
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             }
             if library.unavailable > 0 {
-                Text("有 \(library.unavailable) 份应用副本不可读，已略过；未删除原数据。")
-                    .font(.caption).foregroundStyle(.secondary)
+                AnheItemInfo(tone: .info, text: "有 \(library.unavailable) 份应用副本不可读，已略过；未删除原数据。")
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             }
-            HStack {
+            HStack(spacing: 10) {
                 Menu {
                     Picker("浏览方式", selection: $grouping) {
                         Text("全部歌曲").tag(nil as LocalSongGroup.Kind?)
@@ -57,19 +69,30 @@ struct LocalMusicView: View {
                     Divider()
                     Button("按顺序播放") { player.play(visibleSongs.map(\.track), from: 0) }
                         .disabled(visibleSongs.isEmpty)
-                } label: { Label(grouping?.rawValue ?? "本地歌曲", systemImage: "line.3.horizontal.decrease") }
-                Spacer()
-                Text("\(songs.count) 首").font(.subheadline).foregroundStyle(.secondary)
-                Button { player.playShuffled(visibleSongs.map(\.track)) } label: {
-                    Image(systemName: "shuffle").frame(width: 48, height: 48)
+                } label: {
+                    Label(grouping?.rawValue ?? "本地歌曲", systemImage: "line.3.horizontal.decrease")
+                        .font(AnheTypography.main.weight(.medium))
+                        .foregroundStyle(AnheTheme.accent)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: AppLayout.controlHeight)
+                        .background(AnheTheme.accentSurface, in: Capsule())
                 }
+                Spacer()
+                Text("\(songs.count) 首").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                Button { player.playShuffled(visibleSongs.map(\.track)) } label: {
+                    Image(systemName: "shuffle").foregroundStyle(AnheTheme.text)
+                        .frame(width: 48, height: 48)
+                }
+                .buttonStyle(AnheIconButtonStyle())
                 .accessibilityLabel("随机播放当前列表")
                 .disabled(visibleSongs.isEmpty || selection.isSelecting)
             }
             .frame(minHeight: AppLayout.rowHeight)
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
             if let status = selection.status {
-                Text(status).font(.subheadline).foregroundStyle(.secondary)
+                AnheItemInfo(tone: .info, text: status)
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             }
             if selection.isSelecting {
                 TrackSelectionControls(selection: selection, tracks: tracks, visible: visibleSongs.map(\.track),
@@ -141,28 +164,41 @@ struct LocalMusicView: View {
             NavigationStack {
                 List {
                     if let report = library.report {
-                        Section("导入结果") {
-                            Text("导入 \(report.added.count) 首 · 跳过重复 \(report.duplicates) 首 · 失败 \(report.rejected.count) 个")
-                            if report.lyricsAdded > 0 { Text("关联歌词 \(report.lyricsAdded) 份").foregroundStyle(.secondary) }
-                            if report.artworkAdded > 0 { Text("关联封面 \(report.artworkAdded) 份").foregroundStyle(.secondary) }
-                            if report.foldersAssigned > 0 { Text("补记文件夹 \(report.foldersAssigned) 首").foregroundStyle(.secondary) }
+                        Section {
+                            HStack(spacing: 8) {
+                                AnheBadge(text: "导入 \(report.added.count) 首", foreground: AnheTheme.success, background: AnheTheme.successSurface)
+                                AnheBadge(text: "重复 \(report.duplicates) 首", foreground: AnheTheme.subText, background: AnheTheme.subtleSurface)
+                                if !report.rejected.isEmpty {
+                                    AnheBadge(text: "失败 \(report.rejected.count) 个", foreground: AnheTheme.danger, background: AnheTheme.dangerSurface)
+                                }
+                            }
+                            if report.lyricsAdded > 0 { LabeledContent("关联歌词", value: "\(report.lyricsAdded) 份") }
+                            if report.artworkAdded > 0 { LabeledContent("关联封面", value: "\(report.artworkAdded) 份") }
+                            if report.foldersAssigned > 0 { LabeledContent("补记文件夹", value: "\(report.foldersAssigned) 首") }
                             ForEach(report.rejected.indices, id: \.self) { index in
                                 let rejection = report.rejected[index]
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(rejection.name).lineLimit(2)
-                                    Text(rejection.reason).font(.caption).foregroundStyle(.secondary)
+                                    Text(rejection.name).font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(2)
+                                    Text(rejection.reason).font(AnheTypography.sub).foregroundStyle(AnheTheme.danger)
                                 }
                             }
+                        } header: {
+                            AnheItemOuterTitle("导入结果")
                         }
+                        .anheSettingsRowInsets()
                     }
-
-                    Text("支持 MP3、M4A、FLAC、WMA；WMA 转换后保存为 FLAC。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Section {
+                        AnheItemInfo(tone: .info, text: "支持 MP3、M4A、FLAC、WMA；WMA 转换后保存为 FLAC。", rounded: false)
+                    }
+                    .anheSettingsRowInsets()
                 }
-                .anheLibraryListStyle()
+                .anheSettingsListStyle()
                 .navigationTitle("导入结果").navigationBarTitleDisplayMode(.inline)
+                .anheNavigationStyle()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showReport = false } } }
             }
+            .anheSheetStyle(detents: [.medium, .large])
+            .tint(AnheTheme.accent)
         }
         .confirmationDialog("移除应用副本？", isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
                             titleVisibility: .visible, presenting: confirmRemove) { chosen in
@@ -214,25 +250,36 @@ struct LocalMusicView: View {
     }
 
     private func groupsSection(_ groups: [LocalSongGroup], kind: LocalSongGroup.Kind) -> some View {
-        Section("\(kind.rawValue)（\(groups.count) 组）") {
+        Section {
             if groups.isEmpty && !library.busy { emptyMessage(inGroup: false) }
             ForEach(groups) { group in
                 Button { selectedGroup = group.id } label: {
-                    HStack {
-                        Text(group.id.title).foregroundStyle(.primary).lineLimit(2)
+                    HStack(spacing: 10) {
+                        Text(group.id.title).font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(2)
                         Spacer()
-                        Text("\(group.count) 首").font(.caption).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
-                    }.contentShape(Rectangle())
+                        Text("\(group.count) 首").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                            .foregroundStyle(AnheTheme.subText.opacity(0.6))
+                    }
+                    .frame(minHeight: AppLayout.settingRowHeight)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(AnheButtonStyle(kind: .plain))
             }
+        } header: {
+            AnheItemOuterTitle("\(kind.rawValue)（\(groups.count) 组）")
         }
     }
 
     private func songsSection(_ songs: [LocalSong], title: String) -> some View {
-        Section("\(title)（\(songs.count) 首）") {
+        Section {
             if let grouping, selectedGroup?.kind == grouping {
-                Button { selectedGroup = nil } label: { Label("返回\(grouping.rawValue)列表", systemImage: "chevron.backward") }
+                Button { selectedGroup = nil } label: {
+                    Label("返回\(grouping.rawValue)列表", systemImage: "chevron.backward")
+                }
+                .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
             }
             if songs.isEmpty && !library.busy { emptyMessage(inGroup: grouping != nil) }
             if !songs.isEmpty {
@@ -244,7 +291,8 @@ struct LocalMusicView: View {
                         }
                         .disabled(selection.isEnqueuing)
                     } else {
-                        SongListRow(track: track, album: song.album, createPlaylist: createPlaylist,
+                        SongListRow(track: track, album: song.album, qualityBadge: song.audioQualityBadge,
+                                    createPlaylist: createPlaylist,
                                     removeCopy: { confirmRemove = [track] }, canRemoveCopy: !library.busy) {
                             if let index = songs.firstIndex(where: { $0.id == song.id }) { player.play(songs.map(\.track), from: index) }
                         }
@@ -255,19 +303,23 @@ struct LocalMusicView: View {
                     }
                 }
             }
+        } header: {
+            AnheItemOuterTitle("\(title)（\(songs.count) 首）")
         }
     }
 
     private func emptyMessage(inGroup: Bool) -> some View {
         let hasQuery = query.contains { !$0.isWhitespace }
-        return VStack(alignment: .leading, spacing: 12) {
-            Text(hasQuery ? "没有匹配的本地歌曲。" : (inGroup ? "此分类暂无歌曲。" : "还没有本地歌曲。"))
-                .foregroundStyle(.secondary)
-            if library.songs.isEmpty && !hasQuery {
-                Button { presentImporter(folder: false) } label: { Label("导入本地音频", systemImage: "folder.badge.plus") }
-                    .disabled(library.busy)
-            }
-        }
+        return AnheStateCard(
+            symbol: hasQuery ? "magnifyingglass" : "music.note",
+            title: hasQuery ? "没有匹配的本地歌曲" : (inGroup ? "此分类暂无歌曲" : "还没有本地歌曲"),
+            message: library.songs.isEmpty && !hasQuery ? "支持导入 MP3、M4A、FLAC、WMA 音频或整个文件夹。" : nil,
+            actionTitle: library.songs.isEmpty && !hasQuery ? "导入本地音频" : nil,
+            action: library.songs.isEmpty && !hasQuery ? { presentImporter(folder: false) } : nil
+        )
+        .disabled(library.busy)
+        .listRowBackground(AnheTheme.paper)
+        .listRowSeparator(.hidden)
     }
 }
 
@@ -323,5 +375,5 @@ extension LocalMusic {
 }
 
 func localSongLabel(_ song: LocalSong) -> some View {
-    trackLabel(song.track, album: song.album)
+    trackLabel(song.track, album: song.album, qualityBadge: song.audioQualityBadge)
 }

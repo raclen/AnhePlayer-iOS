@@ -10,15 +10,22 @@ struct SongPresentationSettings: View {
             Section {
                 Toggle("自动匹配歌词", isOn: $lyrics)
                 Toggle("自动匹配封面", isOn: $artwork)
-            } header: { Text("公开目录匹配") } footer: {
-                Text("仅在正在播放页缺少资料时，从 QQ 音乐、网易云、酷狗和酷我查询歌名、歌手。自动匹配默认关闭，不上传文件或路径，不覆盖本地资料。纯离线播放不查询。")
+            } header: {
+                AnheItemOuterTitle("公开目录匹配")
+            } footer: {
+                AnheItemOuterTip("仅在正在播放页缺少资料时，从 QQ 音乐、网易云、酷狗和酷我查询歌名、歌手。自动匹配默认关闭，不上传文件或路径，不覆盖本地资料。纯离线播放不查询。")
             }
-            Section("手动选择") {
-                Text("自动匹配找不到可靠结果时，可在正在播放页点「查找歌词」或「查找封面」预览并选择。使用资料仅影响当前播放页；本地歌曲可另行确认保存到应用副本，保留内嵌与导入资料，服务禁止存储的资料不会保存。")
-                    .foregroundStyle(.secondary)
+            .anheSettingsRowInsets()
+            Section {
+                AnheItemInfo(tone: .info,
+                             text: "自动匹配找不到可靠结果时，可在正在播放页点「查找歌词」或「查找封面」预览并选择。使用资料仅影响当前播放页；本地歌曲可另行确认保存到应用副本，保留内嵌与导入资料，服务禁止存储的资料不会保存。",
+                             rounded: false)
+            } header: {
+                AnheItemOuterTitle("手动选择")
             }
+            .anheSettingsRowInsets()
         }
-        .anheLibraryListStyle()
+        .anheSettingsListStyle()
         .navigationTitle("歌词与封面")
         .navigationBarTitleDisplayMode(.inline)
         .tint(AnheTheme.accent)
@@ -66,40 +73,67 @@ struct SongMatchPicker: View {
         NavigationStack {
             List {
                 Section {
-                    TextField("歌名", text: $title).submitLabel(.search).onSubmit { beginSearch(refresh: true) }
-                    TextField("歌手（可选）", text: $artist).submitLabel(.search).onSubmit { beginSearch(refresh: true) }
-                    Button { beginSearch(refresh: true) } label: { Label("搜索公开目录", systemImage: "magnifyingglass") }
-                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } footer: { Text("仅查询歌名和歌手；不会改变原歌曲、音源、队列或文件。") }
+                    AnheItemEdit(title: "歌名", placeholder: "输入歌名", text: $title, symbol: "music.note")
+                        .submitLabel(.search).onSubmit { beginSearch(refresh: true) }
+                    AnheItemEdit(title: "歌手", placeholder: "歌手（可选）", text: $artist, symbol: "person")
+                        .submitLabel(.search).onSubmit { beginSearch(refresh: true) }
+                    Button { beginSearch(refresh: true) } label: {
+                        Label("搜索公开目录", systemImage: "magnifyingglass")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(AnheButtonStyle(kind: .primary))
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } footer: {
+                    AnheItemOuterTip("仅查询歌名和歌手；不会改变原歌曲、音源、队列或文件。")
+                }
+                .anheSettingsRowInsets()
                 .disabled(saving)
                 if let selection { previewSection(selection.candidate) }
-                Section("候选版本") {
-                    if searching { ProgressView("正在搜索…") }
-                    else if candidates.isEmpty { Text("没有找到候选，请修改歌名或歌手。").foregroundStyle(.secondary) }
+                Section {
+                    if searching {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(AnheTheme.accent)
+                            Text("正在搜索…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        }
+                        .frame(minHeight: AppLayout.controlHeight)
+                    } else if candidates.isEmpty {
+                        Text("没有找到候选，请修改歌名或歌手。").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    }
                     ForEach(candidates) { candidate in
+                        let isSelected = selection?.candidate.id == candidate.id
                         Button {
                             preview = nil; problem = nil; saveStatus = nil; loadingPreview = true
                             selection = Selection(candidate: candidate)
                         } label: {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(candidate.track.title).foregroundStyle(.primary)
-                                    Text(detail(candidate.track)).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(candidate.track.title)
+                                        .font(AnheTypography.main.weight(isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? AnheTheme.accent : AnheTheme.text)
+                                    Text(detail(candidate.track)).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
                                 }
                                 Spacer(minLength: 0)
-                                if selection?.candidate.id == candidate.id { Image(systemName: "checkmark").accessibilityHidden(true) }
+                                if isSelected {
+                                    Image(systemName: "checkmark").font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AnheTheme.accent).accessibilityHidden(true)
+                                }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: AppLayout.controlHeight, alignment: .leading)
                             .contentShape(Rectangle())
                         }
-                        .accessibilityAddTraits(selection?.candidate.id == candidate.id ? .isSelected : [])
+                        .buttonStyle(AnheButtonStyle(kind: .plain))
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .disabled(saving)
                     }
+                } header: {
+                    AnheItemOuterTitle("候选版本")
                 }
+                .anheSettingsRowInsets()
             }
-            .anheLibraryListStyle()
+            .anheSettingsListStyle()
             .navigationTitle("查找\(kind.rawValue)")
             .navigationBarTitleDisplayMode(.inline)
+            .anheNavigationStyle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
         .tint(AnheTheme.accent)
@@ -120,24 +154,45 @@ struct SongMatchPicker: View {
     }
 
     private func previewSection(_ candidate: SongMetadataMatcher.Candidate) -> some View {
-        Section("预览 · \(candidate.track.title)") {
-            if loadingPreview { ProgressView("正在读取\(kind.rawValue)…") }
-            else if let preview {
+        Section {
+            if loadingPreview {
+                HStack(spacing: 10) {
+                    ProgressView().tint(AnheTheme.accent)
+                    Text("正在读取\(kind.rawValue)…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                }
+                .frame(minHeight: AppLayout.controlHeight)
+            } else if let preview {
                 previewBody(preview)
-                Button("使用这份\(kind.rawValue)") { apply(preview); dismiss() }
-                    .disabled(saving)
+                Button { apply(preview); dismiss() } label: {
+                    Text("使用这份\(kind.rawValue)").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(AnheButtonStyle(kind: .primary))
+                .disabled(saving)
                 if track.isLocal {
-                    if saving { ProgressView("正在安全保存\(kind.rawValue)…") }
-                    else {
-                        Button("保存到应用副本") { confirmSave = true }
-                            .disabled(library.busy)
+                    if saving {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(AnheTheme.accent)
+                            Text("正在安全保存\(kind.rawValue)…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                        }
+                        .frame(minHeight: AppLayout.controlHeight)
+                    } else {
+                        Button { confirmSave = true } label: {
+                            Text("保存到应用副本").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(AnheButtonStyle(kind: .secondary))
+                        .disabled(library.busy)
                     }
-                    if let saveStatus { Text(saveStatus).font(.caption).foregroundStyle(.secondary) }
+                    if let saveStatus {
+                        AnheItemInfo(tone: saveStatus.contains("失败") ? .error : .info, text: saveStatus, rounded: false)
+                    }
                 }
             } else if let problem {
-                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
+                AnheItemInfo(tone: .warning, text: problem, rounded: false)
             }
+        } header: {
+            AnheItemOuterTitle("预览 · \(candidate.track.title)")
         }
+        .anheSettingsRowInsets()
     }
 
     @ViewBuilder private func previewBody(_ result: SongMetadataMatcher.Material) -> some View {
@@ -145,13 +200,17 @@ struct SongMatchPicker: View {
         case .artwork(let bytes):
             if let image = UIImage(data: bytes) {
                 Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 152, maxHeight: 152)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
                     .accessibilityLabel("封面预览")
             }
         case .lyrics(let lyrics):
             switch lyrics {
-            case .timed(let lines): Text(lines.prefix(8).map(\.text).joined(separator: "\n")).font(.callout)
-            case .plain(let text): Text(String(text.prefix(480))).font(.callout).lineLimit(8)
+            case .timed(let lines):
+                Text(lines.prefix(8).map(\.text).joined(separator: "\n"))
+                    .font(AnheTypography.main).foregroundStyle(AnheTheme.text)
+            case .plain(let text):
+                Text(String(text.prefix(480)))
+                    .font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(8)
             }
         }
     }

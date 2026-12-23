@@ -299,14 +299,31 @@
         musicInfo = { ...musicInfo, meta: scriptMeta }
         const result = await withOwner(id, () => handler.call(lx, { source: scriptSource, action: 'musicUrl', info: { type, musicInfo } }))
         if (operation.cancelled) return
-        const url = result && typeof result === 'object' ? result.url : result
+        const payload = result && typeof result === 'object'
+          ? (result.data && typeof result.data === 'object' && typeof result.url !== 'string' ? result.data : result)
+          : null
+        const url = payload ? payload.url : result
+        const rawEkey = payload ? (payload.ekey ?? payload.key ?? payload.ek) : null
+        let ekey = null
+        if (rawEkey != null && rawEkey !== '') {
+          if (typeof rawEkey !== 'string' || rawEkey.length > 4096 || !rawEkey.trim()) {
+            host.finish(id, false, '音源返回的 QMC 密钥无效。'); return
+          }
+          ekey = rawEkey.trim()
+        }
         // HTTP 播放地址只交给原生端做 HTTPS 升级，不在脚本桥里请求。
         if (typeof url !== 'string' || url.length > 8192 || !/^https?:\/\//i.test(url)) {
           host.finish(id, false, '音源未返回有效的网络播放地址。'); return
         }
         // attemptedQuality 仅为传入脚本的请求档位。只有脚本明确返回 quality 才标为报告结果。
-        host.finish(id, true, download ? JSON.stringify({ url, requestedQuality: requestedQuality || null,
-          attemptedQuality: type, resolvedQuality: knownQualities.includes(result?.quality) ? result.quality : null }) : url)
+        if (download) {
+          const packet = { url, requestedQuality: requestedQuality || null,
+            attemptedQuality: type, resolvedQuality: knownQualities.includes(payload?.quality) ? payload.quality : null }
+          if (ekey) packet.ekey = ekey
+          host.finish(id, true, JSON.stringify(packet))
+        } else {
+          host.finish(id, true, ekey ? JSON.stringify({ url, ekey }) : url)
+        }
       } catch (_) { if (!operation.cancelled) host.finish(id, false, '音源解析失败，请核对脚本、音质或网络后重试。') }
       finally { if (resolutions.get(id) === operation) resolutions.delete(id) }
     }

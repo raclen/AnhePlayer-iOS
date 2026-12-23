@@ -5,14 +5,16 @@ struct OnlinePlaybackRoute: Sendable {
     let track: Track
     let url: URL
     let upgradedToHTTPS: Bool
+    let qmcCipher: (any QmcStreamCipher)?
     let sourceID: UUID?
     let sourceName: String?
     let sourceFingerprint: String?
     let defaultRevision: Int?
 
-    init(track: Track, url: URL, upgradedToHTTPS: Bool, sourceID: UUID? = nil, sourceName: String? = nil, sourceFingerprint: String? = nil,
+    init(track: Track, url: URL, upgradedToHTTPS: Bool, qmcCipher: (any QmcStreamCipher)? = nil,
+         sourceID: UUID? = nil, sourceName: String? = nil, sourceFingerprint: String? = nil,
          defaultRevision: Int? = nil) {
-        self.track = track; self.url = url; self.upgradedToHTTPS = upgradedToHTTPS
+        self.track = track; self.url = url; self.upgradedToHTTPS = upgradedToHTTPS; self.qmcCipher = qmcCipher
         self.sourceID = sourceID; self.sourceName = sourceName; self.sourceFingerprint = sourceFingerprint; self.defaultRevision = defaultRevision
     }
 }

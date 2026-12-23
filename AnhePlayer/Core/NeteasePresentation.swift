@@ -34,10 +34,44 @@ enum SongLyrics: Equatable, Codable, Sendable {
     struct Line: Equatable, Codable, Sendable {
         let seconds: Double
         let text: String
+        var translation: String? = nil
     }
 
     case timed([Line])
     case plain(String)
+
+    /// 按相近时间戳把译文并入已解析的定时歌词；纯文本或无译文时保持原样。
+    static func attaching(translation: SongLyrics?, to lyrics: SongLyrics?) -> SongLyrics? {
+        guard let lyrics else { return nil }
+        guard case .timed(let mainLines) = lyrics, case .timed(let translationLines)? = translation else { return lyrics }
+        // 译文行通常与原文时间戳一致，但可能带各自的 offset 或被轻微微调，按 0.35 秒内最近一条匹配。
+        let candidates = translationLines.enumerated().compactMap { offset, line -> (offset: Int, seconds: Double, text: String)? in
+            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, line.seconds.isFinite else { return nil }
+            return (offset, line.seconds, text)
+        }.sorted {
+            $0.seconds == $1.seconds ? $0.offset < $1.offset : $0.seconds < $1.seconds
+        }
+        guard !candidates.isEmpty else { return lyrics }
+        var merged = mainLines
+        var cursor = 0
+        for index in merged.indices {
+            let seconds = merged[index].seconds
+            guard seconds.isFinite else { continue }
+            while cursor < candidates.count, candidates[cursor].seconds < seconds - 0.35 { cursor += 1 }
+            var probe = cursor
+            var best: (distance: Double, text: String)?
+            while probe < candidates.count, candidates[probe].seconds <= seconds + 0.35 {
+                let distance = abs(candidates[probe].seconds - seconds)
+                if best == nil || distance < best!.distance { best = (distance, candidates[probe].text) }
+                probe += 1
+            }
+            if let best, best.text != merged[index].text {
+                merged[index].translation = best.text
+            }
+        }
+        return .timed(merged)
+    }
 
     static func isAvailable(for track: Track) -> Bool {
         switch MusicPlatform(rawValue: track.source) {
@@ -134,9 +168,12 @@ enum NeteasePresentation {
     static func parseLyrics(_ data: Data) throws -> SongLyrics? {
         let root = try jsonObject(data)
         if root["nolyric"] as? Bool == true || root["uncollected"] as? Bool == true { return nil }
-        for key in ["lrc", "tlyric"] {
-            if let value = (root[key] as? [String: Any])?["lyric"] as? String, let lyrics = SongLyrics.parse(value) { return lyrics }
+        let original = (root["lrc"] as? [String: Any])?["lyric"] as? String
+        let translation = (root["tlyric"] as? [String: Any])?["lyric"] as? String
+        if let original, let lyrics = SongLyrics.parse(original) {
+            return SongLyrics.attaching(translation: translation.flatMap(SongLyrics.parse), to: lyrics)
         }
+        if let translation, let lyrics = SongLyrics.parse(translation) { return lyrics }
         return nil
     }
 
@@ -186,18 +223,23 @@ enum QQPresentation {
         return request
     }
 
+    private static func decodeLyricPayload(_ raw: String) -> String? {
+        let payload = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !payload.isEmpty, payload.utf8.count <= 512 * 1024 else { return nil }
+        if !payload.contains("["), let data = Data(base64Encoded: payload.filter { !$0.isWhitespace }),
+           let decoded = String(data: data, encoding: .utf8), decoded.contains("[") {
+            return MusicText.decodeEntities(decoded)
+        }
+        return MusicText.decodeEntities(payload)
+    }
+
     static func parseLyrics(_ data: Data) throws -> SongLyrics? {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any], root["code"] as? Int == 0,
               (root["retcode"] as? Int ?? 0) == 0 else { throw PlayerIssue("QQ 音乐暂时未返回歌词。") }
-        guard let raw = root["lyric"] as? String else { return nil }
-        let payload = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !payload.isEmpty, payload.utf8.count <= 512 * 1024 else { return nil }
-        let text: String
-        if !payload.contains("["), let data = Data(base64Encoded: payload.filter { !$0.isWhitespace }),
-           let decoded = String(data: data, encoding: .utf8), decoded.contains("[") {
-            text = decoded
-        } else { text = payload }
-        return SongLyrics.parse(MusicText.decodeEntities(text))
+        guard let raw = root["lyric"] as? String, let text = decodeLyricPayload(raw),
+              let lyrics = SongLyrics.parse(text) else { return nil }
+        let translation = (root["trans"] as? String).flatMap(Self.decodeLyricPayload).flatMap(SongLyrics.parse)
+        return SongLyrics.attaching(translation: translation, to: lyrics)
     }
 
     static func lyrics(for track: Track, using transport: SongPresentationTransport) async throws -> SongLyrics? {

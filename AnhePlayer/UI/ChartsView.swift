@@ -26,23 +26,47 @@ struct ChartsView: View {
         List {
             PublicPlatformBar(platforms: PublicCharts.platforms, selection: $platform)
                 .listRowSeparator(.hidden).listRowBackground(AnheTheme.paper)
-            Section("\(platform.title)榜单") {
+            Section {
                 if displayedPlatform == platform {
                     switch result {
                     case .success(let items):
-                        if items.isEmpty { Text("暂无排行榜，可以稍后刷新。").foregroundStyle(.secondary) }
-                        ForEach(items) { item in Button { selection = item } label: { ChartRow(item: item) } }
+                        if items.isEmpty {
+                            AnheStateCard(symbol: "chart.bar", title: "暂无排行榜",
+                                          message: "当前平台暂未返回榜单，可以稍后刷新。",
+                                          actionTitle: "刷新", action: refresh)
+                                .listRowBackground(AnheTheme.paper)
+                                .listRowSeparator(.hidden)
+                        }
+                        ForEach(items) { item in
+                            Button { selection = item } label: { ChartRow(item: item) }
+                                .buttonStyle(AnheButtonStyle(kind: .plain))
+                        }
                     case .failure(let message):
-                        Text(message).foregroundStyle(.secondary)
-                        Button("重试", action: refresh)
+                        AnheStateCard(symbol: "wifi.exclamationmark", title: "排行榜加载失败",
+                                      message: message, actionTitle: "重试", action: refresh)
+                            .listRowBackground(AnheTheme.paper)
+                            .listRowSeparator(.hidden)
                     case nil: EmptyView()
                     }
                 }
-                if loadedFor != current || loading == current { ProgressView("正在读取排行榜…") }
-                if let problem, displayedPlatform == platform {
-                    Text(problem).foregroundStyle(.secondary)
-                    Button("重试", action: refresh)
+                if loadedFor != current || loading == current {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(AnheTheme.accent)
+                        Text("正在读取排行榜…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                    }
+                    .frame(minHeight: AppLayout.controlHeight)
                 }
+                if let problem, displayedPlatform == platform {
+                    VStack(alignment: .leading, spacing: 8) {
+                        AnheItemInfo(tone: .warning, text: problem)
+                        Button("重试", action: refresh)
+                            .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                    }
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
+                }
+            } header: {
+                AnheItemOuterTitle("\(platform.title)榜单")
             }
         }
         .anheLibraryListStyle()
@@ -82,26 +106,33 @@ struct ChartsView: View {
 private struct ChartRow: View {
     let item: PublicCharts.Item
     @State private var image: UIImage?
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: AnheShape.thumb, style: .continuous)
         HStack(spacing: 12) {
             Group {
                 if let image { Image(uiImage: image).resizable().scaledToFill() }
                 else {
-                    RoundedRectangle(cornerRadius: AnheShape.small).fill(AnheTheme.panel)
-                        .overlay { Image(systemName: "chart.bar").foregroundStyle(.secondary) }
+                    shape.fill(AnheTheme.subtleSurface)
+                        .overlay { Image(systemName: "chart.bar").foregroundStyle(AnheTheme.accent) }
                 }
             }
             .frame(width: AppLayout.thumbnail, height: AppLayout.thumbnail)
-            .clipShape(RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(AnheTheme.stroke, lineWidth: 1 / max(displayScale, 1)) }
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.title).foregroundStyle(.primary).lineLimit(2)
-                if !item.subtitle.isEmpty { Text(item.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Text(item.title).font(AnheTypography.main).foregroundStyle(AnheTheme.text).lineLimit(2)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(1)
+                }
             }
-            Spacer()
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                .foregroundStyle(AnheTheme.subText.opacity(0.6)).accessibilityHidden(true)
         }
+        .frame(minHeight: AppLayout.rowHeight)
         .contentShape(Rectangle())
         .task(id: item.artwork) {
             image = nil

@@ -3,6 +3,7 @@ import Foundation
 struct PlaybackAddress: Sendable {
     let url: URL
     let upgradedToHTTPS: Bool
+    var qmcCipher: (any QmcStreamCipher)? = nil
 }
 
 enum Web {
@@ -16,12 +17,25 @@ enum Web {
         return url
     }
 
-    static func playbackAddress(_ text: String) throws -> PlaybackAddress {
+    static func playbackAddress(_ text: String, explicitEkey: String? = nil) throws -> PlaybackAddress {
+        let metadata = QmcFormatDetector.extractStreamMetadata(rawUrl: text, explicitEkey: explicitEkey)
+        let raw = metadata.normalizedUrl
         // 只改播放地址的协议，保留音源返回的路径与签名参数。
-        let upgraded = text.prefix(7).lowercased() == "http://"
-        let candidate = upgraded ? "https://\(text.dropFirst(7))" : text
+        let upgraded = raw.prefix(7).lowercased() == "http://"
+        let candidate = upgraded ? "https://\(raw.dropFirst(7))" : raw
         guard let url = secureURL(candidate) else { throw PlayerIssue("音源没有返回有效的 HTTPS 播放地址。") }
-        return PlaybackAddress(url: url, upgradedToHTTPS: upgraded)
+        let cipher: (any QmcStreamCipher)?
+        if let ekey = metadata.ekey {
+            guard let created = QmcMemoryKeyStore.shared.register(url: url.absoluteString, ekey: ekey) else {
+                throw PlayerIssue("音源返回的 QMC 解密密钥无效，请更换音源或音质后重试。")
+            }
+            cipher = metadata.isQmcPath ? created : nil
+        } else if metadata.isQmcPath {
+            cipher = metadata.isQmc1 ? QmcStaticCipher.shared : QmcMemoryKeyStore.shared.findCipher(for: url.absoluteString)
+        } else {
+            cipher = nil
+        }
+        return PlaybackAddress(url: url, upgradedToHTTPS: upgraded, qmcCipher: cipher)
     }
 
     private final class RedirectPolicy: NSObject, URLSessionTaskDelegate {

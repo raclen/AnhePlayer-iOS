@@ -11,25 +11,38 @@ struct NeteaseOfficialLoginPane: View {
         VStack(spacing: 0) {
             NeteaseLoginWebView(webView: session.webView)
                 .privacySensitive().frame(minHeight: 160, maxHeight: .infinity)
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 if let problem = session.problem {
-                    Text(problem).font(.footnote).foregroundStyle(.secondary)
+                    AnheItemInfo(tone: .warning, text: problem)
                 } else {
                     Text("请在网易云网页中手动登录，再验证本人账号。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
                 }
                 Button {
                     session.verify(account: account, authorized: authorized)
                 } label: {
-                    if session.verifying { ProgressView("正在验证账号…") }
-                    else { Text("我已登录，验证账号") }
+                    Group {
+                        if session.verifying {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(AnheTheme.onAccent)
+                                Text("正在验证账号…")
+                            }
+                        } else {
+                            Text("我已登录，验证账号")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(AnheButtonStyle(kind: .primary))
                 .disabled(!session.canVerify || session.verifying || scenePhase != .active)
                 Button("重新加载官方网页") { session.open() }
-                    .font(.footnote)
+                    .buttonStyle(AnheButtonStyle(kind: .subtle, compact: true))
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(AnheTheme.panel)
+            .overlay(alignment: .top) {
+                Rectangle().fill(AnheTheme.stroke).frame(height: 0.5)
+            }
         }
         .onAppear { session.open() }
         .onDisappear { session.close() }

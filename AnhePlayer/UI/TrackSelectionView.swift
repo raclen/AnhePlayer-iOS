@@ -128,12 +128,15 @@ struct TrackSelectionRow: View {
         Button(action: toggle) {
             HStack(spacing: 10) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected ? AnheTheme.accent : Color.secondary)
+                    .font(.system(size: AppLayout.itemIcon, weight: .regular))
+                    .foregroundStyle(selected ? AnheTheme.accent : AnheTheme.subText)
                     .accessibilityHidden(true)
                 trackLabel(track, album: album)
             }
+            .frame(minHeight: AppLayout.thumbnail)
             .contentShape(Rectangle())
         }
+        .buttonStyle(PlaybackContentButtonStyle(pressedScale: 1))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -157,17 +160,32 @@ struct TrackSelectionControls: View {
         let favoriteIDs = Set(listening.favorites.map(\.id))
         let allFavorite = !favorites.isEmpty && favorites.allSatisfy { favoriteIDs.contains($0.id) }
         let columns = dynamicTypeSize.isAccessibilitySize ? 1 : (dynamicTypeSize >= .xxLarge ? 2 : 3)
-        Section("已选 \(chosen.count) 首") {
-            Button { selection.toggleVisible(visibleIDs) } label: {
-                Label(allVisible ? "取消全选当前列表" : "全选当前列表", systemImage: allVisible ? "square" : "checkmark.square")
+        Section {
+            HStack(spacing: 10) {
+                Button { selection.toggleVisible(visibleIDs) } label: {
+                    Label(allVisible ? "取消全选当前列表" : "全选当前列表", systemImage: allVisible ? "square" : "checkmark.square")
+                }
+                .buttonStyle(AnheButtonStyle(kind: .secondary, compact: true))
+                .disabled(visibleIDs.isEmpty || selection.isEnqueuing)
+                Spacer(minLength: 0)
+                AnheBadge(text: "已选 \(chosen.count) 首")
             }
-            .disabled(visibleIDs.isEmpty || selection.isEnqueuing)
+            .listRowBackground(AnheTheme.paper)
+            .listRowSeparator(.hidden)
             if hiddenCount > 0 {
-                Text("其中 \(hiddenCount) 首不在当前显示列表中，批量操作仍会包含这些歌曲。")
-                    .font(.caption).foregroundStyle(.secondary)
+                AnheItemInfo(tone: .info, text: "其中 \(hiddenCount) 首不在当前显示列表中，批量操作仍会包含这些歌曲。")
+                    .listRowBackground(AnheTheme.paper)
+                    .listRowSeparator(.hidden)
             }
             if selection.isEnqueuing {
-                ProgressView("正在检查离线歌曲…")
+                HStack(spacing: 10) {
+                    ProgressView().tint(AnheTheme.accent)
+                    Text("正在检查离线歌曲…").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                }
+                .frame(maxWidth: .infinity, minHeight: AppLayout.controlHeight)
+                .anheCardSurface(radius: AnheShape.small)
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
                     TrackBatchAction(title: "播放所选", symbol: "play.fill") { selection.play(tracks, shuffled: false, player: player) }
@@ -190,7 +208,11 @@ struct TrackSelectionControls: View {
                 }
                 .disabled(chosen.isEmpty)
                 .padding(.vertical, 4)
+                .listRowBackground(AnheTheme.paper)
+                .listRowSeparator(.hidden)
             }
+        } header: {
+            AnheItemOuterTitle("批量操作 · 已选 \(chosen.count) 首")
         }
     }
 }
@@ -207,32 +229,47 @@ private struct TrackSelectionDestinations: View {
         NavigationStack {
             List {
                 if let problem = playlists.problem {
-                    Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                    Section {
+                        AnheItemInfo(tone: .error, text: problem)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
                 }
-                Section("新建歌单") {
-                    TextField("歌单名称", text: $selection.newPlaylistName)
+                Section {
+                    AnheItemEdit(title: "歌单名称", placeholder: "输入新歌单名称", text: $selection.newPlaylistName, symbol: "text.badge.plus")
                     Button { selection.createPlaylist(tracks, playlists: playlists) } label: {
                         Label("创建并加入所选歌曲", systemImage: "plus")
+                            .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(AnheButtonStyle(kind: .primary))
                     .disabled(selection.newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || emptySelection)
+                } header: {
+                    AnheItemOuterTitle("新建歌单")
                 }
-                Section("已有歌单") {
+                .anheSettingsRowInsets()
+                Section {
                     if destinations.isEmpty {
-                        LibraryEntryLabel(title: excludedPlaylist == nil ? "还没有歌单" : "没有其他歌单", symbol: "music.note.list")
+                        AnheItemRow(title: excludedPlaylist == nil ? "还没有歌单" : "没有其他歌单", symbol: "music.note.list")
                     }
                     ForEach(destinations) { destination in
                         Button { selection.add(tracks, to: destination.id, playlists: playlists) } label: {
-                            LibraryEntryLabel(title: destination.name, symbol: "music.note.list", detail: "\(destination.tracks.count) 首")
+                            AnheItemRow(title: destination.name, symbol: "music.note.list", value: "\(destination.tracks.count) 首")
                         }
+                        .buttonStyle(AnheButtonStyle(kind: .plain))
                         .disabled(emptySelection)
                     }
+                } header: {
+                    AnheItemOuterTitle("已有歌单")
                 }
+                .anheSettingsRowInsets()
             }
-            .anheLibraryListStyle()
+            .anheSettingsListStyle()
             .navigationTitle("加入歌单")
             .navigationBarTitleDisplayMode(.inline)
+            .anheNavigationStyle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { selection.showDestinations = false } } }
         }
+        .anheSheetStyle(detents: [.medium, .large])
         .tint(AnheTheme.accent)
     }
 }
@@ -268,16 +305,21 @@ private struct TrackBatchAction: View {
     var body: some View {
         Button(role: destructive ? .destructive : nil, action: action) {
             VStack(spacing: 8) {
-                Image(systemName: symbol).font(.title3).accessibilityHidden(true)
-                Text(title).font(.subheadline).multilineTextAlignment(.center)
+                Image(systemName: symbol)
+                    .font(.system(size: AppLayout.itemIcon, weight: .medium))
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(AnheTypography.sub.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
             }
             .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 76)
-            .foregroundStyle(destructive ? Color.red : AnheTheme.accent)
-            .background(AnheTheme.panel, in: RoundedRectangle(cornerRadius: 13))
-            .contentShape(RoundedRectangle(cornerRadius: 13))
+            .frame(maxWidth: .infinity, minHeight: 74)
+            .foregroundStyle(destructive ? AnheTheme.danger : AnheTheme.accent)
+            .anheCardSurface(radius: AnheShape.small)
+            .contentShape(RoundedRectangle(cornerRadius: AnheShape.small, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlaybackContentButtonStyle(pressedScale: 0.97))
         .opacity(isEnabled ? 1 : 0.45)
     }
 }
