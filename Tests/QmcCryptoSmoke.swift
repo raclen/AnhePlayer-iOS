@@ -3,9 +3,17 @@ import Foundation
 // 非 UI 协议 smoke：验证 QMC 密码、ekey 派生、尾部解析、内存密钥表与下载暂存解密。
 enum QmcCryptoSmoke {
     private static func hexBytes(_ text: String) -> [UInt8] {
-        Array(text).reduce(into: [UInt8]()) { result, character in
-            result.append(UInt8(String(character), radix: 16) ?? 0)
+        let chars = Array(text)
+        precondition(chars.count % 2 == 0, "十六进制向量长度无效")
+        var result: [UInt8] = []
+        result.reserveCapacity(chars.count / 2)
+        var index = 0
+        while index < chars.count {
+            let pair = String(chars[index..<(index + 2)])
+            result.append(UInt8(pair, radix: 16) ?? 0)
+            index += 2
         }
+        return result
     }
 
     private static func readU32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
