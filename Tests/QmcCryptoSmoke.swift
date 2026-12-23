@@ -96,7 +96,10 @@ enum QmcCryptoSmoke {
     }
 
     private static func alphaKey(_ length: Int) -> [UInt8] {
-        let alpha = (97...122).map { UInt8($0) } + (65...90).map { UInt8($0) } + (48...57).map { UInt8($0) }
+        let lower: [UInt8] = (97...122).map { UInt8($0) }
+        let upper: [UInt8] = (65...90).map { UInt8($0) }
+        let digits: [UInt8] = (48...57).map { UInt8($0) }
+        let alpha: [UInt8] = lower + upper + digits
         return (0..<length).map { alpha[$0 % alpha.count] }
     }
 
