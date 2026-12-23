@@ -447,9 +447,8 @@ enum QmcFormatDetector {
             guard name == "ekey" || name == "key" || name == "ek" else { continue }
             let raw = pair[pair.index(after: eq)...].trimmingCharacters(in: .whitespaces)
             guard !raw.isEmpty else { continue }
-            // 与 Java URLDecoder 一致：'+' 视作空格，再做百分号解码。
-            let plusDecoded = raw.replacingOccurrences(of: "+", with: " ")
-            let decoded = (plusDecoded.removingPercentEncoding ?? String(raw))
+            // 只做百分号解码，保留标准 Base64 中合法的 '+' 字符。
+            let decoded = (String(raw).removingPercentEncoding ?? String(raw))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !decoded.isEmpty { return decoded }
         }
