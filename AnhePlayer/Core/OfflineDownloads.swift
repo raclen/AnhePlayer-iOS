@@ -112,8 +112,8 @@ struct OfflineDownloadFiles: Sendable {
         let sourceUrl = resolution?.address.url.absoluteString ?? url.absoluteString
         let cipher = resolution?.address.qmcCipher
         let encrypted = QmcFormatDetector.isQmcPath(sourceUrl)
-        let (downloadFormat, downloadedCount) = try await transfer(url, to: payload, using: session, progress: progress,
-                                                                   encryptedQMC: encrypted)
+        let (downloadFormat, downloadedCount) = try await transfer(url, to: payload, using: session,
+                                                                   encryptedQMC: encrypted, progress: progress)
         var format = downloadFormat
         var count = downloadedCount
         if encrypted {
