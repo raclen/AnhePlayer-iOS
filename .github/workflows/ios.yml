@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-26-intel
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
@@ -45,6 +45,7 @@ jobs:
           fi
       - name: 上传 WMA 非发布验证记录
         if: always() && github.event_name != 'workflow_dispatch'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: wma-import-verification-${{ github.run_id }}-${{ github.run_attempt }}
