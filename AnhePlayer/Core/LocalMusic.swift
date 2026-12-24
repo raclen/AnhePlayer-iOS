@@ -765,8 +765,8 @@ struct LocalMusicFiles: Sendable {
             let root = try musicDirectory()
             let rootInfo = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard rootInfo.isDirectory == true, rootInfo.isSymbolicLink != true,
-                  entry.standardizedFileURL.deletingLastPathComponent() == root.standardizedFileURL,
-                  entry.resolvingSymlinksInPath().standardizedFileURL == root.resolvingSymlinksInPath().appendingPathComponent(id, isDirectory: true).standardizedFileURL else { throw Self.missing }
+                  entry.standardizedFileURL.deletingLastPathComponent().path == root.standardizedFileURL.path,
+                  entry.resolvingSymlinksInPath().standardizedFileURL.path == root.resolvingSymlinksInPath().appendingPathComponent(id, isDirectory: true).standardizedFileURL.path else { throw Self.missing }
             let folder = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             let record = try metadata.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             guard folder.isDirectory == true, folder.isSymbolicLink != true, record.isRegularFile == true,

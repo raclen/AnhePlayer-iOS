@@ -54,7 +54,7 @@ final class LocalMusicImportDirectory: @unchecked Sendable {
     }
 
     deinit {
-        guard url.standardizedFileURL.deletingLastPathComponent() == root,
+        guard url.standardizedFileURL.deletingLastPathComponent().path == root.path,
               url.lastPathComponent.hasPrefix(".incoming-") else { return }
         try? FileManager.default.removeItem(at: url)
     }
