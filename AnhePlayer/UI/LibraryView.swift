@@ -85,6 +85,7 @@ struct LibraryView: View {
     @State private var showCreatePlaylist = false
     @State private var playlistName = ""
     @State private var newPlaylistTrack: Track?
+    @State private var containerWidth: CGFloat = 0
     @Namespace private var playerTransition
 
     init() {
@@ -106,12 +107,14 @@ struct LibraryView: View {
     private var activeDestination: Destination { path.last ?? rootDestination }
 
     var body: some View {
-        GeometryReader { geometry in
-            // 宽度对齐安卓；极窄窗口仍保留关闭操作的命中区。
-            let width = min(AppLayout.drawerWidth(for: geometry.size.width), max(0, geometry.size.width - AppLayout.controlHeight))
-            let distance = width * drawer.progress
-            ZStack(alignment: .leading) {
-                if drawer.visible { pushedDrawer(width: width, distance: distance) }
+        // 宽度对齐安卓；极窄窗口仍保留关闭操作的命中区。
+        let width = containerWidth > 0
+            ? min(AppLayout.drawerWidth(for: containerWidth), max(0, containerWidth - AppLayout.controlHeight))
+            : 0
+        let distance = width * drawer.progress
+        ZStack(alignment: .leading) {
+            if drawer.visible, width > 0 { pushedDrawer(width: width, distance: distance) }
+            ZStack(alignment: .bottom) {
                 NavigationStack(path: $path) {
                     page(for: rootDestination)
                         .toolbar { drawerToolbar(for: nil) }
@@ -120,37 +123,56 @@ struct LibraryView: View {
                                 .navigationBarBackButtonHidden(destination.isRootModule)
                                 .onAppear { AppDiagnostics.shared.record(destination.diagnosticArea, .page) }
                                 .toolbar { drawerToolbar(for: destination) }
-                                .safeAreaInset(edge: .bottom, spacing: 0) { playerInset(showingRadio: destination.isRadioPage) }
+                                .safeAreaInset(edge: .bottom, spacing: 0) {
+                                    miniPlayerSpacer(showingRadio: destination.isRadioPage)
+                                }
                         }
-                        .safeAreaInset(edge: .bottom, spacing: 0) { playerInset(showingRadio: rootDestination.isRadioPage) }
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            miniPlayerSpacer(showingRadio: rootDestination.isRadioPage)
+                        }
                 }
                 .anheNavigationStyle()
                 .tint(AnheTheme.accent)
-                .frame(width: geometry.size.width, height: geometry.size.height)
-                .allowsHitTesting(!drawer.visible)
-                .accessibilityHidden(drawer.visible)
-                .overlay {
-                    if drawer.visible {
-                        Color.black.opacity((colorScheme == .dark ? 0.30 : 0.08) * Double(drawer.progress))
-                            .ignoresSafeArea(edges: .vertical)
-                            .contentShape(Rectangle())
-                            .onTapGesture { setDrawerOpen(false) }
-                            .accessibilityLabel("关闭侧边菜单")
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityAction { setDrawerOpen(false) }
-                    }
-                }
-                // 整个主页面（含标题栏和迷你播放器）平移，和抽屉共用同一展开距离。
-                .offset(x: distance)
 
+                // 迷你播放器固定在底部安全区（仅忽略键盘安全区），避免弹出或收起第三方键盘时顶起后回不去。
+                ZStack(alignment: .bottom) {
+                    Color.clear.allowsHitTesting(false)
+                    playerInset(showingRadio: activeDestination.isRadioPage)
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
-            .mask { Rectangle().ignoresSafeArea(edges: .vertical) }
-            .background(AnheTheme.paper.ignoresSafeArea())
-            // 监听容器而非透明边缘拦截层，让边缘纵向滚动仍交给原列表。
-            .simultaneousGesture(drawerDrag(width: width))
-            .transaction { transaction in if reduceMotion { transaction.animation = nil } }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(!drawer.visible)
+            .accessibilityHidden(drawer.visible)
+            .overlay {
+                if drawer.visible {
+                    Color.black.opacity((colorScheme == .dark ? 0.30 : 0.08) * Double(drawer.progress))
+                        .ignoresSafeArea(edges: .vertical)
+                        .contentShape(Rectangle())
+                        .onTapGesture { setDrawerOpen(false) }
+                        .accessibilityLabel("关闭侧边菜单")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { setDrawerOpen(false) }
+                }
+            }
+            // 整个主页面（含标题栏和迷你播放器）平移，和抽屉共用同一展开距离。
+            .offset(x: distance)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background {
+            // 仅读取容器宽度用于计算抽屉尺寸，不包裹 NavigationStack 以免键盘弹出时锁死高度。
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { containerWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { containerWidth = $0 }
+            }
+            .ignoresSafeArea(.keyboard)
+        }
+        .mask { Rectangle().ignoresSafeArea(edges: .vertical) }
+        .background(AnheTheme.paper.ignoresSafeArea())
+        // 监听容器而非透明边缘拦截层，让边缘纵向滚动仍交给原列表。
+        .simultaneousGesture(drawerDrag(width: width))
+        .transaction { transaction in if reduceMotion { transaction.animation = nil } }
         .fullScreenCover(isPresented: $showNowPlaying) {
             nowPlaying
         }
@@ -516,6 +538,19 @@ struct LibraryView: View {
         playlistName = ""; newPlaylistTrack = track; showCreatePlaylist = true
     }
 
+    private func hasMiniPlayer(showingRadio: Bool) -> Bool {
+        showingRadio ? player.currentRadioStation != nil : player.current != nil
+    }
+
+    @ViewBuilder private func miniPlayerSpacer(showingRadio: Bool) -> some View {
+        if hasMiniPlayer(showingRadio: showingRadio) {
+            Color.clear
+                .frame(height: AppLayout.miniPlayerHeight)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
     @ViewBuilder private func playerInset(showingRadio: Bool) -> some View {
         if showingRadio {
             if let station = player.currentRadioStation {
@@ -559,6 +594,7 @@ struct PlaybackSettingsView: View {
     @AppStorage(Player.bluetoothLyricsModeKey) private var bluetoothLyricsModeRaw = BluetoothLyricsMode.title.rawValue
     @AppStorage(Player.bluetoothLyricsOnlyConnectedKey) private var bluetoothLyricsOnlyConnected = true
     @AppStorage(Player.bluetoothLyricsTranslationKey) private var bluetoothLyricsTranslation = false
+    @AppStorage(ImmersivePlayerSetting.preferenceKey) private var immersivePlayer = ImmersivePlayerSetting.defaultValue
     @AppStorage(LyricsFontSize.preferenceKey) private var lyricsFontSize = LyricsFontSize.defaultValue
     @AppStorage(LyricsLineSpacing.preferenceKey) private var lyricsLineSpacing = LyricsLineSpacing.defaultValue
     @ScaledMetric(relativeTo: .title2) private var lyricSampleSize: CGFloat = 22
@@ -612,6 +648,7 @@ struct PlaybackSettingsView: View {
             .onChange(of: bluetoothLyricsOnlyConnected) { _ in player.applyBluetoothLyricsSettings() }
             .onChange(of: bluetoothLyricsTranslation) { _ in player.applyBluetoothLyricsSettings() }
             Section {
+                Toggle("沉浸式播放", isOn: $immersivePlayer)
                 LyricsFontSizeControl(size: $lyricsFontSize)
                 LyricsLineSpacingControl(spacing: $lyricsLineSpacing)
                 VStack(alignment: .leading, spacing: 6) {

@@ -52,20 +52,34 @@ private struct SongBrowserSheet: View {
     let page: SongPage
 
     var body: some View {
-        NavigationStack(path: $path) {
-            content(for: page)
-                .navigationDestination(for: SongPage.self) { content(for: $0) }
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
-        }
-        .anheNavigationStyle()
-        .anheSheetStyle(detents: [.large])
-        .environment(\.openSongPage, { path.append($0) })
-        .tint(AnheTheme.accent)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        let hasMiniPlayer = player.current != nil && !player.isRadio
+        ZStack(alignment: .bottom) {
+            NavigationStack(path: $path) {
+                content(for: page)
+                    .navigationDestination(for: SongPage.self) {
+                        content(for: $0)
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                miniPlayerSpacer(active: hasMiniPlayer)
+                            }
+                    }
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        miniPlayerSpacer(active: hasMiniPlayer)
+                    }
+            }
+            .anheNavigationStyle()
+            .environment(\.openSongPage, { path.append($0) })
+            .tint(AnheTheme.accent)
+
             if let track = player.current, !player.isRadio {
-                PlayerBar(track: track) { showPlayer = true }
+                ZStack(alignment: .bottom) {
+                    Color.clear.allowsHitTesting(false)
+                    PlayerBar(track: track) { showPlayer = true }
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
         }
+        .anheSheetStyle(detents: [.large])
         .fullScreenCover(isPresented: $showPlayer) { NowPlayingView() }
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
@@ -74,6 +88,15 @@ private struct SongBrowserSheet: View {
         }
         .task { await localMusic.reload() }
         .downloadQualitySheet()
+    }
+
+    @ViewBuilder private func miniPlayerSpacer(active: Bool) -> some View {
+        if active {
+            Color.clear
+                .frame(height: AppLayout.miniPlayerHeight)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private func createPlaylist(_ track: Track) {
