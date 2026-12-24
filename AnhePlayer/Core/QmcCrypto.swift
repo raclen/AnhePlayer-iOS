@@ -73,7 +73,7 @@ final class QmcMapCipher: QmcStreamCipher, @unchecked Sendable {
     private let table: [UInt8]
 
     init?(derivedKey: [UInt8]) {
-        guard !derivedKey.isEmpty, derivedKey.count <= 300 else { return nil }
+        guard !derivedKey.isEmpty else { return nil }
         table = Self.compressKey(derivedKey)
     }
 
