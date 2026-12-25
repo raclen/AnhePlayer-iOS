@@ -1579,6 +1579,44 @@ enum ProtocolSmoke {
         precondition(!AppRelease.isNewer("0.2.9", than: version) && !AppRelease.isNewer("0.2.10-beta", than: version))
         let noAsset = Data(#"{"tag_name":"v0.2.10","draft":false,"prerelease":false,"assets":[]}"#.utf8)
         precondition((try? AppRelease.version(in: noAsset)) == nil)
+
+        func releaseJSON(tag: String, assets: [[String: Any]], draft: Bool = false, prerelease: Bool = false) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "tag_name": tag, "draft": draft, "prerelease": prerelease, "assets": assets,
+            ])
+        }
+        func asset(_ name: String, state: String = "uploaded", size: Int = 100) -> [String: Any] {
+            ["name": name, "state": state, "size": size]
+        }
+        // 现行带构建号的发布命名（如线上 v0.1.39）必须能识别；与不带构建号的旧命名共存也可识别。
+        let buildTagged = try releaseJSON(tag: "v0.1.39", assets: [
+            asset("anhe-wma-source-ffmpeg-8.1.4-v0.1.39.tar.xz"),
+            asset("AnhePlayer-iOS-v0.1.39-build51-unsigned.ipa"),
+            asset("SHA256SUMS.txt"),
+        ])
+        let buildVersion = try AppRelease.version(in: buildTagged)
+        precondition(buildVersion == "0.1.39")
+        let mixed = try releaseJSON(tag: "v0.2.10", assets: [
+            asset("AnhePlayer-iOS-v0.2.10-build51-unsigned.ipa", state: "uploading"),
+            asset("AnhePlayer-iOS-v0.2.10-unsigned.ipa"),
+        ])
+        let mixedVersion = try AppRelease.version(in: mixed)
+        precondition(mixedVersion == "0.2.10")
+        // 版本号不匹配的 IPA、非数字或空构建号、未上传完成、零大小及预发布版本都不能被当成有效发布。
+        for badAssets in [
+            [asset("AnhePlayer-iOS-v0.2.11-build51-unsigned.ipa")],
+            [asset("AnhePlayer-iOS-v0.2.10-build-unsigned.ipa")],
+            [asset("AnhePlayer-iOS-v0.2.10-buildabc-unsigned.ipa")],
+            [asset("AnhePlayer-iOS-v0.2.10-build51-unsigned.ipa", state: "new")],
+            [asset("AnhePlayer-iOS-v0.2.10-build51-unsigned.ipa", size: 0)],
+            [asset("AnhePlayer-iOS-v0.2.10-build51-unsigned.zip")],
+        ] {
+            precondition((try? AppRelease.version(in: releaseJSON(tag: "v0.2.10", assets: badAssets))) == nil)
+        }
+        let preRelease = try releaseJSON(tag: "v0.2.10-beta", assets: [asset("AnhePlayer-iOS-v0.2.10-beta-unsigned.ipa")])
+        precondition((try? AppRelease.version(in: preRelease)) == nil)
+        let flaggedDraft = try releaseJSON(tag: "v0.2.10", assets: [asset("AnhePlayer-iOS-v0.2.10-build51-unsigned.ipa")], draft: true)
+        precondition((try? AppRelease.version(in: flaggedDraft)) == nil)
         let diagnostics = AppDiagnostics(capacity: 2, clock: { 30 })
         diagnostics.record(.source, .importFile)
         diagnostics.record(.player, .queueOpen, count: 3, index: 1)

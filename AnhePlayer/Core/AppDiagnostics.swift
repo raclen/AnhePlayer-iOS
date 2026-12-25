@@ -73,14 +73,27 @@ enum AppRelease {
         guard let release = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               release["draft"] as? Bool == false, release["prerelease"] as? Bool == false,
               let tag = release["tag_name"] as? String, tag.hasPrefix("v"),
+              components(String(tag.dropFirst())) != nil,
               let assets = release["assets"] as? [[String: Any]],
-              assets.contains(where: { $0["name"] as? String == "AnhePlayer-iOS-\(tag)-unsigned.ipa"
-                  && $0["state"] as? String == "uploaded" && ($0["size"] as? Int ?? 0) > 0 }) else {
+              assets.contains(where: { isValidIPAAsset($0, tag: tag) }) else {
             throw PlayerIssue("未找到含有效 IPA 的正式版本。")
         }
-        let version = String(tag.dropFirst())
-        guard components(version) != nil else { throw PlayerIssue("发布版本号无效。") }
-        return version
+        return String(tag.dropFirst())
+    }
+
+    // 发布 IPA 同时兼容旧命名 <tag>-unsigned.ipa 与现行命名 <tag>-build<构建号>-unsigned.ipa。
+    private static func isValidIPAAsset(_ asset: [String: Any], tag: String) -> Bool {
+        guard asset["state"] as? String == "uploaded", let size = asset["size"] as? Int, size > 0,
+              let name = asset["name"] as? String else { return false }
+        let prefix = "AnhePlayer-iOS-\(tag)"
+        let suffixMarker = "-unsigned.ipa"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffixMarker),
+              name.count >= prefix.count + suffixMarker.count else { return false }
+        let middle = name.dropFirst(prefix.count).dropLast(suffixMarker.count)
+        if middle.isEmpty { return true }
+        guard middle.hasPrefix("-build") else { return false }
+        let build = middle.dropFirst("-build".count)
+        return (1...9).contains(build.utf8.count) && build.utf8.allSatisfy { (48...57).contains($0) }
     }
 
     static func isNewer(_ candidate: String, than current: String) -> Bool {
