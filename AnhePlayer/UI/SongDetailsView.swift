@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SongPage: Identifiable, Hashable {
     enum Content {
@@ -74,7 +75,10 @@ private struct SongBrowserSheet: View {
             if let track = player.current, !player.isRadio {
                 ZStack(alignment: .bottom) {
                     Color.clear.allowsHitTesting(false)
-                    PlayerBar(track: track) { showPlayer = true }
+                    PlayerBar(track: track) {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        showPlayer = true
+                    }
                 }
                 .ignoresSafeArea(.keyboard, edges: .bottom)
             }
@@ -84,6 +88,7 @@ private struct SongBrowserSheet: View {
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
             Button("创建") { playlists.create(playlistName, with: playlistTrack); playlistTrack = nil }
+                .disabled(!LocalPlaylists.isValidName(playlistName))
             Button("取消", role: .cancel) { playlistTrack = nil }
         }
         .task { await localMusic.reload() }

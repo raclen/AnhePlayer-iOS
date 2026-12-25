@@ -13,6 +13,7 @@ struct QueueView: View {
     @State private var status: String?
     @State private var locateRequest = 0
     @State private var loggedDrag = false
+    @State private var selectionBarHeight: CGFloat = 76
 
     private var browsing: PlaybackQueueBrowsing { .init(query: query) }
     private var canReorder: Bool { !player.isRadio && !isSelecting && !browsing.isFiltering && player.queue.count > 1 }
@@ -21,68 +22,90 @@ struct QueueView: View {
         let entries = player.visibleQueue
         let visible = browsing.visibleEntries(in: entries)
         ScrollViewReader { proxy in
-            List {
-                Section { queueSummary(entries: entries, visible: visible) }
-                    .listRowBackground(AnheTheme.panel)
-                if let status {
-                    Section {
-                        AnheItemInfo(tone: .info, text: status)
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
+            ZStack(alignment: .bottom) {
+                List {
+                    Section { queueSummary(entries: entries, visible: visible) }
+                        .listRowBackground(AnheTheme.panel)
+                    if let status {
+                        Section {
+                            AnheItemInfo(tone: .info, text: status)
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                        }
                     }
-                }
-                if entries.isEmpty { queueEmptyState(filtered: false) }
-                if player.offlineOnly {
-                    Section {
-                        AnheItemInfo(tone: .warning, text: "此队列只使用离线音频，不会转为在线取流。", symbol: "wifi.slash")
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
+                    if entries.isEmpty { queueEmptyState(filtered: false) }
+                    if player.offlineOnly {
+                        Section {
+                            AnheItemInfo(tone: .warning, text: "此队列只使用离线音频，不会转为在线取流。", symbol: "wifi.slash")
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                        }
                     }
-                }
-                if isSelecting { selectionHeader(entries: entries, visible: visible) }
-                if !entries.isEmpty {
-                    Section {
-                        if visible.isEmpty {
-                            queueEmptyState(filtered: true)
-                        }
-                        ForEach(visible) { entry in
-                            queueRow(entry)
-                                .id(entry.id)
-                                .moveDisabled(!canReorder)
-                        }
-                        .onMove { offsets, destination in
-                            guard canReorder else { return }
-                            player.moveQueueEntries(from: offsets, to: destination, expectedIDs: entries.map(\.id))
-                        }
-                    } header: {
-                        AnheItemOuterTitle("\(browsing.isFiltering ? "搜索结果" : "队列") · \(visible.count) 项")
-                    } footer: {
-                        if !player.isRadio, player.mode == .shuffle || browsing.isFiltering {
-                            VStack(alignment: .leading, spacing: 4) {
-                                if player.mode == .shuffle {
-                                    AnheItemOuterTip("当前显示随机播放顺序，编辑不会改变原来的顺序。")
-                                }
-                                if browsing.isFiltering {
-                                    AnheItemOuterTip("搜索只筛选展示；清除搜索后可调整队列顺序。")
+                    if isSelecting { selectionHeader(entries: entries, visible: visible) }
+                    if !entries.isEmpty {
+                        Section {
+                            if visible.isEmpty {
+                                queueEmptyState(filtered: true)
+                            }
+                            ForEach(visible) { entry in
+                                queueRow(entry)
+                                    .id(entry.id)
+                                    .moveDisabled(!canReorder)
+                            }
+                            .onMove { offsets, destination in
+                                guard canReorder else { return }
+                                player.moveQueueEntries(from: offsets, to: destination, expectedIDs: entries.map(\.id))
+                            }
+                        } header: {
+                            AnheItemOuterTitle("\(browsing.isFiltering ? "搜索结果" : "队列") · \(visible.count) 项")
+                        } footer: {
+                            if !player.isRadio, player.mode == .shuffle || browsing.isFiltering {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if player.mode == .shuffle {
+                                        AnheItemOuterTip("当前显示随机播放顺序，编辑不会改变原来的顺序。")
+                                    }
+                                    if browsing.isFiltering {
+                                        AnheItemOuterTip("搜索只筛选展示；清除搜索后可调整队列顺序。")
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            .safeAreaInset(edge: .bottom) {
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if isSelecting {
+                        Color.clear
+                            .frame(height: selectionBarHeight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .background(AnheTheme.paper)
+                .foregroundStyle(AnheTheme.text)
+                .tint(AnheTheme.accent)
+                .environment(\.defaultMinListRowHeight, AppLayout.rowHeight)
+                .environment(\.editMode, $editMode)
+                .scrollDismissesKeyboard(.interactively)
+
                 if isSelecting {
-                    selectionFloatingBar(entries: entries, visible: visible)
+                    // 多选浮条固定在底部安全区（仅忽略键盘安全区），避免队列搜索弹出/收起第三方键盘时悬空。
+                    ZStack(alignment: .bottom) {
+                        Color.clear.allowsHitTesting(false)
+                        selectionFloatingBar(entries: entries, visible: visible)
+                            .background {
+                                GeometryReader { barProxy in
+                                    Color.clear
+                                        .onAppear { selectionBarHeight = max(barProxy.size.height, 1) }
+                                        .onChange(of: barProxy.size.height) { selectionBarHeight = max($0, 1) }
+                                }
+                                .ignoresSafeArea(.keyboard)
+                            }
+                    }
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(AnheTheme.paper)
-            .foregroundStyle(AnheTheme.text)
-            .tint(AnheTheme.accent)
-            .environment(\.defaultMinListRowHeight, AppLayout.rowHeight)
-            .environment(\.editMode, $editMode)
-            .scrollDismissesKeyboard(.interactively)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索当前队列")
             .navigationTitle(player.isRadio ? "电台队列" : "播放队列")
             .navigationBarTitleDisplayMode(.inline)

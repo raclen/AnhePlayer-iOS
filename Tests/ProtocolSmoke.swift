@@ -2271,7 +2271,10 @@ enum ProtocolSmoke {
         let url = temp.appendingPathComponent("local-playlists.json")
         let playlists = LocalPlaylists(storageURL: url)
         precondition(playlists.lists.isEmpty && playlists.problem == nil)
-        precondition(!playlists.create(" \n") && playlists.lists.isEmpty)
+        precondition(!LocalPlaylists.isValidName(" \n") && !LocalPlaylists.isValidName(String(repeating: "a", count: 81)) && LocalPlaylists.isValidName(" 测试歌单 "))
+        precondition(!playlists.create(" \n") && playlists.lists.isEmpty && playlists.problem != nil)
+        playlists.clearProblem()
+        precondition(playlists.problem == nil)
         precondition(playlists.create(" 测试歌单 ", with: tracks[0]))
         let id = playlists.lists[0].id
         precondition(playlists.lists[0].name == "测试歌单")

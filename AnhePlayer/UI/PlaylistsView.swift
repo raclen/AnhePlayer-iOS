@@ -37,7 +37,7 @@ struct PlaylistsView: View {
                 .buttonStyle(AnheButtonStyle(kind: .plain))
             }
             if let problem = playlists.problem {
-                AnheItemInfo(tone: .error, text: problem)
+                AnheItemInfo(tone: .error, text: problem) { playlists.clearProblem() }
                     .listRowBackground(AnheTheme.paper)
                     .listRowSeparator(.hidden)
             }
@@ -134,6 +134,7 @@ struct PlaylistsView: View {
             Text("只会删除“\(removedTitle)”的本机收藏入口，不改动本地歌单、WebDAV 或原平台歌单。")
         }
         .onChange(of: removal) { value in if let value { removedTitle = value.title } }
+        .onDisappear { playlists.clearProblem() }
     }
 }
 
@@ -447,7 +448,7 @@ struct PlaylistImportView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(AnheButtonStyle(kind: .primary))
-            .disabled(count == 0)
+            .disabled(count == 0 || (target == nil && !LocalPlaylists.isValidName(name)))
         } header: {
             AnheItemOuterTitle("导入到")
         }
@@ -584,7 +585,7 @@ struct PlaylistDetailView: View {
     var body: some View {
         List {
             if let problem = playlists.problem {
-                AnheItemInfo(tone: .error, text: problem)
+                AnheItemInfo(tone: .error, text: problem) { playlists.clearProblem() }
                     .listRowBackground(AnheTheme.paper)
                     .listRowSeparator(.hidden)
             }
@@ -617,6 +618,7 @@ struct PlaylistDetailView: View {
         .alert("重命名歌单", isPresented: $showRename) {
             TextField("歌单名称", text: $renamed)
             Button("保存") { playlists.rename(id, to: renamed) }
+                .disabled(!LocalPlaylists.isValidName(renamed))
             Button("取消", role: .cancel) { }
         }
         .alert("没有离线可用歌曲", isPresented: $showOfflineEmpty) {
@@ -637,7 +639,7 @@ struct PlaylistDetailView: View {
             Button("取消", role: .cancel) { }
         } message: { _ in Text("不会删除音频、收藏、播放历史或在播队列中的歌曲。") }
         .trackSelection(selection, tracks: playlist?.tracks ?? [], excluding: id)
-        .onDisappear { cancelOfflineRequest() }
+        .onDisappear { cancelOfflineRequest(); playlists.clearProblem() }
         .onChange(of: playlist?.tracks) { tracks in
             cancelOfflineRequest()
             if tracks?.isEmpty != false { endSelection() }

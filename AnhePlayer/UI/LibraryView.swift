@@ -179,6 +179,7 @@ struct LibraryView: View {
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
             Button("创建") { playlists.create(playlistName, with: newPlaylistTrack); newPlaylistTrack = nil }
+                .disabled(!LocalPlaylists.isValidName(playlistName))
             Button("取消", role: .cancel) { newPlaylistTrack = nil }
         } message: {
             if let track = newPlaylistTrack { Text("创建后将加入《\(track.title)》。") }
@@ -535,6 +536,7 @@ struct LibraryView: View {
     }
 
     private func createPlaylist(_ track: Track?) {
+        playlists.clearProblem()
         playlistName = ""; newPlaylistTrack = track; showCreatePlaylist = true
     }
 
@@ -551,10 +553,15 @@ struct LibraryView: View {
         }
     }
 
+    private func openNowPlaying() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        showNowPlaying = true
+    }
+
     @ViewBuilder private func playerInset(showingRadio: Bool) -> some View {
         if showingRadio {
             if let station = player.currentRadioStation {
-                let bar = RadioMiniBar(station: station) { showNowPlaying = true }
+                let bar = RadioMiniBar(station: station) { openNowPlaying() }
                 if #available(iOS 18.0, *), !reduceMotion {
                     bar.matchedTransitionSource(id: "mini-player", in: playerTransition)
                 } else {
@@ -567,7 +574,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private func miniPlayer(_ track: Track) -> some View {
-        let bar = PlayerBar(track: track) { showNowPlaying = true }
+        let bar = PlayerBar(track: track) { openNowPlaying() }
         if #available(iOS 18.0, *), !reduceMotion {
             bar.matchedTransitionSource(id: "mini-player", in: playerTransition)
         } else {
@@ -825,7 +832,7 @@ private struct ListeningCollectionView: View {
                     .listRowSeparator(.hidden)
             }
             if let problem = playlists.problem {
-                AnheItemInfo(tone: .error, text: problem)
+                AnheItemInfo(tone: .error, text: problem) { playlists.clearProblem() }
                     .listRowBackground(AnheTheme.paper)
                     .listRowSeparator(.hidden)
             }

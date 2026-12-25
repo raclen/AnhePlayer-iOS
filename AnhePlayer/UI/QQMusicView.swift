@@ -93,6 +93,7 @@ struct QQMusicView: View {
                 guard let tracks = account.recommendations, !tracks.isEmpty else { return }
                 notice = playlists.create(createName, tracks: tracks) ? "已保存到本地歌单。" : playlists.problem
             }
+            .disabled(!LocalPlaylists.isValidName(createName))
             Button("取消", role: .cancel) { }
         } message: { Text("只保存当前已加载的普通 QQ 曲目，不保存账号资料或授权。") }
     }
@@ -380,6 +381,7 @@ private struct QQMusicPlaylistView: View {
                 guard session == account.sessionID else { return }
                 notice = playlists.create(name, tracks: tracks) ? "已保存到本地歌单。" : playlists.problem
             }
+            .disabled(!LocalPlaylists.isValidName(name))
             Button("取消", role: .cancel) { }
         } message: { Text("不自动补齐未加载的页，不保存账号授权。") }
     }

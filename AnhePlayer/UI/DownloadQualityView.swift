@@ -97,29 +97,33 @@ private struct DownloadQualitySheetModifier: ViewModifier {
         .onDisappear { downloads.cancelSelectionPresentation(hostID) }
         .overlay(alignment: .bottom) {
             if let result = downloads.result {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(AnheTheme.success)
-                        .padding(.top, 2)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("音频已保存 · \(result.track.title)").font(AnheTypography.sub.weight(.semibold))
-                            .foregroundStyle(AnheTheme.text).lineLimit(1)
-                        Text(result.quality.audio.summary).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(2)
-                        if let warning = result.quality.warning {
-                            Text(warning).font(AnheTypography.badge).foregroundStyle(AnheTheme.warning).lineLimit(2)
+                ZStack(alignment: .bottom) {
+                    Color.clear.allowsHitTesting(false)
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(AnheTheme.success)
+                            .padding(.top, 2)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("音频已保存 · \(result.track.title)").font(AnheTypography.sub.weight(.semibold))
+                                .foregroundStyle(AnheTheme.text).lineLimit(1)
+                            Text(result.quality.audio.summary).font(AnheTypography.sub).foregroundStyle(AnheTheme.subText).lineLimit(2)
+                            if let warning = result.quality.warning {
+                                Text(warning).font(AnheTypography.badge).foregroundStyle(AnheTheme.warning).lineLimit(2)
+                            }
                         }
+                        Spacer(minLength: 0)
+                        Button { downloads.dismissResult() } label: {
+                            Image(systemName: "xmark").frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                        }.buttonStyle(AnheIconButtonStyle()).accessibilityLabel("关闭下载结果")
                     }
-                    Spacer(minLength: 0)
-                    Button { downloads.dismissResult() } label: {
-                        Image(systemName: "xmark").frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
-                    }.buttonStyle(AnheIconButtonStyle()).accessibilityLabel("关闭下载结果")
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .anheFloatingSurface(radius: AnheShape.medium)
+                    .frame(maxWidth: 420).padding(.horizontal, 16).padding(.bottom, 76)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .anheFloatingSurface(radius: AnheShape.medium)
-                .frame(maxWidth: 420).padding(.horizontal, 16).padding(.bottom, 76)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
         }
     }

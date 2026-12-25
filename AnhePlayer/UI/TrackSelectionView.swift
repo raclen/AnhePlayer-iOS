@@ -230,7 +230,7 @@ private struct TrackSelectionDestinations: View {
             List {
                 if let problem = playlists.problem {
                     Section {
-                        AnheItemInfo(tone: .error, text: problem)
+                        AnheItemInfo(tone: .error, text: problem) { playlists.clearProblem() }
                             .listRowInsets(EdgeInsets())
                             .listRowBackground(Color.clear)
                     }
@@ -242,7 +242,7 @@ private struct TrackSelectionDestinations: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(AnheButtonStyle(kind: .primary))
-                    .disabled(selection.newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || emptySelection)
+                    .disabled(!LocalPlaylists.isValidName(selection.newPlaylistName) || emptySelection)
                 } header: {
                     AnheItemOuterTitle("新建歌单")
                 }

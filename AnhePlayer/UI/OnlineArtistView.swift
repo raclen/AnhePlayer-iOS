@@ -131,7 +131,7 @@ struct OnlineArtistView: View {
                     }
                     newPlaylistTrack = nil
                 }
-                .disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!LocalPlaylists.isValidName(playlistName))
                 Button("取消", role: .cancel) { newPlaylistTrack = nil }
             }
         }

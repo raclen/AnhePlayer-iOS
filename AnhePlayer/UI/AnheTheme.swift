@@ -553,6 +553,7 @@ struct AnheItemInfo: View {
     var detail: String? = nil
     var symbol: String? = nil
     var rounded = true
+    var dismiss: (() -> Void)? = nil
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayScale) private var displayScale
 
@@ -578,6 +579,19 @@ struct AnheItemInfo: View {
                 }
             }
             Spacer(minLength: 0)
+            if let dismiss {
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AnheTheme.subText)
+                        .frame(minWidth: AppLayout.controlHeight, minHeight: AppLayout.controlHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AnheIconButtonStyle())
+                .accessibilityLabel("关闭提示")
+                .padding(.vertical, -10)
+                .padding(.trailing, -8)
+            }
         }
         .padding(.horizontal, AppLayout.padding)
         .padding(.vertical, AppLayout.subPadding)
@@ -588,7 +602,7 @@ struct AnheItemInfo: View {
                     .allowsHitTesting(false)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: dismiss == nil ? .combine : .contain)
     }
 }
 

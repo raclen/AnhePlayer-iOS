@@ -194,6 +194,12 @@ final class LocalPlaylists: ObservableObject {
     private let storageURL: URL?
     private var loaded = false
 
+    func clearProblem() { problem = nil }
+
+    static func isValidName(_ input: String) -> Bool {
+        (try? title(input)) != nil
+    }
+
     init(storageURL: URL? = nil) {
         self.storageURL = storageURL
         do { try readIfNeeded() }

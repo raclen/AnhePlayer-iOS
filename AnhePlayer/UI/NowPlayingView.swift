@@ -249,8 +249,11 @@ struct NowPlayingView: View {
                     }
                 }
             }
+            // 播放页自身无输入控件，忽略键盘安全区，避免从搜索页进入或上层弹窗收起第三方键盘时高度卡死。
+            .ignoresSafeArea(.keyboard)
             .toolbar(.hidden, for: .navigationBar)
         }
+        .ignoresSafeArea(.keyboard)
         .preferredColorScheme(.dark)
         .tint(.white)
         .accessibilityAction(.escape) { dismiss() }
@@ -310,6 +313,7 @@ struct NowPlayingView: View {
         .alert("新建歌单", isPresented: $showCreatePlaylist) {
             TextField("歌单名称", text: $playlistName)
             Button("创建") { playlists.create(playlistName, with: playlistTrack); playlistTrack = nil }
+                .disabled(!LocalPlaylists.isValidName(playlistName))
             Button("取消", role: .cancel) { playlistTrack = nil }
         }
         .confirmationDialog("移除应用副本？", isPresented: Binding(
