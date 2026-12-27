@@ -4,7 +4,7 @@
  */
 lx.on(lx.EVENT_NAMES.request, ({ source, action, info }) => new Promise((resolve, reject) => {
   const song = info.musicInfo
-  if (source !== 'wy' || action !== 'musicUrl' || song.musicId !== song.meta.songId || info.type !== '128k') {
+  if (source !== 'wy' || action !== 'musicUrl' || song.musicId !== song.meta.songId || !['128k', '320k'].includes(info.type)) {
     reject(new Error('参数不符合协议')); return
   }
   lx.request('https://fixture.invalid/resolve', { method: 'POST', form: { id: song.musicId, type: info.type } }, (err, resp, body) => {
