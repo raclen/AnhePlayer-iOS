@@ -288,6 +288,11 @@ enum QmcCryptoSmoke {
         precondition(store.findCipher(for: "https://cdn.fixture.invalid/3.qmcflac") == nil)
         store.clear()
         precondition(store.findCipher(for: "https://cdn.fixture.invalid/3.qmcflac") == nil)
+        store.registerCipher(url: "https://cdn.fixture.invalid/4.mflac?ekey=SECRET_EKEY&foo=1", cipher: cipher)
+        precondition(store.findCipher(for: "https://cdn.fixture.invalid/4.mflac?foo=1") != nil, "缓存键应剥离 ekey 查询参数")
+        precondition(store.findCipher(for: "https://cdn.fixture.invalid/4.mflac?ekey=OTHER&foo=1") != nil)
+        store.registerCipher(url: "https://cdn.fixture.invalid/5.mflac?foo=a%2Bb&ekey=SECRET_EKEY", cipher: cipher)
+        precondition(store.findCipher(for: "https://cdn.fixture.invalid/5.mflac?foo=a%2Bb") != nil, "剥离 ekey 不应改写其他查询参数的编码")
     }
 
     private static func checkDownloadDecryptor(_ temp: URL) throws {

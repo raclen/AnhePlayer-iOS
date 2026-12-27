@@ -29,6 +29,15 @@ test('下载计划严格取声明交集，只解除明确标记的合成占位',
   assert.equal(JSON.parse(r.finished.at(-1)[2]).resolvedQuality, null)
 })
 
+test('普通播放不把合成 128k 占位当成唯一可播放音质', async () => {
+  const r = runtime()
+  r.run("lx.on('request', ({info}) => 'https://fixture.invalid/' + info.type); lx.send('inited', {sources:{wy:{type:'music',actions:['musicUrl'],qualitys:['128k','320k','flac']}}})")
+  const synthetic = { ...info, meta: { ...info.meta, downloadQualitySynthetic: true } }
+  await r.bridge.resolve('synthetic-playback', JSON.stringify(synthetic), '320k')
+  assert.equal(r.finished.at(-1)[1], true)
+  assert.equal(r.finished.at(-1)[2], 'https://fixture.invalid/320k')
+})
+
 test('下载结果分离请求和音源报告，不传多余字段且不改变普通播放返回协议', async () => {
   const r = runtime()
   r.run("lx.on('request', ({info}) => ({url:'https://fixture.invalid/download',quality:'128k',token:true,attempted:info.type})); lx.send('inited', {sources: {wy: {type:'music',actions:['musicUrl'],qualitys:['128k','320k']}}})")

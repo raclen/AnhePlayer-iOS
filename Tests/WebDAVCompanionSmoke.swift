@@ -106,8 +106,13 @@ enum WebDAVCompanionSmoke {
         precondition(safe.targets[.lxSources]?.count == 1 && safe.bases["lxSources"] == oldBase && safe.summary.skipped == 1)
         precondition(WebDAVCompanion.cleanUpdateURL("https://example.com/source.js?token=private") == nil)
         precondition(WebDAVCompanion.cleanUpdateURL("https://user:pass@example.com/source.js") == nil)
+        precondition(WebDAVCompanion.cleanUpdateURL("http://example.com/source.js") == nil)
         let append = try WebDAVCompanion.restorePlan(document: empty, local: [.domesticRadio: local], replacing: false)
-        precondition(append.targets[.domesticRadio]?.count == 1)
+        precondition(append.targets[.domesticRadio]?.count == 1 && append.summary.domesticRadio == 1)
+        let clippedPlaylist = WebDAVCompanion.parse([["sourceId": "wy", "playlistId": "7", "name": String(repeating: "歌", count: 161)]], section: .onlinePlaylists)
+        precondition((clippedPlaylist.entries.first?.value["name"] as? String)?.utf16.count == 160)
+        let overlongPlaylist = WebDAVCompanion.parse([["sourceId": "wy", "playlistId": String(repeating: "7", count: 257), "name": "超限"]], section: .onlinePlaylists)
+        precondition(overlongPlaylist.entries.isEmpty && overlongPlaylist.passthrough.count == 1)
         for invalid in [#"{"version":2,"sections":{}}"#, #"{"version":true}"#, #"{"version":1,"sections":[]}"#] {
             precondition((try? WebDAVCompanion.Document(data: Data(invalid.utf8))) == nil)
         }

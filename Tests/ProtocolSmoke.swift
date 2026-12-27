@@ -49,7 +49,7 @@ private final class CancellationFixtureProtocol: URLProtocol {
 }
 
 private final class WebDAVFixtureProtocol: URLProtocol {
-    static let backup = Data(#"{"version":1,"createdAt":1760000000000,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"wy","id":9007199254740993,"title":"远端收藏","typeUrl":{"128k":"https://ignore.invalid/signed"}}]},{"id":"android-original","title":"共同歌单","musicList":[{"platform":"tx","id":"Ab1","title":"QQ 示例","songId":23}]},{"id":"__radio_favorite__","title":"电台收藏","musicList":[{"platform":"radio-browser","id":"11111111-0000-4000-8000-111111111111","title":"远端电台","url":"https://ignore.invalid/live?signed=secret","radioBrowser":{"bitrate":128}}]},{"id":"other-only","title":"其他平台","musicList":[{"platform":"mg","id":"0001","title":"其他平台曲目","extra":"keep"}]}]}"#.utf8)
+    static let backup = Data(#"{"version":1,"futureRoot":{"keep":true},"createdAt":1760000000000,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"wy","id":9007199254740993,"title":"远端收藏","typeUrl":{"128k":"https://ignore.invalid/signed"}}]},{"id":"android-original","title":"共同歌单","futureSheet":"keep","musicList":[{"platform":"tx","id":"Ab1","title":"QQ 示例","songId":23}]},{"id":"__radio_favorite__","title":"电台收藏","musicList":[{"platform":"radio-browser","id":"11111111-0000-4000-8000-111111111111","title":"远端电台","url":"https://ignore.invalid/live?signed=secret","radioBrowser":{"bitrate":128}}]},{"id":"other-only","title":"其他平台","musicList":[{"platform":"mg","id":"0001","title":"其他平台曲目","extra":"keep"}]}]}"#.utf8)
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -1139,6 +1139,10 @@ enum ProtocolSmoke {
         let combined = remote.merging(original.export())
         precondition(combined.hasChanges)
         let encoded = try combined.document.encode()
+        let encodedObject = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        precondition((encodedObject?["futureRoot"] as? [String: Any])?["keep"] as? Bool == true)
+        let encodedSheets = encodedObject?["musicSheets"] as? [[String: Any]]
+        precondition(encodedSheets?.first(where: { $0["id"] as? String == "android-original" })?["futureSheet"] as? String == "keep")
         let decoded = try WebDAVBackup.decode(encoded)
         let stable = try original.importing(decoded, replacing: false)
         precondition(stable.favorites.map(\.sourceId) == ["local-only", "9007199254740993"])
@@ -1152,18 +1156,65 @@ enum ProtocolSmoke {
         precondition(!String(decoding: outbound, as: UTF8.self).contains("ignore.invalid"))
         precondition(String(decoding: outbound, as: UTF8.self).contains("/m3u/stations/byuuid/"))
         precondition((try? WebDAVBackup.decode(Data(#"{"version":2,"musicSheets":[]}"#.utf8))) == nil)
-        let aliases = try WebDAVBackup.decode(Data(#"{"version":1,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"网易云音乐","id":"wy@0007","title":"同曲","url":"https://ignore.invalid/live"},{"platform":"demo-tx","id":"QQ音乐@AbC","title":"QQ"},{"platform":"酷我音乐","id":"kw@music_008","title":"酷我"},{"platform":"汽水音乐","id":"qishui@9007199254740993","title":"汽水"},{"platform":"mg","id":"mg@1","title":"仅在远端"},{"platform":"酷狗概念版","id":"00112233445566778899aabbccddeeff","title":"不支持"},{"platform":"网易云音乐","id":"tx@ABC","title":"来源冲突"}]}]}"#.utf8))
+        let aliases = try WebDAVBackup.decode(Data(#"{"version":1,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"网易云音乐","id":"wy@0007","title":"同曲","url":"https://ignore.invalid/live"},{"platform":"demo-tx","id":"QQ音乐@AbC","title":"QQ","songmid":"AbC","strMediaMid":"Media1","albumMid":"AlBum","songId":9876543210987654321},{"platform":"酷我音乐","id":"kw@music_008","title":"酷我"},{"platform":"汽水音乐","id":"qishui@9007199254740993","title":"汽水"},{"platform":"酷狗音乐","id":"HASH_KG_1","title":"酷狗","hash":"HASH_KG_1","albumAudioId":123456789},{"platform":"mg","id":"mg@1","title":"仅在远端"},{"platform":"酷狗概念版","id":"00112233445566778899aabbccddeeff","title":"不支持"},{"platform":"网易云音乐","id":"tx@ABC","title":"来源冲突"}]}]}"#.utf8))
         let existingAliases = WebDAVLocalState(playlists: [], favorites: [online], stations: [])
         precondition(!aliases.merging(existingAliases.export()).hasChanges)
         let importedAliases = try existingAliases.importing(aliases, replacing: false)
-        precondition(importedAliases.favorites.map(\.id) == ["wy_0007", "tx_AbC", "kw_008", "qs_9007199254740993"])
+        precondition(importedAliases.favorites.map(\.id) == ["wy_0007", "tx_AbC", "kw_008", "qs_9007199254740993", "kg_HASH_KG_1"])
+        precondition(importedAliases.favorites[0].source == "wy" && importedAliases.favorites[0].sourceId == "0007"
+                     && importedAliases.favorites[0].sourceData?.source == "wy" && importedAliases.favorites[0].sourceData?.meta.songId == "0007")
         precondition(importedAliases.favorites[1].sourceData?.songmid == "AbC" && importedAliases.favorites[1].sourceData?.source == "tx")
+        precondition(importedAliases.favorites[1].sourceData?.lxFile?.numericSongID == "9876543210987654321"
+                     && importedAliases.favorites[1].sourceData?.lxFile?.strMediaMid == "Media1"
+                     && importedAliases.favorites[1].sourceData?.lxFile?.albumMid == "AlBum")
+        precondition(importedAliases.favorites[4].sourceData?.lxFile?.albumAudioId == "123456789")
         precondition(aliases.preview.skipped == 3 && !aliases.preview.canReplace)
         let aliasesExport = try importedAliases.export().encode()
         let aliasesRows = try WebDAVBackup.decode(aliasesExport).sheets[0].rows
         precondition(aliasesRows[0]["platform"] as? String == "网易云音乐" && aliasesRows[0]["id"] as? String == "wy@0007")
         precondition(aliasesRows[1]["platform"] as? String == "demo-tx" && aliasesRows[1]["id"] as? String == "QQ音乐@AbC")
+        precondition(aliasesRows[1]["songId"] as? String == "9876543210987654321" && aliasesRows[1]["strMediaMid"] as? String == "Media1"
+                     && aliasesRows[1]["albumMid"] as? String == "AlBum")
+        precondition(aliasesRows[4]["platform"] as? String == "酷狗音乐" && aliasesRows[4]["id"] as? String == "HASH_KG_1"
+                     && aliasesRows[4]["hash"] as? String == "HASH_KG_1" && aliasesRows[4]["albumAudioId"] as? String == "123456789")
         precondition(!String(decoding: aliasesExport, as: UTF8.self).contains("ignore.invalid"))
+        let syntheticBackup = try WebDAVBackup.decode(Data(#"{"version":1,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"wy","id":"wy@128000","title":"旧备份占位","types":[{"type":"128k"}]}]}]}"#.utf8))
+        let syntheticTrack = syntheticBackup.sheets[0].rows.first.flatMap { WebDAVBackup.track($0) }
+        precondition(syntheticTrack?.sourceData?.meta.downloadQualitySynthetic == true)
+        let detailedBackup = try WebDAVBackup.decode(Data(#"{"version":1,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"wy","id":"wy@128001","title":"真实 128k","types":[{"type":"128k","size":"3.1MB"}]}]}]}"#.utf8))
+        let detailedTrack = detailedBackup.sheets[0].rows.first.flatMap { WebDAVBackup.track($0) }
+        precondition(detailedTrack?.sourceData?.meta.downloadQualitySynthetic == nil)
+        let numericQQ = WebDAVBackup.track(["platform": "tx", "id": 123456, "title": "MusicFree QQ", "songmid": "AbCdEf"])
+        precondition(numericQQ?.sourceId == "AbCdEf" && numericQQ?.sourceData?.songmid == "AbCdEf"
+                     && numericQQ?.sourceData?.lxFile?.numericSongID == "123456")
+        let numericQQRow = numericQQ.flatMap { WebDAVBackup.row(for: $0) }
+        precondition(numericQQRow?["platform"] as? String == "tx" && numericQQRow?["id"] as? String == "123456"
+                     && numericQQRow?["songmid"] as? String == "AbCdEf" && numericQQRow?["songId"] as? String == "123456")
+        let metaQQ = WebDAVBackup.track(["platform": "tx", "id": "tx@123456", "title": "meta QQ", "meta": ["songId": "GhIjKl"] as [String: Any]])
+        precondition(metaQQ?.sourceId == "GhIjKl" && metaQQ?.sourceData?.lxFile?.numericSongID == "123456")
+        let ridKuwo = WebDAVBackup.track(["platform": "kw", "id": "kw@music_123", "rid": "456", "title": "酷我 rid"])
+        precondition(ridKuwo?.sourceId == "456" && ridKuwo?.sourceData?.songmid == "456")
+        let ridKuwoRow = ridKuwo.flatMap { WebDAVBackup.row(for: $0) }
+        precondition(ridKuwoRow?["platform"] as? String == "kw" && ridKuwoRow?["id"] as? String == "kw@music_123"
+                     && ridKuwoRow?["songmid"] as? String == "456")
+        let rawQQ = WebDAVBackup.track(["platform": "QQ音乐", "id": "tx@001ABC", "title": "稻香", "media_mid": "002DEF",
+                                        "raw": ["songid": 102065756, "albummid": "003ALB"] as [String: Any]])
+        precondition(rawQQ?.sourceId == "001ABC" && rawQQ?.sourceData?.lxFile?.strMediaMid == "002DEF"
+                     && rawQQ?.sourceData?.lxFile?.albumMid == "003ALB" && rawQQ?.sourceData?.lxFile?.numericSongID == "102065756")
+        let protocolCover = WebDAVBackup.track(["platform": "网易云音乐", "id": "网易云音乐@186016", "title": "晴天",
+                                                "artwork": "//p1.music.126.net/cover.jpg"])
+        precondition(protocolCover?.sourceId == "186016" && protocolCover?.sourceData?.meta.picUrl?.contains("p1.music.126.net/cover.jpg") == true)
+        let richInfo = MusicInfo(id: "wy_0007", songmid: "0007", name: "完整元数据", singer: "甲", source: "wy", interval: "00:12",
+                                 meta: .init(songId: "0007", albumName: "专辑", albumId: "9", qualitys: [.init(type: "flac")],
+                                             _qualitys: ["flac": .init(size: "10M")], picUrl: "https://p1.music.126.net/cover.jpg"))
+        let localRich = Track(source: "wy", sourceId: "0007", title: "本机标题", artist: "本机歌手", seconds: 12, sourceData: richInfo)
+        let remoteSimple = try WebDAVBackup.decode(Data(#"{"version":1,"musicSheets":[{"id":"favorite","title":"默认收藏","musicList":[{"platform":"wy","id":"wy@0007","title":"远端标题","artist":"远端歌手"}]}]}"#.utf8))
+        let mergedRich = try WebDAVLocalState(playlists: [], favorites: [localRich], stations: []).importing(remoteSimple, replacing: false)
+        precondition(mergedRich.favorites.count == 1 && mergedRich.favorites[0].sourceData == richInfo
+                     && mergedRich.favorites[0].title == "本机标题" && mergedRich.favorites[0].backupOrigin?.id == "wy@0007")
+        let mergedFill = try WebDAVLocalState(playlists: [], favorites: [Track(source: "wy", sourceId: "0007", title: "本机标题", artist: "本机歌手", seconds: 12, sourceData: nil)], stations: []).importing(remoteSimple, replacing: false)
+        precondition(mergedFill.favorites[0].sourceData?.songmid == "0007" && mergedFill.favorites[0].sourceData?.source == "wy"
+                     && mergedFill.favorites[0].title == "本机标题")
         try await dav.write(encoded, replacing: file)
         let empty = try client("empty")
         let absent = try await empty.read(); precondition(absent == nil)

@@ -130,8 +130,8 @@ enum WebDAVCompanion {
     }
     private static func playlist(_ row: Row) -> Entry? {
         let source = trim(row["sourceId"] as? String ?? ""), id = trim(row["playlistId"] as? String ?? "")
-        let name = trim(row["name"] as? String ?? ""), subtitle = take(trim(row["subtitle"] as? String ?? ""), 120)
-        guard ["wy", "tx", "kg", "kw"].contains(source), !id.isEmpty, !name.isEmpty else { return nil }
+        let name = take(trim(row["name"] as? String ?? ""), 160), subtitle = take(trim(row["subtitle"] as? String ?? ""), 120)
+        guard ["wy", "tx", "kg", "kw"].contains(source), !id.isEmpty, id.utf16.count <= 256, !name.isEmpty else { return nil }
         let cover = (row["coverUrl"] as? String).map(trim).flatMap { $0.hasPrefix("https://") && $0.utf16.count <= 2048 ? $0 : nil }
         let count = integer(row["songCount"]).flatMap { $0 > 0 && $0 <= Int64(Int32.max) ? $0 : nil }
         let time = max(0, integer(row["bookmarkedAt"]) ?? 0)
@@ -166,7 +166,7 @@ enum WebDAVCompanion {
         guard let raw else { return nil }
         let value = trim(raw)
         guard value.utf16.count <= 2048, let url = URL(string: value),
-              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host?.isEmpty == false,
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.fragment == nil,
               !value.contains(where: { $0.isWhitespace }) else { return nil }
         let sensitive = Set(["token", "access_token", "authorization", "auth", "password", "passwd", "secret", "key", "apikey", "api_key", "sig", "signature"])

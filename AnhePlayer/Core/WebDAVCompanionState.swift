@@ -106,7 +106,7 @@ extension WebDAVCompanion {
                     : merge(local: local[section] ?? [], remote: parsed.entries, base: nil)
                 try validateCount(result.entries, section: section)
                 targets[section] = result.entries
-                summary.record(section, count: parsed.entries.count)
+                summary.record(section, count: result.entries.count)
                 summary.conflicts += result.conflicts; summary.skipped += parsed.passthrough.count
             }
         }

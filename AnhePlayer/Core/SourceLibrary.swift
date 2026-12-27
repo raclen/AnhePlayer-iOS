@@ -71,7 +71,11 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
         let log: String
         let updateURL: URL?
         var id: UUID { sourceID }
-        var fingerprint: String { "\(log)\n\(updateURL?.absoluteString ?? "")" }
+        // 仅持久化摘要，避免更新日志或带查询参数的更新链接原样落入偏好设置。
+        var fingerprint: String {
+            let raw = "\(log)\n\(updateURL?.absoluteString ?? "")"
+            return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
     }
 
     struct SourceSummary: Identifiable {

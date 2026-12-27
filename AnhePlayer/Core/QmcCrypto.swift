@@ -661,7 +661,19 @@ final class QmcMemoryKeyStore: @unchecked Sendable {
     }
 
     private static func cacheKey(for rawUrl: String) -> String {
-        QmcFormatDetector.extractStreamMetadata(rawUrl: rawUrl).normalizedUrl
+        let normalized = QmcFormatDetector.extractStreamMetadata(rawUrl: rawUrl).normalizedUrl
+        // 缓存键不保留 ekey/key/ek 原文；真实播放地址仍由调用方原样持有。
+        guard var parts = URLComponents(string: normalized), let query = parts.percentEncodedQuery, !query.isEmpty else { return normalized }
+        var removed = false
+        let kept = query.split(separator: "&", omittingEmptySubsequences: false).filter { pair in
+            let rawName = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            let name = (rawName.removingPercentEncoding ?? rawName).lowercased()
+            if ["ekey", "key", "ek"].contains(name) { removed = true; return false }
+            return true
+        }
+        guard removed else { return normalized }
+        parts.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
+        return parts.url?.absoluteString ?? normalized
     }
 }
 

@@ -107,7 +107,8 @@ struct PlayerBar: View {
     let open: () -> Void
 
     var body: some View {
-        PlaybackCoverReader(track: track, entryID: player.currentEntry?.id) { cover, _ in
+        PlaybackCoverReader(track: track, entryID: player.currentEntry?.id,
+                            catalogArtwork: !player.offlineOnly) { cover, _ in
             bar(cover?.image)
         }
     }
@@ -1155,14 +1156,14 @@ private struct PlaybackCoverReader<Content: View>: View {
             .task(id: active ? request : nil) {
                 guard active, !Task.isCancelled, result?.request != request else { return }
                 result = nil
-                // 迷你栏只使用本地或已下载封面；歌词页不主动补取封面。
+                // 未开启目录封面或联网读取时，只使用本地或已下载封面；不发起跨平台匹配。
                 guard !track.isRadio else { return }
                 let data: Data?
                 if track.isLocal || key.downloaded || allowsNetwork {
                     let presentation = PlaybackSongPresentation(local: localMusic.files, downloads: downloads.files)
                     data = try? await presentation.artwork(for: track, offlineOnly: key.offlineOnly, autoMatch: autoMatch, selected: selected)
                 } else if let url = request.catalogURL {
-                    // 搜索和在线队列只读当前目录携带的封面，不额外查询歌曲资料或跨平台匹配。
+                    // 搜索、在线队列和迷你栏只读当前目录携带的封面，不额外查询歌曲资料或跨平台匹配。
                     data = try? await CatalogThumbnail.transport.read(URLRequest(url: url, timeoutInterval: 12), image: true,
                                                                        failure: "无法读取目录封面。")
                 } else {

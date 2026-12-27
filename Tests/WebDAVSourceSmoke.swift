@@ -58,6 +58,18 @@ enum WebDAVSourceSmoke {
         await source.select(secondID)
         do { _ = try await inFlight.value; preconditionFailure("异步验证期间手动换源必须优先") } catch { }
         precondition(source.activeID == secondID)
+        let suite = "WebDAVSourceSmoke-\(UUID().uuidString)"
+        guard let preferences = UserDefaults(suiteName: suite) else { preconditionFailure("无法创建隔离偏好设置") }
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let alerts = SourceLibrary(storageURL: folder.appendingPathComponent("alerts.json"), bridgeURL: bridge, preferences: preferences)
+        let alert = SourceLibrary.UpdateAlert(sourceID: UUID(), sourceName: "测试音源", currentVersion: "1",
+            log: "更新说明 https://play.invalid/song?sig=SECRET_PLAY_TOKEN",
+            updateURL: URL(string: "https://example.invalid/source.js?token=SECRET_UPDATE_TOKEN")!)
+        precondition(alert.fingerprint.count == 64 && !alert.fingerprint.contains("SECRET") && !alert.fingerprint.contains("https"))
+        alerts.setUpdateAlertDismissed(alert, dismissed: true)
+        precondition(alerts.isUpdateAlertDismissed(alert))
+        let stored = preferences.dictionary(forKey: "dismissed-source-update-alerts") as? [String: String] ?? [:]
+        precondition(stored.values.contains(alert.fingerprint) && !stored.values.contains { $0.contains("SECRET") || $0.contains("http") })
         print("WebDAV 音源：隔离验证、不自动启用、保留默认与 ID、手动换源优先、失败不部分保存：通过")
     }
 }

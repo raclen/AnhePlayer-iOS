@@ -66,9 +66,14 @@ struct WebDAVLocalState: Equatable {
     private static func mergeTracks(_ existing: [Track], with incoming: [Track]) -> [Track] {
         let remoteOrigins = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return unique(existing.map { track in
-            guard let original = remoteOrigins[track.id]?.backupOrigin else { return track }
+            guard let remote = remoteOrigins[track.id] else { return track }
+            // 保留本机曲目的 source/sourceId 与已有完整元数据，只补齐缺失的 sourceData，并跟随远端原始字段。
+            if track.sourceData == nil, let sourceData = remote.sourceData {
+                return Track(source: track.source, sourceId: track.sourceId, title: track.title, artist: track.artist,
+                             seconds: track.seconds, sourceData: sourceData, backupOrigin: remote.backupOrigin)
+            }
             var updated = track
-            updated.backupOrigin = original
+            updated.backupOrigin = remote.backupOrigin
             return updated
         } + incoming, by: \.id)
     }

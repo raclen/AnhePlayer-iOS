@@ -13,6 +13,13 @@ struct WebDAVBackup {
     struct Sheet {
         let id, title: String
         var rows: [Row]
+        // 保留其他端写入的未知字段，避免本机回写时丢失。
+        var extra: Row
+
+        init(id: String, title: String, rows: [Row], extra: Row = [:]) {
+            self.id = id; self.title = title; self.rows = rows; self.extra = extra
+        }
+
         var isSpecial: Bool { id == WebDAVBackup.favoritesID || id == WebDAVBackup.radioID }
     }
 
@@ -24,6 +31,11 @@ struct WebDAVBackup {
 
     let date: Date?
     var sheets: [Sheet]
+    var extra: Row
+
+    init(date: Date?, sheets: [Sheet], extra: Row = [:]) {
+        self.date = date; self.sheets = sheets; self.extra = extra
+    }
 
     static func decode(_ input: Data) throws -> WebDAVBackup {
         guard input.count <= byteLimit else { throw tooLarge }
@@ -39,19 +51,28 @@ struct WebDAVBackup {
             remaining -= rows.count
             guard remaining >= 0 else { throw tooLarge }
             let folded = id.lowercased()
-            return Sheet(id: [favoritesID, radioID].contains(folded) ? folded : id, title: title, rows: rows)
+            var extra = sheet
+            for key in ["id", "title", "musicList"] { extra.removeValue(forKey: key) }
+            return Sheet(id: [favoritesID, radioID].contains(folded) ? folded : id, title: title, rows: rows, extra: extra)
         }
         let time = identifier(root["createdAt"]).flatMap(Int64.init)
         let date = time.flatMap { $0 > 0 && $0 < 10_000_000_000_000 ? Date(timeIntervalSince1970: Double($0) / 1000) : nil }
-        return .init(date: date, sheets: sheets)
+        var extra = root
+        for key in ["version", "createdAt", "musicSheets"] { extra.removeValue(forKey: key) }
+        return .init(date: date, sheets: sheets, extra: extra)
     }
 
     func encode() throws -> Data {
         guard sheets.count <= 500, sheets.reduce(0, { $0 + $1.rows.count }) <= 50_000 else { throw Self.tooLarge }
-        let data = try JSONSerialization.data(withJSONObject: [
-            "version": 1, "createdAt": Int64((date ?? .now).timeIntervalSince1970 * 1000),
-            "musicSheets": sheets.map { ["id": $0.id, "title": $0.title, "musicList": $0.rows] }
-        ], options: [.sortedKeys, .withoutEscapingSlashes])
+        var root = extra
+        root["version"] = 1
+        root["createdAt"] = Int64((date ?? .now).timeIntervalSince1970 * 1000)
+        root["musicSheets"] = sheets.map { sheet -> Row in
+            var object = sheet.extra
+            object["id"] = sheet.id; object["title"] = sheet.title; object["musicList"] = sheet.rows
+            return object
+        }
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
         guard data.count <= Self.byteLimit else { throw Self.tooLarge }
         return data
     }
@@ -78,7 +99,7 @@ struct WebDAVBackup {
                 changed = true
             }
         }
-        return (Self(date: changed ? .now : date, sheets: combined.sheets), changed)
+        return (Self(date: changed ? .now : date, sheets: combined.sheets, extra: combined.extra), changed)
     }
 
     var preview: Preview {
@@ -117,25 +138,53 @@ struct WebDAVBackup {
         guard !title.isEmpty else { return nil }
         let singer = text(row["artist"] ?? row["singer"], limit: 500)
         let meta = row["meta"] as? Row ?? [:]
+        let raw = row["raw"] as? Row ?? [:]
         let seconds = duration(row)
-        let songmid = platform == .kugou ? (digits(row["songmid"] ?? meta["songId"]) ?? id) : id
-        let cover = coverURL(row["artwork"] ?? row["img"] ?? row["picUrl"] ?? meta["picUrl"], for: platform)
+        let songmid: String
+        switch platform {
+        case .kugou: songmid = digits(row["songmid"] ?? meta["songId"]) ?? id
+        case .kuwo:
+            let rawMid = identifier(row["songmid"]) ?? identifier(meta["songId"])
+            songmid = rawMid.flatMap { trackID($0, for: platform) } ?? id
+        case .netease, .qq, .qishui: songmid = id
+        }
+        let cover = [row["artwork"], row["img"], row["picUrl"], row["coverImg"], meta["picUrl"], meta["img"]]
+            .compactMap { coverURL($0, for: platform) }.first
         var details = MusicInfo.LXFileFields()
         if platform == .qq {
-            details.numericSongID = digits(row["songId"] ?? meta["numericSongID"])
-            details.strMediaMid = qqID(row["strMediaMid"] ?? meta["strMediaMid"])
-            details.albumMid = qqID(row["albumMid"] ?? meta["albumMid"])
-        } else if platform == .kugou { details.albumAudioId = digits(row["albumAudioId"] ?? meta["albumAudioId"]) }
+            let numericFallback = candidateID(row).flatMap { candidate -> String? in
+                guard let numeric = digits(candidate), numeric != songmid else { return nil }
+                return numeric
+            }
+            details.numericSongID = digits(row["songId"]) ?? digits(row["songid"])
+                ?? digits(meta["numericSongID"]) ?? digits(meta["id"])
+                ?? digits(raw["songid"]) ?? digits(raw["id"]) ?? numericFallback
+            details.strMediaMid = qqID(row["strMediaMid"]) ?? qqID(row["mediaMid"]) ?? qqID(row["media_mid"])
+                ?? qqID(meta["strMediaMid"]) ?? qqID(meta["mediaMid"]) ?? qqID(meta["media_mid"])
+                ?? qqID(raw["strMediaMid"]) ?? qqID(raw["media_mid"])
+            details.albumMid = qqID(row["albumMid"]) ?? qqID(row["albummid"])
+                ?? qqID(meta["albumMid"]) ?? qqID(meta["albummid"])
+                ?? qqID(raw["albumMid"]) ?? qqID(raw["albummid"])
+        } else if platform == .kugou {
+            details.albumAudioId = digits(row["albumAudioId"]) ?? digits(row["album_audio_id"])
+                ?? digits(meta["albumAudioId"]) ?? digits(meta["album_audio_id"])
+                ?? digits(raw["albumAudioId"]) ?? digits(raw["album_audio_id"]) ?? digits(raw["audio_id"])
+        }
+        let qishuiVid = [row["vid"], meta["vid"], raw["vid"]].compactMap { $0 as? String }
+            .first { !$0.isEmpty && $0.utf16.count <= 512 }
         let mappings = qualityMap(meta["_qualitys"] ?? row["_types"], list: meta["qualitys"] ?? row["types"], platform: platform)
+        // 旧备份只有单档无详情 128k 时，它只是未知音质占位，不能限制后续音源请求高音质。
+        let syntheticQuality = mappings.count == 1 && mappings["128k"]?.size == nil && mappings["128k"]?.hash == nil
         let info = MusicInfo(id: "\(source)_\(id)", songmid: songmid, name: title, singer: singer, source: source,
                              interval: String(format: "%02d:%02d", seconds / 60, seconds % 60),
                              musicId: platform == .netease ? id : nil,
                              meta: .init(songId: songmid, albumName: text(row["album"] ?? row["albumName"] ?? meta["albumName"], limit: 500),
                                          albumId: digits(row["albumId"] ?? meta["albumId"]),
                                          qualitys: mappings.keys.sorted().map { .init(type: $0, size: mappings[$0]?.size, hash: mappings[$0]?.hash) },
-                                         _qualitys: mappings, picUrl: cover), mid: platform == .qq ? id : nil,
+                                         _qualitys: mappings, picUrl: cover,
+                                         downloadQualitySynthetic: syntheticQuality ? true : nil), mid: platform == .qq ? id : nil,
                              hash: platform == .kugou ? id : nil,
-                             qishui: platform == .qishui ? .init(artists: [], duration: seconds > 0 ? Double(seconds) : nil) : nil,
+                             qishui: platform == .qishui ? .init(artists: [], duration: seconds > 0 ? Double(seconds) : nil, vid: qishuiVid) : nil,
                              lxFile: details)
         return .init(source: source, sourceId: id, title: title, artist: singer, seconds: seconds, sourceData: info,
                      backupOrigin: original.platform == source && original.id == id ? nil : original)
@@ -146,17 +195,25 @@ struct WebDAVBackup {
         let info = track.sourceData
         var row: Row = ["platform": track.source, "id": id, "title": track.title, "artist": track.artist,
                         "duration": track.seconds, "album": info?.meta.albumName ?? "", "songmid": info?.songmid ?? id]
-        if let original = track.backupOrigin,
-           let restored = origin(["platform": original.platform, "id": original.id, "source": track.source]),
-           restored.0 == platform, restored.1 == id {
-            row["platform"] = original.platform; row["id"] = original.id
-            if alias(original.platform) == nil { row["source"] = track.source }
+        if let original = track.backupOrigin {
+            var probe: Row = ["platform": original.platform, "id": original.id, "source": track.source]
+            switch platform {
+            case .qq: probe["songmid"] = id
+            case .kugou: probe["hash"] = id
+            case .kuwo: probe["rid"] = id
+            default: break
+            }
+            if let restored = origin(probe), restored.0 == platform, restored.1 == id {
+                row["platform"] = original.platform; row["id"] = original.id
+                if alias(original.platform) == nil { row["source"] = track.source }
+            }
         }
         row["artwork"] = coverURL(info?.meta.picUrl, for: platform)
         row["albumId"] = info?.meta.albumId
         row["hash"] = info?.hash; row["mid"] = info?.mid; row["musicId"] = info?.musicId
         row["songId"] = info?.lxFile?.numericSongID; row["strMediaMid"] = info?.lxFile?.strMediaMid
         row["albumMid"] = info?.lxFile?.albumMid; row["albumAudioId"] = info?.lxFile?.albumAudioId
+        row["vid"] = info?.qishui?.vid
         row["types"] = info?.meta.qualitys.map { entry -> Row in
             var item: Row = ["type": entry.type]; item["size"] = entry.size; item["hash"] = entry.hash; return item
         }
@@ -235,15 +292,50 @@ struct WebDAVBackup {
         let declared = [alias(rawPlatform), prefixCode, alias(source)].compactMap { $0 }
         let candidate = prefixCode != nil ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : rawID
         guard Set(declared).count == 1, let code = declared.first, let platform = MusicPlatform(rawValue: code),
-              let id = trackID(candidate, for: platform) else { return nil }
+              let id = canonicalID(candidate, for: platform, row: row) else { return nil }
         return (platform, id, .init(platform: rawPlatform.isEmpty ? (prefix.isEmpty ? code : prefix) : rawPlatform, id: rawID))
+    }
+
+    private static func canonicalID(_ candidate: String, for platform: MusicPlatform, row: Row) -> String? {
+        let meta = row["meta"] as? Row ?? [:]
+        let raw = row["raw"] as? Row ?? [:]
+        switch platform {
+        case .qq:
+            // 兼容 MusicFree 的数值 id + songmid/meta.songId 组合，导出时仍按 backupOrigin 保留原始字段。
+            let songmid = qqID(row["songmid"]) ?? qqID(row["mid"])
+                ?? qqID(meta["songId"]) ?? qqID(meta["mid"])
+                ?? qqID(raw["songmid"]) ?? qqID(raw["mid"]) ?? qqID(raw["songId"])
+            return songmid ?? trackID(candidate, for: platform)
+        case .kugou:
+            let hash = [row["hash"], row["HASH"], meta["hash"], raw["hash"], raw["HASH"]]
+                .compactMap { identifier($0) }.first { !$0.isEmpty }
+            if let hash, hash.lowercased().hasPrefix("kgc_") { return nil }
+            return trackID(hash ?? candidate, for: platform) ?? trackID(candidate, for: platform)
+        case .kuwo:
+            let rid = identifier(row["rid"]).flatMap { trackID($0, for: platform) }
+                ?? identifier(meta["rid"]).flatMap { trackID($0, for: platform) }
+                ?? identifier(raw["rid"]).flatMap { trackID($0, for: platform) }
+            return rid ?? trackID(candidate, for: platform)
+        case .netease, .qishui:
+            return trackID(candidate, for: platform)
+        }
+    }
+
+    private static func candidateID(_ row: Row) -> String? {
+        guard let rawID = safeKey(row["id"]) else { return nil }
+        let parts = rawID.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, alias(String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)) != nil else { return rawID }
+        return String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func trackID(_ id: String, for platform: MusicPlatform) -> String? {
         switch platform {
         case .netease, .qishui: return digits(id)
         case .kuwo: return digits(id.lowercased().hasPrefix("music_") ? String(id.dropFirst(6)) : id)
-        case .kugou: return KugouKuwoCatalog.isHash(id) ? id.lowercased() : nil
+        case .kugou:
+            let lower = id.lowercased()
+            guard !id.isEmpty, !lower.hasPrefix("kgc_") else { return nil }
+            return KugouKuwoCatalog.isHash(id) ? lower : id
         case .qq: return qqID(id)
         }
     }
@@ -263,7 +355,9 @@ struct WebDAVBackup {
     }
 
     private static func coverURL(_ value: Any?, for platform: MusicPlatform) -> String? {
-        guard let raw = value as? String, raw.utf8.count <= 1024, var parts = URLComponents(string: raw),
+        guard let value = value as? String, value.utf8.count <= 1024 else { return nil }
+        let raw = value.hasPrefix("//") ? "https:\(value)" : value
+        guard var parts = URLComponents(string: raw),
               ["http", "https"].contains(parts.scheme?.lowercased() ?? ""), parts.user == nil, parts.password == nil,
               parts.port == nil, parts.query == nil, parts.fragment == nil else { return nil }
         parts.scheme = "https"

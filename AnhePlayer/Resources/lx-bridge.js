@@ -17,22 +17,32 @@
     // 先尝试偏好和更低的音质。只有没有可降级的共同项时，才选择最接近的更高音质。
     return order.find(quality => available.includes(quality))
   }
-  function downloadOptions(musicInfo, qualities) {
+  function qualityEntries(musicInfo) {
     const entries = new Map()
-    for (const row of musicInfo.meta.qualitys) {
-      if (typeof row.type === 'string') entries.set(row.type, { ...row })
+    const meta = musicInfo?.meta ?? {}
+    for (const row of Array.isArray(meta.qualitys) ? meta.qualitys : []) {
+      if (typeof row?.type === 'string') entries.set(row.type, { ...row })
     }
-    for (const [type, row] of Object.entries(musicInfo.meta._qualitys)) {
+    for (const [type, row] of Object.entries(meta._qualitys ?? {})) {
       entries.set(type, { ...entries.get(type), ...row })
     }
-    const detailed = row => ['size', 'hash'].some(key => typeof row?.[key] === 'string' && row[key].trim())
+    return entries
+  }
+  const detailedQuality = row => ['size', 'hash'].some(key => typeof row?.[key] === 'string' && row[key].trim())
+  function isSyntheticQuality(musicInfo) {
+    if (musicInfo?.meta?.downloadQualitySynthetic !== true) return false
+    const entries = qualityEntries(musicInfo)
+    return entries.size === 1 && entries.has('128k') && !detailedQuality(entries.get('128k'))
+  }
+  function downloadOptions(musicInfo, qualities) {
+    const entries = qualityEntries(musicInfo)
     // 只有目录适配器明确标记的合成占位才可解除；旧记录或真实声明继续严格取交集。
-    if (musicInfo.meta.downloadQualitySynthetic === true && entries.size === 1 && entries.has('128k') && !detailed(entries.get('128k'))) entries.clear()
+    if (isSyntheticQuality(musicInfo)) entries.clear()
     const common = knownQualities.filter(type => entries.has(type) && (!qualities.length || qualities.includes(type)))
     // 目录已有声明时始终严格取交集；未知档位并不允许绕过已声明的不兼容档位。
     if (entries.size && !common.length) fail('当前歌曲与音源没有共同音质。')
     const selectionKnown = entries.size > 1 || (entries.size === 1 &&
-      ([...entries.keys()][0] !== '128k' || detailed(entries.get('128k'))))
+      ([...entries.keys()][0] !== '128k' || detailedQuality(entries.get('128k'))))
     return { selectionKnown, options: common.map(quality => ({ quality,
       size: typeof entries.get(quality)?.size === 'string' ? entries.get(quality).size.slice(0, 32) : null })) }
   }
@@ -236,6 +246,7 @@
         if (!capabilities || !handler) fail('音源尚未就绪')
         let musicInfo = JSON.parse(json)
         const { source, meta } = musicInfo
+        const syntheticQuality = isSyntheticQuality(musicInfo)
         const preferred = knownQualities.includes(qualityPreference) ? qualityPreference : '320k'
         const qishui = isQishui(source)
         const scriptSource = qishui ? (capabilities.has('qs') ? 'qs' : 'qishui') : source
@@ -268,9 +279,12 @@
             }).filter(row => Object.keys(row).length)
           }
         } else {
-          const available = [...meta.qualitys.map(q => q.type), ...Object.keys(meta._qualitys)]
+          const available = syntheticQuality ? [] : [...meta.qualitys.map(q => q.type), ...Object.keys(meta._qualitys)]
+          const allowed = qualities.length
+            ? (available.length ? qualities.filter(quality => available.includes(quality)) : (syntheticQuality ? qualities : []))
+            : available
           type = download ? downloadType(plan, qualities, preferred, requestedQuality)
-            : matchingQuality(available.filter(q => qualities.length === 0 || qualities.includes(q)), preferred)
+            : matchingQuality(allowed, preferred)
           if (musicInfo.lxFile) {
             const { lxFile, ...common } = musicInfo
             const fields = { albumName: meta.albumName, types: meta.qualitys, _types: meta._qualitys, typeUrl: {} }
@@ -291,7 +305,7 @@
         }
         if (!type) { host.finish(id, false, '当前歌曲与音源没有共同音质。'); return }
         const { downloadQualitySynthetic, ...scriptMeta } = musicInfo.meta
-        if (download && downloadQualitySynthetic === true && !plan.selectionKnown) {
+        if ((download && downloadQualitySynthetic === true && !plan.selectionKnown) || (!download && syntheticQuality)) {
           scriptMeta.qualitys = []; scriptMeta._qualitys = {}
           if (musicInfo.types) musicInfo.types = []
           if (musicInfo._types) musicInfo._types = {}
