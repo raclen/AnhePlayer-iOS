@@ -155,6 +155,7 @@ struct SongListRow: View {
     let track: Track
     var album: String? = nil
     var qualityBadge: LocalSong.QualityBadge? = nil
+    var catalogArtwork = false
     let createPlaylist: (Track) -> Void
     var removeCopy: (() -> Void)? = nil
     var canRemoveCopy = true
@@ -164,7 +165,7 @@ struct SongListRow: View {
         HStack(spacing: 6) {
             Button(action: play) {
                 HStack(spacing: 6) {
-                    trackLabel(track, album: album, qualityBadge: qualityBadge)
+                    trackLabel(track, album: album, catalogArtwork: catalogArtwork, qualityBadge: qualityBadge)
                     if player.current?.id == track.id {
                         Image(systemName: player.wantsPlay ? "speaker.wave.2.fill" : "pause.fill")
                             .font(.caption.weight(.semibold)).foregroundStyle(AnheTheme.accent)
@@ -210,7 +211,7 @@ private struct SongDetailsView: View {
         List {
             Section {
                 HStack(alignment: .top, spacing: 14) {
-                    TrackThumbnail(track: track, edge: 76, radius: AnheShape.small)
+                    TrackThumbnail(track: track, edge: 76, radius: AnheShape.small, catalogArtwork: !player.offlineOnly)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(details.title).font(AnheTypography.title).foregroundStyle(AnheTheme.text)
                             .accessibilityAddTraits(.isHeader)

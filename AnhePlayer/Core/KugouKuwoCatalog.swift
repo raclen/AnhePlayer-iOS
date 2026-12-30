@@ -132,7 +132,7 @@ enum KugouKuwoCatalog {
             artist = MusicText.display(text(row, "ARTIST", "artist") ?? "")
             album = MusicText.display(text(row, "ALBUM", "album") ?? "")
             albumID = text(row, "ALBUMID", "albumid", "albumId")
-            cover = text(row, "albumpic", "pic").flatMap { coverURL($0, platform: .kuwo) }
+            cover = firstCover(row, keys: ["albumpic", "pic"], platform: .kuwo)
                 ?? kuwoCover(path: text(row, "web_albumpic_short"), type: "albumcover")
                 ?? text(row, "hts_MVPIC").flatMap { coverURL($0, platform: .kuwo) }
                 ?? kuwoCover(path: text(row, "web_artistpic_short"), type: "starheads")
@@ -150,8 +150,8 @@ enum KugouKuwoCatalog {
             artist = MusicText.display(text(row, "singername", "author_name") ?? (authors.isEmpty ? fallbackArtist : authors))
             album = MusicText.display(text(row, "album_name", "albumname", "remark") ?? "")
             albumID = text(row, "album_id")
-            cover = (text(row, "image", "album_sizable_cover", "imgurl", "img") ?? (row["trans_param"] as? Object).flatMap { text($0, "union_cover") })
-                .flatMap { coverURL($0, platform: .kugou) }
+            cover = firstCover(row, keys: ["image", "album_sizable_cover", "imgurl", "img"], platform: .kugou)
+                ?? (row["trans_param"] as? Object).flatMap { firstCover($0, keys: ["union_cover"], platform: .kugou) }
             seconds = text(row, "duration").flatMap { Int($0) } ?? 0
             qualities = [.init(type: "128k")]
         } else { return nil }
@@ -187,6 +187,10 @@ enum KugouKuwoCatalog {
             found[key] = .init(type: key, size: fields["size"])
         }
         return found.isEmpty ? [.init(type: "128k")] : ["128k", "320k", "flac", "flac24bit"].compactMap { found[$0] }
+    }
+
+    private static func firstCover(_ row: Object, keys: [String], platform: MusicPlatform) -> URL? {
+        keys.lazy.compactMap { text(row, $0).flatMap { coverURL($0, platform: platform) } }.first
     }
 
     private static func kuwoCover(path: String?, type: String) -> URL? {

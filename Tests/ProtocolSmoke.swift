@@ -130,7 +130,7 @@ private final class FixtureProtocol: URLProtocol {
             let content = Data("\u{FEFF}[00:02.50]现场歌词".utf8).base64EncodedString()
             fixture = (200, "application/json", Data(#"{"status":200,"content":"\#(content)"}"#.utf8))
         case ("music.163.com", "GET", "/api/v6/playlist/detail") where query?.contains(URLQueryItem(name: "id", value: "713")) == true:
-            fixture = (200, "application/json", Data(#"{"code":200,"playlist":{"name":"公开歌单","trackCount":4,"trackIds":[{"id":"002"},{"id":9007199254740993},{"id":"002"},{"id":3}],"tracks":[{"id":9007199254740993,"name":"已有详情","ar":[{"name":"甲"}],"dt":12000}]}}"#.utf8))
+            fixture = (200, "application/json", Data(#"{"code":200,"playlist":{"name":"公开歌单","trackCount":4,"trackIds":[{"id":"002"},{"id":9007199254740993},{"id":"002"},{"id":3}],"tracks":[{"id":9007199254740993,"name":"已有详情","ar":[{"name":"甲"}],"al":{"picUrl":"http://p1.music.126.net/embedded.jpg"},"dt":12000}]}}"#.utf8))
         case ("music.163.com", "GET", "/api/toplist/detail") where query == nil && request.value(forHTTPHeaderField: "Referer") == "https://music.163.com/":
             fixture = (200, "application/json", Data(#"{"code":200,"list":[{"id":713,"name":"网易云榜单","coverImgUrl":"http://p1.music.126.net/a.jpg","tracks":[{"first":"示例","second":"甲"}]},{"id":"713","name":"重复"},{"id":true,"name":"无效"}]}"#.utf8))
         case ("c.y.qq.com", "GET", "/v8/fcg-bin/fcg_myqq_toplist.fcg") where query?.contains(.init(name: "format", value: "json")) == true:
@@ -142,7 +142,7 @@ private final class FixtureProtocol: URLProtocol {
             let offset = query?.first(where: { $0.name == "song_begin" })?.value
             switch (id, offset) {
             case ("4", "0"):
-                fixture = (200, "application/json", Data(#"{"code":0,"song_begin":0,"topinfo":{"topID":"4"},"total_song_num":52,"songlist":[{"data":{"songmid":"Ab1","songname":"第一曲"}},null,{"data":{"songmid":"Ab2","songname":"第二曲"}}]}"#.utf8))
+                fixture = (200, "application/json", Data(#"{"code":0,"song_begin":0,"topinfo":{"topID":"4"},"total_song_num":52,"songlist":[{"data":{"songmid":"Ab1","songname":"第一曲","albummid":"AbAlbum1"}},null,{"data":{"songmid":"Ab2","songname":"第二曲"}}]}"#.utf8))
             case ("4", "50"):
                 fixture = (200, "application/json", Data(#"{"code":0,"song_begin":50,"topinfo":{"topID":4},"total_song_num":52,"songlist":[{"data":{"songmid":"Ab2","songname":"重复"}},{"data":{"songmid":"Ab3","songname":"第三曲","singer":[{"name":"乙"}]}}]}"#.utf8))
             case ("5", "0"):
@@ -160,7 +160,7 @@ private final class FixtureProtocol: URLProtocol {
             }
             let rows = (1...50).map { value in
                 let hash = String(format: "%032x", (number - 1) * 50 + value)
-                return #"{"hash":"\#(hash)","songname":"榜单第 \#(number) 页","authors":[{"author_name":"甲"}],"duration":20}"#
+                return #"{"hash":"\#(hash)","songname":"榜单第 \#(number) 页","authors":[{"author_name":"甲"}],"duration":20,"image":"https://imge.kugou.com.invalid/bad.jpg","album_sizable_cover":"http://imge.kugou.com/stdmusic/{size}/rank-track.jpg"}"#
             }.joined(separator: ",")
             fixture = (200, "application/json", Data(#"{"status":1,"errcode":0,"data":{"total":500,"info":[\#(rows)]}}"#.utf8))
         case ("mobiles.kugou.com", "GET", "/api/v3/rank/song") where query?.contains(.init(name: "rankid", value: "6")) == true:
@@ -192,7 +192,7 @@ private final class FixtureProtocol: URLProtocol {
                 && query?.contains(URLQueryItem(name: "type", value: "1000")) == true:
             fixture = (200, "application/json", Data(#"{"code":200,"result":{"playlistCount":1,"playlists":[{"id":713,"name":"测试 &amp; 歌单","creator":{"nickname":"甲"},"trackCount":4}]}}"#.utf8))
         case ("music.163.com", "GET", "/api/song/detail/") where query?.contains(URLQueryItem(name: "ids", value: #"["002","3"]"#)) == true:
-            fixture = (200, "application/json", Data(#"{"code":200,"songs":[{"id":"002","name":"补全曲目","artists":[{"name":"乙"}],"duration":23000}]}"#.utf8))
+            fixture = (200, "application/json", Data(#"{"code":200,"songs":[{"id":"002","name":"补全曲目","artists":[{"name":"乙"}],"album":{"picUrl":"https://p1.music.126.net/completed.jpg"},"duration":23000}]}"#.utf8))
         case ("c.y.qq.com", "GET", "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg")
             where query?.contains(URLQueryItem(name: "disstid", value: "713")) == true
                 && query?.contains(URLQueryItem(name: "song_num", value: "30")) == true:
@@ -382,6 +382,9 @@ private final class OfflinePresentationFixture: URLProtocol {
         case ("music.163.com", "/api/song/detail/"):
             let image = query?.contains(.init(name: "ids", value: "[9007199254740993]")) == true ? "restricted" : "cover"
             data = Data(#"{"code":200,"songs":[{"album":{"picUrl":"https://p1.music.126.net/\#(image).png"}}]}"#.utf8)
+        case ("p1.music.126.net", "/invalid.png"):
+            headers["Content-Type"] = "image/png"
+            data = Data("不是图片".utf8)
         case ("p1.music.126.net", "/cover.png"), ("p1.music.126.net", "/restricted.png"):
             headers["Content-Type"] = "image/png"
             if url.path == "/restricted.png" { headers["Cache-Control"] = "no-store" }
@@ -724,6 +727,18 @@ enum ProtocolSmoke {
         precondition(systemCover?.width == 640 && systemCover?.height == 640 && absentSystemCover == nil)
         let online = try await localPresentation.lyrics(for: first, offlineOnly: false, using: .init(session: presentationSession))
         precondition(!online.isOffline && online.lyrics == timed)
+        let missingArtwork = Track(source: "wy", sourceId: "881", title: "缺封面", artist: "甲", seconds: 20, sourceData: nil)
+        let brokenArtwork = NeteaseCatalog.track(from: ["id": "882", "name": "坏封面",
+            "al": ["picUrl": "https://p1.music.126.net/invalid.png"]])!
+        let untrustedArtwork = NeteaseCatalog.track(from: ["id": "883", "name": "非允许图片地址",
+            "album": ["picUrl": "https://p1.music.126.net.invalid/cover.png"]])!
+        precondition(untrustedArtwork.sourceData?.meta.picUrl == nil)
+        let imageTransport = SongPresentationTransport(session: presentationSession)
+        for track in [missingArtwork, brokenArtwork] {
+            let offlineCover = try await localPresentation.artwork(for: track, offlineOnly: true, using: imageTransport)
+            let onlineCover = try await localPresentation.artwork(for: track, offlineOnly: false, using: imageTransport)
+            precondition(offlineCover == nil && onlineCover.flatMap { SongArtworkImage.thumbnail($0) } != nil)
+        }
         let sample = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("AnhePlayer/Resources/dawn.m4a")
         let importReport = try await local.importFiles([sample])
         let imported = importReport.added[0]
@@ -1506,11 +1521,13 @@ enum ProtocolSmoke {
         let names = Set((parts.queryItems ?? []).map(\.name))
         precondition(names == ["data", "time", "appId", "sign"] && request.value(forHTTPHeaderField: "Cookie") == nil)
         let item = PublicCharts.Item(platform: .kuwo, sourceID: "501", title: "酷我测试榜", subtitle: "", artwork: nil)
-        let rows: [Any] = [NSNull(), ["id": "9007199254740993", "name": "曲目甲", "artist": "作者", "duration": "215"],
+        let rows: [Any] = [NSNull(), ["id": "9007199254740993", "name": "曲目甲", "artist": "作者", "duration": "215",
+                                    "albumpic": "invalid.jpg", "pic": "//img1.kuwo.cn/star/albumcover/track.jpg"],
                            ["id": "9007199254740993", "name": "重复曲目"]]
         let page = try KuwoPublicDiscovery.chartPage(rows, total: 120, item: item, offset: 50)
         precondition(page.tracks.map(\.sourceId) == ["9007199254740993"] && page.tracks.first?.source == "kw")
         precondition(page.tracks.first?.seconds == 215 && page.metadata.ranks["kw_9007199254740993"] == 52 && page.nextOffset == 100)
+        precondition(SongArtwork.catalogURL(for: page.tracks[0])?.absoluteString == "https://img1.kuwo.cn/star/albumcover/track.jpg")
         let categories = try KuwoPublicDiscovery.categoryGroups(["data": [["name": "语种", "data": [
             ["id": "00501", "name": "华语", "digest": "10000"], ["id": "502", "name": "不支持的类型", "digest": "1"]
         ]]]])
@@ -1543,9 +1560,14 @@ enum ProtocolSmoke {
         let txPage = try await PublicCharts.browse(tx[0], offset: 50, using: session)
         precondition(txPage.nextOffset == nil && txPage.tracks.map(\.id) == ["tx_Ab2", "tx_Ab3"])
         precondition(wySongs.tracks.map(\.sourceId) == ["002", "9007199254740993"] && wySongs.tracks.allSatisfy { $0.source == "wy" })
+        precondition(wySongs.tracks.compactMap { SongArtwork.catalogURL(for: $0)?.absoluteString } == [
+            "https://p1.music.126.net/completed.jpg?param=640y640", "https://p1.music.126.net/embedded.jpg?param=640y640"
+        ])
         precondition(txSongs.title == "QQ 榜单" && txSongs.total == 52 && txSongs.tracks.map(\.id) == ["tx_Ab1", "tx_Ab2", "tx_Ab3"])
         precondition(txSongs.tracks.last?.sourceData?.mid == "Ab3" && txSongs.tracks.last?.artist == "乙")
+        precondition(SongArtwork.catalogURL(for: txSongs.tracks[0])?.absoluteString == "https://y.gtimg.cn/music/photo_new/T002R500x500M000AbAlbum1.jpg")
         precondition(kgSongs.total == 500 && kgSongs.tracks.count == 200 && kgSongs.tracks.first?.artist == "甲")
+        precondition(SongArtwork.catalogURL(for: kgSongs.tracks[0])?.absoluteString == "https://imge.kugou.com/stdmusic/480/rank-track.jpg")
         precondition(kgSongs.tracks.last?.sourceId == String(format: "%032x", 200) && kgSongs.tracks.last?.sourceData?.source == "kg")
         let empty = try await PublicCharts.load(.init(platform: .kugou, sourceID: "6", title: "空榜单", subtitle: "", artwork: nil), using: session)
         precondition(empty.total == 0 && empty.tracks.isEmpty)

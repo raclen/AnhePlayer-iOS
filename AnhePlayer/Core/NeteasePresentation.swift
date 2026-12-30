@@ -250,22 +250,27 @@ enum QQPresentation {
 }
 
 enum SongArtwork {
+    static func catalogURL(for track: Track) -> URL? {
+        guard let platform = MusicPlatform(rawValue: track.source), let raw = track.sourceData?.meta.picUrl else { return nil }
+        switch platform {
+        case .netease: return NeteasePresentation.coverURL(raw)
+        case .qq: return QQCatalog.coverURL(raw)
+        case .kuwo, .kugou: return KugouKuwoCatalog.coverURL(raw, platform: platform)
+        case .qishui: return QishuiCatalog.coverURL(raw)
+        }
+    }
+
     static func load(for track: Track, using transport: SongPresentationTransport = .online) async throws -> Data? {
         guard let platform = MusicPlatform(rawValue: track.source) else { return nil }
+        let cover = catalogURL(for: track)
         if platform == .netease {
-            if let text = track.sourceData?.meta.picUrl, let url = NeteasePresentation.coverURL(text) {
+            if let url = cover {
                 if transport.forOfflineStorage { return try await read(url, platform: platform, using: transport) }
-                if let data = try? await read(url, platform: platform, using: transport) { return data }
+                if let data = try? await read(url, platform: platform, using: transport),
+                   SongArtworkImage.source(data, maxDimension: 4096) != nil { return data }
             }
             try Task.checkCancellation()
             return try await NeteasePresentation.artwork(for: track, using: transport)
-        }
-        let cover: URL?
-        switch platform {
-        case .qq: cover = track.sourceData?.meta.picUrl.flatMap(QQCatalog.coverURL)
-        case .kuwo, .kugou: cover = track.sourceData?.meta.picUrl.flatMap { KugouKuwoCatalog.coverURL($0, platform: platform) }
-        case .qishui: cover = track.sourceData?.meta.picUrl.flatMap(QishuiCatalog.coverURL)
-        case .netease: return nil
         }
         if let cover, let data = try? await read(cover, platform: platform, using: transport),
            SongArtworkImage.source(data, maxDimension: 4096) != nil { return data }

@@ -13,6 +13,7 @@ extension EnvironmentValues {
 
 struct DownloadQualityView: View {
     @EnvironmentObject private var downloads: OfflineDownloads
+    @EnvironmentObject private var player: Player
     @Environment(\.dismiss) private var dismiss
     let selection: DownloadQualitySelection
 
@@ -21,7 +22,7 @@ struct DownloadQualityView: View {
             List {
                 Section {
                     HStack(spacing: 12) {
-                        TrackThumbnail(track: selection.track)
+                        TrackThumbnail(track: selection.track, catalogArtwork: !player.offlineOnly)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(selection.track.title).font(AnheTypography.main.weight(.semibold))
                                 .foregroundStyle(AnheTheme.text).lineLimit(2)

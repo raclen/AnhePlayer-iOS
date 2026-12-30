@@ -73,7 +73,9 @@ struct OnlineArtistView: View {
                 Section {
                     ForEach(tracks) { track in
                         if selection.isSelecting {
-                            TrackSelectionRow(track: track, selected: selection.ids.contains(track.id)) { selection.toggle(track.id) }
+                            TrackSelectionRow(track: track, selected: selection.ids.contains(track.id), catalogArtwork: true) {
+                                selection.toggle(track.id)
+                            }
                                 .disabled(selection.isEnqueuing)
                         } else { songRow(track) }
                     }

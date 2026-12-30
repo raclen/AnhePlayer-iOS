@@ -190,13 +190,15 @@ enum NeteaseCatalog {
     static func track(from row: Object) -> Track? {
         guard let id = identifier(row["id"]), let title = row["name"] as? String, !title.isEmpty else { return nil }
         let album = (row["album"] ?? row["al"]) as? Object
+        let artwork = (album?["picUrl"] as? String).flatMap(NeteasePresentation.coverURL)
         let artists = (row["artists"] ?? row["ar"]) as? [Object] ?? []
         let singer = artists.compactMap { $0["name"] as? String }.joined(separator: " / ")
         let seconds = max(0, ((row["duration"] ?? row["dt"]) as? Int ?? 0) / 1000)
         let info = MusicInfo(id: "wy_\(id)", songmid: id, name: title, singer: singer, source: "wy",
                              interval: String(format: "%02d:%02d", seconds / 60, seconds % 60), musicId: id,
                              meta: .init(songId: id, albumName: album?["name"] as? String ?? "", albumId: identifier(album?["id"]),
-                                         qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()], downloadQualitySynthetic: true))
+                                         qualitys: [.init(type: "128k")], _qualitys: ["128k": .init()], picUrl: artwork?.absoluteString,
+                                         downloadQualitySynthetic: true))
         return Track(source: "wy", sourceId: id, title: title, artist: singer, seconds: seconds, sourceData: info)
     }
 }

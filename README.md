@@ -2,11 +2,11 @@
 
 独立的原生 iPhone 客户端，最低 **iOS 16**。支持本地音乐（含 WMA 转码导入）、洛雪音源与 QMC 加密音频流、多平台在线搜索与歌手／歌单／榜单浏览、在线电台、音效、蓝牙／车机歌词，以及与安卓和桌面端互通的 WebDAV 备份与扩展同步。界面与导航结构对齐安卓版与 SaltUI 3.1.0 视觉体系。通过侧载安装，不依赖 App Store、CocoaPods 或第三方 Swift 包。
 
-当前版本：**0.1.40 (build 52)**（以 `AnhePlayer.xcodeproj` 中的 `MARKETING_VERSION` 为准；历史变更见 [CHANGELOG.md](CHANGELOG.md)）。
+当前版本：**0.1.41 (build 53)**（以 `AnhePlayer.xcodeproj` 中的 `MARKETING_VERSION` 为准；历史变更见 [CHANGELOG.md](CHANGELOG.md)）。
 
 ## 从 Windows 装到 iPhone
 
-1. 从 [GitHub Releases](https://github.com/raclen/AnhePlayer-iOS/releases/latest) 的 Assets 下载 `AnhePlayer-iOS-v<版本>-build<构建号>-unsigned.ipa`（例如 `AnhePlayer-iOS-v0.1.40-build52-unsigned.ipa`）。**这是待签名的 IPA，不是 Safari 直装包。**不要选择 `Source code (zip)`、FFmpeg 源码包或 Actions 外层 ZIP，也不要解压或重新打包 IPA。
+1. 从 [GitHub Releases](https://github.com/raclen/AnhePlayer-iOS/releases/latest) 的 Assets 下载 `AnhePlayer-iOS-v<版本>-build<构建号>-unsigned.ipa`（例如 `AnhePlayer-iOS-v0.1.41-build53-unsigned.ipa`）。**这是待签名的 IPA，不是 Safari 直装包。**不要选择 `Source code (zip)`、FFmpeg 源码包或 Actions 外层 ZIP，也不要解压或重新打包 IPA。
 2. 使用 [Sideloadly](https://sideloadly.io/) 的 Windows 版本，按其说明安装相应的 Apple 驱动，通过 USB 连接并信任 iPhone。选择设备和 IPA，在本机用自己的 Apple 账号签名安装。账号不用交给项目、GitHub 或聊天助手。
 3. iOS 提示时，在「设置 → 隐私与安全性 → 开发者模式」启用并重启；如仍提示未受信任，在「设置 → 通用 → VPN 与设备管理」信任自己的开发者身份。免费 Apple 账号的签名通常 **7 天**到期，需刷新签名，不必重新编译。也可使用已配置好的 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入同一个 IPA。
 

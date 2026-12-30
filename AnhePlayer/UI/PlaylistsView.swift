@@ -191,6 +191,7 @@ struct PlaylistImportView: View {
     @State private var idPlatform: PublicPlaylistImport.Platform = .netease
     @State private var target: UUID?
     @State private var previews: [PlaylistImportPreview] = []
+    @State private var previewHasCatalogArtwork = false
     @State private var selectedSheet = 0
     @State private var showFilePicker = false
     @State private var request: Task<Void, Never>?
@@ -287,7 +288,7 @@ struct PlaylistImportView: View {
                                                 .frame(minWidth: 28)
                                                 .accessibilityLabel(metadata.ranks[song.id].map { "第 \($0) 名" } ?? "名次未知")
                                         }
-                                        trackLabel(song)
+                                        trackLabel(song, catalogArtwork: true)
                                         Text(song.seconds > 0 ? String(format: "%d:%02d", song.seconds / 60, song.seconds % 60) : "—")
                                             .font(AnheTypography.badge.monospacedDigit()).foregroundStyle(AnheTheme.subText)
                                             .accessibilityLabel(song.seconds > 0 ? "时长 \(song.seconds / 60) 分 \(song.seconds % 60) 秒" : "时长未知")
@@ -307,7 +308,8 @@ struct PlaylistImportView: View {
                                 AnheItemInfo(tone: .warning, text: pageProblem, rounded: false)
                             }
                         } else {
-                            ForEach(preview.tracks.prefix(5)) { trackLabel($0) }
+                            // 从本地文件导入时，预览不访问文件携带的图片地址。
+                            ForEach(preview.tracks.prefix(5)) { trackLabel($0, catalogArtwork: input == .link && previewHasCatalogArtwork) }
                         }
                     } header: {
                         AnheItemOuterTitle("预览")
@@ -464,6 +466,7 @@ struct PlaylistImportView: View {
 
     private func resetPreview() {
         request?.cancel(); request = nil; previews = []; selectedSheet = 0; problem = nil
+        previewHasCatalogArtwork = false
         nextOffset = nil; pageProblem = nil; pageScope &+= 1
         metadata = .init(); failedOffset = nil
     }
@@ -474,7 +477,7 @@ struct PlaylistImportView: View {
 
     private func loadLink() {
         let text = address, platform = idPlatform
-        read(failure: "无法读取歌单，请检查网络后重试。") {
+        read(failure: "无法读取歌单，请检查网络后重试。", catalogArtwork: true) {
             [try await PublicPlaylistImport.load(text, idPlatform: platform)]
         }
     }
@@ -534,12 +537,13 @@ struct PlaylistImportView: View {
         }
     }
 
-    private func read(failure: String, _ load: @escaping () async throws -> [PlaylistImportPreview]) {
+    private func read(failure: String, catalogArtwork: Bool = false, _ load: @escaping () async throws -> [PlaylistImportPreview]) {
         resetPreview()
         request = Task { @MainActor in
             do {
                 let result = try await load()
                 guard !Task.isCancelled else { return }
+                previewHasCatalogArtwork = catalogArtwork
                 previews = result; resetTarget()
             } catch {
                 guard !Task.isCancelled else { return }
@@ -714,11 +718,13 @@ struct PlaylistDetailView: View {
             }
             ForEach(visible) { track in
                 if isSelecting {
-                    TrackSelectionRow(track: track, selected: selection.ids.contains(track.id)) { selection.toggle(track.id) }
+                    TrackSelectionRow(track: track, selected: selection.ids.contains(track.id), catalogArtwork: !player.offlineOnly) {
+                        selection.toggle(track.id)
+                    }
                         .disabled(selection.isEnqueuing)
                         .moveDisabled(true)
                 } else {
-                    SongListRow(track: track, createPlaylist: createPlaylist) {
+                    SongListRow(track: track, catalogArtwork: !player.offlineOnly, createPlaylist: createPlaylist) {
                         if let position = tracks.firstIndex(where: { $0.id == track.id }) { player.play(tracks, from: position) }
                     }
                     .swipeActions(allowsFullSwipe: false) {

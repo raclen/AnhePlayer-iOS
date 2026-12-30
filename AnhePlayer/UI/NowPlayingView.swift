@@ -107,8 +107,9 @@ struct PlayerBar: View {
     let open: () -> Void
 
     var body: some View {
-        PlaybackCoverReader(track: track, entryID: player.currentEntry?.id,
-                            catalogArtwork: !player.offlineOnly) { cover, _ in
+        // 迷你栏只补查当前曲目的原平台封面，不做跨平台匹配。
+        PlaybackCoverReader(track: track, entryID: player.currentEntry?.id, allowsNetwork: !player.offlineOnly,
+                            artworkTransport: CatalogThumbnail.transport) { cover, _ in
             bar(cover?.image)
         }
     }
@@ -1135,6 +1136,7 @@ private struct PlaybackCoverReader<Content: View>: View {
     let entryID: UUID?
     var allowsNetwork = false
     var catalogArtwork = false
+    var artworkTransport: SongPresentationTransport = .online
     var extractsTint = false
     var active = true
     var autoMatch = false
@@ -1148,7 +1150,7 @@ private struct PlaybackCoverReader<Content: View>: View {
                                           downloaded: downloads.item(for: track)?.available == true,
                                           version: track.isLocal ? localMusic.presentationVersions[track.id] : downloads.presentationVersions[track.id],
                                           autoMatch: autoMatch, selection: selectionVersion)
-        let url = catalogArtwork && !key.downloaded ? Self.catalogURL(for: track) : nil
+        let url = (catalogArtwork || allowsNetwork) && !key.downloaded ? SongArtwork.catalogURL(for: track) : nil
         let request = Request(entryID: entryID, presentation: key, catalogURL: url)
         let loaded = result?.request == request ? result : nil
         // 先按请求匹配封面和底色，避免快速切歌时闪现上一首。
@@ -1161,9 +1163,10 @@ private struct PlaybackCoverReader<Content: View>: View {
                 let data: Data?
                 if track.isLocal || key.downloaded || allowsNetwork {
                     let presentation = PlaybackSongPresentation(local: localMusic.files, downloads: downloads.files)
-                    data = try? await presentation.artwork(for: track, offlineOnly: key.offlineOnly, autoMatch: autoMatch, selected: selected)
+                    data = try? await presentation.artwork(for: track, offlineOnly: key.offlineOnly, using: artworkTransport,
+                                                           autoMatch: autoMatch, selected: selected)
                 } else if let url = request.catalogURL {
-                    // 搜索、在线队列和迷你栏只读当前目录携带的封面，不额外查询歌曲资料或跨平台匹配。
+                    // 搜索、榜单列表和在线队列只读目录自带封面，不逐曲查询详情。
                     data = try? await CatalogThumbnail.transport.read(URLRequest(url: url, timeoutInterval: 12), image: true,
                                                                        failure: "无法读取目录封面。")
                 } else {
@@ -1180,16 +1183,6 @@ private struct PlaybackCoverReader<Content: View>: View {
                 }
                 result = Result(request: request, cover: cover)
             }
-    }
-
-    private static func catalogURL(for track: Track) -> URL? {
-        guard let platform = MusicPlatform(rawValue: track.source), let raw = track.sourceData?.meta.picUrl else { return nil }
-        switch platform {
-        case .netease: return NeteasePresentation.coverURL(raw)
-        case .qq: return QQCatalog.coverURL(raw)
-        case .kuwo, .kugou: return KugouKuwoCatalog.coverURL(raw, platform: platform)
-        case .qishui: return QishuiCatalog.coverURL(raw)
-        }
     }
 }
 

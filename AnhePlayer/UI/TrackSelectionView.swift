@@ -122,6 +122,7 @@ struct TrackSelectionRow: View {
     let track: Track
     var album: String? = nil
     let selected: Bool
+    var catalogArtwork = false
     let toggle: () -> Void
 
     var body: some View {
@@ -131,7 +132,7 @@ struct TrackSelectionRow: View {
                     .font(.system(size: AppLayout.itemIcon, weight: .regular))
                     .foregroundStyle(selected ? AnheTheme.accent : AnheTheme.subText)
                     .accessibilityHidden(true)
-                trackLabel(track, album: album)
+                trackLabel(track, album: album, catalogArtwork: catalogArtwork)
             }
             .frame(minHeight: AppLayout.thumbnail)
             .contentShape(Rectangle())

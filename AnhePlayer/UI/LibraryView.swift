@@ -874,10 +874,12 @@ private struct ListeningCollectionView: View {
                 ForEach(visible) { track in
                     VStack(alignment: .leading, spacing: 4) {
                         if selection.isSelecting {
-                            TrackSelectionRow(track: track, selected: selection.ids.contains(track.id)) { selection.toggle(track.id) }
+                            TrackSelectionRow(track: track, selected: selection.ids.contains(track.id), catalogArtwork: !player.offlineOnly) {
+                                selection.toggle(track.id)
+                            }
                                 .disabled(selection.isEnqueuing)
                         } else {
-                            SongListRow(track: track, createPlaylist: createPlaylist) {
+                            SongListRow(track: track, catalogArtwork: !player.offlineOnly, createPlaylist: createPlaylist) {
                                 if let position = items.firstIndex(where: { $0.id == track.id }) { player.play(items, from: position) }
                             }
                         }
