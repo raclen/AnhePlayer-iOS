@@ -3,11 +3,11 @@ import Foundation
 enum M3UPlaylistFile {
     private static let maxBytes = 1024 * 1024
     private static let maxEntries = 2000
-    private static let invalid = PlayerIssue("无法识别 M3U 歌单。请使用 UTF-8 或带 BOM 的 UTF-16 文件。")
+    private static let invalid = PlayerIssue("无法识别 M3U 歌单。请使用 UTF-8 或带 BOM 的 UTF-16 文件。", code: .invalidPlaylist)
 
     static func read(from url: URL, music: LocalMusicFiles) throws -> PlaylistImportPreview {
         guard url.isFileURL, ["m3u", "m3u8"].contains(url.pathExtension.lowercased()) else {
-            throw PlayerIssue("请选择 .m3u 或 .m3u8 歌单文件。")
+            throw PlayerIssue("请选择 .m3u 或 .m3u8 歌单文件。", code: .wrongExtension)
         }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -38,7 +38,7 @@ enum M3UPlaylistFile {
         return data
     }
 
-    private static var tooLarge: PlayerIssue { PlayerIssue("M3U 歌单大小不能超过 1 MiB。") }
+    private static var tooLarge: PlayerIssue { PlayerIssue("M3U 歌单大小不能超过 1 MiB。", code: .tooLarge) }
 
     static func parse(_ data: Data, name: String, songs: [LocalSong]) throws -> PlaylistImportPreview {
         guard data.count <= maxBytes else { throw tooLarge }
@@ -60,7 +60,7 @@ enum M3UPlaylistFile {
             if line.isEmpty { continue }
             if line.hasPrefix("#") {
                 let upper = line.uppercased()
-                guard !upper.hasPrefix("#EXT-X-") else { throw PlayerIssue("这是 HLS 直播或媒体清单，不是本地 M3U 歌单。") }
+                guard !upper.hasPrefix("#EXT-X-") else { throw PlayerIssue("这是 HLS 直播或媒体清单，不是本地 M3U 歌单。", code: .unsupportedHLS) }
                 if upper.hasPrefix("#PLAYLIST:") { title = trimmed(String(line.dropFirst(10))) }
                 if upper.hasPrefix("#EXTINF:") {
                     metadata = line.firstIndex(of: ",").map { trimmed(String(line[line.index(after: $0)...])) } ?? ""
@@ -69,7 +69,7 @@ enum M3UPlaylistFile {
             }
             defer { metadata = "" }
             total += 1
-            guard total <= maxEntries else { throw PlayerIssue("M3U 歌单最多支持 \(maxEntries) 条记录，请拆分后导入。") }
+            guard total <= maxEntries else { throw PlayerIssue("M3U 歌单最多支持 \(maxEntries) 条记录，请拆分后导入。", code: .entryLimit) }
             // 清单里的路径只作为匹配线索，永远不打开路径指向的文件或网络地址。
             guard let filename = localFilename(line), let ext = filename.split(separator: ".").last,
                   LocalMusicFiles.supportsInputExtension(String(ext)) else { continue }
@@ -91,7 +91,7 @@ enum M3UPlaylistFile {
             }
             if let match, seen.insert(match.id).inserted { tracks.append(match.track) }
         }
-        guard total > 0 else { throw PlayerIssue("M3U 文件中没有歌曲条目。") }
+        guard total > 0 else { throw PlayerIssue("M3U 文件中没有歌曲条目。", code: .emptyPlaylist) }
         return .init(title: title.isEmpty ? "M3U 歌单" : String(title.prefix(80)), tracks: tracks, total: total)
     }
 

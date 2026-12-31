@@ -3,7 +3,8 @@ import Foundation
 
 struct PlayerIssue: LocalizedError {
     let message: String
-    init(_ message: String) { self.message = message }
+    let diagnosticCode: DiagnosticCode?
+    init(_ message: String, code: DiagnosticCode? = nil) { self.message = message; diagnosticCode = code }
     var errorDescription: String? { message }
 }
 

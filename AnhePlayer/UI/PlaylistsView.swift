@@ -193,7 +193,9 @@ struct PlaylistImportView: View {
     @State private var previews: [PlaylistImportPreview] = []
     @State private var previewHasCatalogArtwork = false
     @State private var selectedSheet = 0
-    @State private var showFilePicker = false
+    @State private var filePicker: Input?
+    @State private var pickerTrace: AppDiagnostics.Trace?
+    @State private var previewTrace: AppDiagnostics.Trace?
     @State private var request: Task<Void, Never>?
     @State private var problem: String?
     @State private var pageProblem: String?
@@ -336,17 +338,11 @@ struct PlaylistImportView: View {
                 browse(onlineItem, offset: 0)
                 await request?.value
             }
-            .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
-                guard input != .link else { return }
-                switch result {
-                case .success(let url): loadFile(url)
-                case .failure: problem = "无法访问所选文件，请从「文件」中重新选择。"
-                }
-            }
             .onChange(of: input) { _ in resetPreview() }
             .onChange(of: address) { _ in resetPreview() }
             .onChange(of: idPlatform) { _ in resetPreview() }
             .onChange(of: selectedSheet) { _ in if previews.count > 1 { resetTarget() } }
+            .onAppear { if onlineItem == nil { AppDiagnostics.shared.record(.playlistImport, .page) } }
             .onDisappear { request?.cancel(); request = nil }
             .task { if let onlineItem, preview == nil, request == nil, problem == nil { browse(onlineItem, offset: 0) } }
             .navigationTitle(onlineItem?.pageTitle ?? "导入歌单")
@@ -360,6 +356,24 @@ struct PlaylistImportView: View {
         }
         .anheNavigationStyle()
         .tint(AnheTheme.accent)
+        .sheet(item: $filePicker, onDismiss: {
+            AppDiagnostics.shared.record(.playlistImport, .filePickerClosed, trace: pickerTrace)
+            pickerTrace = nil
+        }) { mode in
+            let trace = pickerTrace
+            SingleFileImportPicker(contentTypes: fileTypes(for: mode)) { url in
+                filePicker = nil
+                guard let url else {
+                    AppDiagnostics.shared.record(.playlistImport, .pickerCancelled, trace: trace)
+                    return
+                }
+                guard input == mode else { return }
+                let type = AppDiagnostics.FileType(rawValue: url.pathExtension.lowercased()) ?? .other
+                AppDiagnostics.shared.record(.playlistImport, .filesSelected, count: 1, trace: trace, fileType: type)
+                loadFile(url, trace: trace)
+            }
+            .onAppear { AppDiagnostics.shared.record(.playlistImport, .pickerShown, trace: trace) }
+        }
     }
 
     private var canAutoPage: Bool {
@@ -392,22 +406,22 @@ struct PlaylistImportView: View {
             .anheSettingsRowInsets()
         } else if input == .file {
             Section {
-                Button { showFilePicker = true } label: {
+                Button(action: chooseFile) {
                     Label("选择洛雪歌单文件", systemImage: "doc").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(AnheButtonStyle(kind: .primary))
-                .disabled(request != nil)
+                .disabled(request != nil || pickerTrace != nil)
             } footer: {
-                AnheItemOuterTip("支持导出的 .lxmc 和 .json（含 gzip），不支持设置或完整备份。文件及解压后内容均不能超过 8 MiB。")
+                AnheItemOuterTip("支持导出的 .lxmc 和 .json（含 gzip），不支持设置或完整备份。文件及解压后内容均不能超过 8 MiB。若文件无法选取，请先存到「我的 iPhone」再试。")
             }
             .anheSettingsRowInsets()
         } else {
             Section {
-                Button { showFilePicker = true } label: {
+                Button(action: chooseFile) {
                     Label("选择 M3U 歌单文件", systemImage: "doc").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(AnheButtonStyle(kind: .primary))
-                .disabled(request != nil || localMusic.busy)
+                .disabled(request != nil || pickerTrace != nil || localMusic.busy)
             } footer: {
                 AnheItemOuterTip("请先把音频导入本地曲库。M3U 只匹配已导入歌曲，按原顺序预览；不会打开列表中的路径或网址。")
             }
@@ -444,6 +458,8 @@ struct PlaylistImportView: View {
             Button {
                 let saved = target.map { playlists.add(preview.tracks, to: $0) }
                     ?? playlists.create(name, tracks: preview.tracks)
+                AppDiagnostics.shared.record(.playlistImport, saved ? .importSaved : .importFailed,
+                                             count: count, trace: previewTrace, reason: saved ? nil : .saveFailed)
                 if saved { dismiss() } else { problem = playlists.problem }
             } label: {
                 Text(target == nil ? "导入 \(count) 首" : "追加 \(count) 首")
@@ -466,6 +482,7 @@ struct PlaylistImportView: View {
 
     private func resetPreview() {
         request?.cancel(); request = nil; previews = []; selectedSheet = 0; problem = nil
+        previewTrace = nil
         previewHasCatalogArtwork = false
         nextOffset = nil; pageProblem = nil; pageScope &+= 1
         metadata = .init(); failedOffset = nil
@@ -477,7 +494,7 @@ struct PlaylistImportView: View {
 
     private func loadLink() {
         let text = address, platform = idPlatform
-        read(failure: "无法读取歌单，请检查网络后重试。", catalogArtwork: true) {
+        read(failure: "无法读取歌单，请检查网络后重试。", trace: AppDiagnostics.shared.newTrace(.link), catalogArtwork: true) {
             [try await PublicPlaylistImport.load(text, idPlatform: platform)]
         }
     }
@@ -515,7 +532,7 @@ struct PlaylistImportView: View {
                 let message = (error as? PlayerIssue)?.message ?? "无法读取\(item.pageTitle)，请检查网络后重试。"
                 failedOffset = offset
                 if preview == nil { problem = message } else { pageProblem = message }
-                AppDiagnostics.shared.record(.discovery, .pageFailed)
+                AppDiagnostics.shared.record(.discovery, .pageFailed, reason: .classify(error))
             }
             request = nil
         }
@@ -526,9 +543,23 @@ struct PlaylistImportView: View {
         dismiss()
     }
 
-    private func loadFile(_ url: URL) {
+    private func chooseFile() {
+        // 选择回调先于关闭动画完成，等 onDismiss 记录完旧操作再允许下次选择。
+        guard input != .link, filePicker == nil, pickerTrace == nil, request == nil else { return }
+        pickerTrace = AppDiagnostics.shared.newTrace(input == .file ? .lx : .m3u)
+        AppDiagnostics.shared.record(.playlistImport, .chooseFiles, trace: pickerTrace)
+        filePicker = input
+    }
+
+    private func fileTypes(for mode: Input) -> [UTType] {
+        guard mode == .file else { return [.item] }
+        // 部分提供方只报告通用数据或压缩文件类型，仍在读取时校验扩展名和内容。
+        return [UTType(importedAs: "cc.loc.anheplayer.lxmc", conformingTo: .data), .json, .data]
+    }
+
+    private func loadFile(_ url: URL, trace: AppDiagnostics.Trace?) {
         let mode = input, files = localMusic.files
-        read(failure: "无法读取所选歌单文件。") {
+        read(failure: "无法读取所选歌单文件。", trace: trace) {
             let worker = Task.detached(priority: .userInitiated) {
                 if mode == .m3u { return [try M3UPlaylistFile.read(from: url, music: files)] }
                 return try LXPlaylistFile.read(from: url)
@@ -537,17 +568,26 @@ struct PlaylistImportView: View {
         }
     }
 
-    private func read(failure: String, catalogArtwork: Bool = false, _ load: @escaping () async throws -> [PlaylistImportPreview]) {
+    private func read(failure: String, trace: AppDiagnostics.Trace?, catalogArtwork: Bool = false,
+                      _ load: @escaping () async throws -> [PlaylistImportPreview]) {
         resetPreview()
+        AppDiagnostics.shared.record(.playlistImport, .previewStarted, trace: trace)
         request = Task { @MainActor in
+            defer {
+                if Task.isCancelled { AppDiagnostics.shared.record(.playlistImport, .cancelled, trace: trace) }
+            }
             do {
                 let result = try await load()
                 guard !Task.isCancelled else { return }
+                previewTrace = trace
                 previewHasCatalogArtwork = catalogArtwork
                 previews = result; resetTarget()
+                AppDiagnostics.shared.record(.playlistImport, .previewReady, count: result.count, trace: trace,
+                                             tracks: result.reduce(0) { $0 + $1.tracks.count })
             } catch {
                 guard !Task.isCancelled else { return }
                 problem = (error as? PlayerIssue)?.message ?? failure
+                AppDiagnostics.shared.record(.playlistImport, .previewFailed, trace: trace, reason: .classify(error))
             }
             request = nil
         }

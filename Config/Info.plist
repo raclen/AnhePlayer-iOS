@@ -25,6 +25,13 @@
       <key>public.filename-extension</key><array><string>wma</string></array>
       <key>public.mime-type</key><array><string>audio/x-ms-wma</string></array>
     </dict>
+  </dict><dict>
+    <key>UTTypeIdentifier</key><string>cc.loc.anheplayer.lxmc</string>
+    <key>UTTypeDescription</key><string>洛雪歌单</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key><dict>
+      <key>public.filename-extension</key><array><string>lxmc</string></array>
+    </dict>
   </dict></array>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>连接你配置在局域网内的 HTTPS WebDAV 服务，以备份与同步歌单和收藏。</string>

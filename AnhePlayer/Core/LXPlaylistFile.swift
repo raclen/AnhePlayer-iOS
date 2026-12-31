@@ -3,14 +3,14 @@ import Foundation
 
 enum LXPlaylistFile {
     private static let limit = 8 * 1024 * 1024
-    private static let tooLarge = PlayerIssue("歌单文件或解压后内容超过 8 MiB，请在洛雪中分歌单导出。")
-    private static let tooManyEntries = PlayerIssue("文件超过 200 张歌单或 20,000 条曲目的上限，请分批导出。")
-    private static let invalid = PlayerIssue("无法识别洛雪歌单，请选择导出的歌单，而不是设置或完整备份。")
-    private static let damaged = PlayerIssue("无法解压歌单文件，文件可能不完整或已损坏。")
+    private static let tooLarge = PlayerIssue("歌单文件或解压后内容超过 8 MiB，请在洛雪中分歌单导出。", code: .tooLarge)
+    private static let tooManyEntries = PlayerIssue("文件超过 200 张歌单或 20,000 条曲目的上限，请分批导出。", code: .entryLimit)
+    private static let invalid = PlayerIssue("无法识别洛雪歌单，请选择导出的歌单，而不是设置或完整备份。", code: .invalidPlaylist)
+    private static let damaged = PlayerIssue("无法解压歌单文件，文件可能不完整或已损坏。", code: .badGzip)
 
     static func read(from url: URL) throws -> [PlaylistImportPreview] {
         guard url.isFileURL, ["lxmc", "json"].contains(url.pathExtension.lowercased()) else {
-            throw PlayerIssue("请选择 .lxmc 或 .json 格式的洛雪歌单文件。")
+            throw PlayerIssue("请选择 .lxmc 或 .json 格式的洛雪歌单文件。", code: .wrongExtension)
         }
         try Task.checkCancellation()
         let scoped = url.startAccessingSecurityScopedResource()
@@ -26,12 +26,15 @@ enum LXPlaylistFile {
             return try parse(result.get())
         } catch let issue as PlayerIssue { throw issue }
         catch is CancellationError { throw CancellationError() }
-        catch { throw PlayerIssue("无法读取歌单文件。若文件在云端，请先在「文件」中下载到本机。") }
+        catch {
+            let code = DiagnosticCode.classify(error)
+            throw PlayerIssue("无法读取歌单文件。若文件在云端，请先在「文件」中下载到本机。", code: code == .unknown ? .fileRead : code)
+        }
     }
 
     private static func readBytes(at url: URL) throws -> Data {
         guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-            throw PlayerIssue("请选择歌单文件，而不是文件夹。")
+            throw PlayerIssue("请选择歌单文件，而不是文件夹。", code: .notFile)
         }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
@@ -54,7 +57,7 @@ enum LXPlaylistFile {
         catch let issue as PlayerIssue { throw issue }
         catch is CancellationError { throw CancellationError() }
         catch { throw invalid }
-        guard !file.previews.isEmpty else { throw PlayerIssue("文件中没有可预览的歌单。") }
+        guard !file.previews.isEmpty else { throw PlayerIssue("文件中没有可预览的歌单。", code: .emptyPlaylist) }
         return file.previews
     }
 

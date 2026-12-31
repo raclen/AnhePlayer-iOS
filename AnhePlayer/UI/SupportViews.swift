@@ -10,6 +10,11 @@ private enum InstalledApp {
 struct DiagnosticsView: View {
     @ObservedObject private var diagnostics = AppDiagnostics.shared
     @State private var copied = false
+    @State private var onlyIssues = false
+
+    private var visibleEntries: [AppDiagnostics.Entry] {
+        diagnostics.entries.reversed().filter { !onlyIssues || $0.level == .warning || $0.level == .error }
+    }
 
     var body: some View {
         List {
@@ -28,7 +33,7 @@ struct DiagnosticsView: View {
                                                   options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
                     copied = true
                 } label: {
-                    LibraryEntryLabel(title: copied ? "已复制诊断信息" : "复制诊断信息",
+                    LibraryEntryLabel(title: copied ? "已复制完整日志" : "复制完整日志",
                                       symbol: copied ? "checkmark" : "doc.on.doc",
                                       emphasized: copied)
                 }
@@ -42,20 +47,24 @@ struct DiagnosticsView: View {
             } header: {
                 AnheItemOuterTitle("诊断操作")
             } footer: {
-                AnheItemOuterTip("仅在你点击时复制，不会自动上传。剪贴板仅限本机使用，10 分钟后过期。清空只影响本次进程记录。")
+                AnheItemOuterTip("复制本次运行保留的全部日志，按时间从早到晚排列，不受下方筛选影响。仅在本机剪贴板保留 10 分钟，不自动上传。")
             }
             .anheSettingsRowInsets()
             Section {
-                if diagnostics.entries.isEmpty {
-                    Text("暂无记录").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
+                Toggle("仅看警告和错误", isOn: $onlyIssues)
+                let rows = visibleEntries
+                if rows.isEmpty {
+                    Text(onlyIssues ? "暂无警告或错误" : "暂无记录").font(AnheTypography.sub).foregroundStyle(AnheTheme.subText)
                 }
-                ForEach(diagnostics.entries.reversed()) { entry in
-                    Text(entry.line).font(AnheTypography.sub.monospacedDigit()).textSelection(.enabled)
+                ForEach(rows) { entry in
+                    Text(entry.line).font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(entry.level == .error ? AnheTheme.danger : entry.level == .warning ? AnheTheme.warning : AnheTheme.text)
+                        .textSelection(.enabled)
                 }
             } header: {
-                AnheItemOuterTitle("本次运行记录")
+                AnheItemOuterTitle("本次运行 · 最近 \(diagnostics.entries.count) 条")
             } footer: {
-                AnheItemOuterTip("仅记录脱敏操作轨迹，不包含搜索词、歌曲标识、路径、网络地址或凭据；这些记录不是系统崩溃报告。")
+                AnheItemOuterTip("最新记录在上，最多保留 \(diagnostics.capacity) 条。D 调试、I 信息、W 警告、E 错误。不含搜索词、歌曲标识、路径、网络地址或凭据，不是系统崩溃报告。")
             }
             .anheSettingsRowInsets()
         }

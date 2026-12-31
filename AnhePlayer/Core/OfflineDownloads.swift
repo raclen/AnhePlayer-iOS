@@ -595,7 +595,7 @@ final class OfflineDownloads: ObservableObject {
         guard job?.id == active.id else { return }
         if Task.isCancelled { AppDiagnostics.shared.record(.downloads, .cancelled) }
         else {
-            AppDiagnostics.shared.record(.downloads, .failure)
+            AppDiagnostics.shared.record(.downloads, .failure, reason: .classify(error))
             failure = Failure(track: active.track, message: (error as? PlayerIssue)?.message ?? "下载失败，请检查网络及设备剩余空间后重试。",
                               requestedQuality: active.requestedQuality)
         }

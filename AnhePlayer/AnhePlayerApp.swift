@@ -13,6 +13,7 @@ private final class AppState: ObservableObject {
     let webDAV: WebDAVSync
     let netease = NeteaseAccount()
     init() {
+        AppDiagnostics.shared.record(.app, .launch)
         let sources = SourceLibrary(), listening = ListeningLibrary()
         let playlists = LocalPlaylists(), radioFavorites = RadioFavorites()
         self.sources = sources; self.listening = listening
@@ -46,10 +47,17 @@ struct AnhePlayerApp: App {
                     async let reloadLocal: Void = state.localMusic.reload()
                     async let reloadDownloads: Void = state.downloads.reload()
                     _ = await (restoreSources, reloadLocal, reloadDownloads)
+                    if !Task.isCancelled { AppDiagnostics.shared.record(.app, .restoreFinished) }
                     state.player.attemptAutoResumeOnLaunch(isForeground: scenePhase == .active)
                 }
                 .onAppear { state.webDAV.setForeground(scenePhase == .active) }
                 .onChange(of: scenePhase) { phase in
+                    switch phase {
+                    case .active: AppDiagnostics.shared.record(.app, .active)
+                    case .inactive: AppDiagnostics.shared.record(.app, .inactive)
+                    case .background: AppDiagnostics.shared.record(.app, .background)
+                    @unknown default: break
+                    }
                     state.webDAV.setForeground(phase == .active)
                     if phase == .active { state.player.attemptAutoResumeOnLaunch(isForeground: true) }
                     else { state.player.savePlaybackPosition() }

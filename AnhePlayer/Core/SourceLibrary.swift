@@ -197,7 +197,7 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
         do {
             _ = try await ensureRuntime(for: entry.id, source: entry.source)
             name = entry.source.name
-        } catch { reportFailure((error as? PlayerIssue)?.message ?? "已保存的音源无法恢复，可移除后重新导入。") }
+        } catch { reportFailure((error as? PlayerIssue)?.message ?? "已保存的音源无法恢复，可移除后重新导入。", reason: .classify(error)) }
     }
 
     func importFile(_ url: URL) async {
@@ -279,7 +279,7 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
             return .success(SourceSummary(id: targetID, name: saved.name, version: annotation("version", saved.script)))
         } catch {
             let issue = (error as? PlayerIssue) ?? PlayerIssue("无法替换音源；原有音源未更改。")
-            reportFailure(issue.message)
+            reportFailure(issue.message, reason: .classify(error))
             return .failure(issue)
         }
     }
@@ -308,11 +308,11 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
             try await activate(entry.source, saving: updated)
             feedback = .imported
             AppDiagnostics.shared.record(.source, .success)
-        } catch { reportFailure((error as? PlayerIssue)?.message ?? "无法保存音源；原有音源未更改。") }
+        } catch { reportFailure((error as? PlayerIssue)?.message ?? "无法保存音源；原有音源未更改。", reason: .classify(error)) }
     }
 
-    func reportFailure(_ message: String) {
-        AppDiagnostics.shared.record(.source, .failure)
+    func reportFailure(_ message: String, reason: DiagnosticCode = .unknown) {
+        AppDiagnostics.shared.record(.source, .failure, reason: reason)
         feedback = .failure(message)
     }
 
@@ -612,7 +612,7 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
             updated.activeID = id
             try await activate(entry.source, saving: updated)
             feedback = .switched
-        } catch { reportFailure((error as? PlayerIssue)?.message ?? "无法切换音源；原有音源未更改。") }
+        } catch { reportFailure((error as? PlayerIssue)?.message ?? "无法切换音源；原有音源未更改。", reason: .classify(error)) }
     }
 
     func remove(_ id: UUID) {
@@ -662,7 +662,7 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
     func downloadAddress(for track: Track, quality: PlaybackQuality) async throws -> PlaybackAddress {
         await restore()
         let lease = reserveLease()
-        guard let lease else { throw PlayerIssue("请先在「洛雪音源」启用音源脚本。") }
+        guard let lease else { throw PlayerIssue("请先在「洛雪音源」启用音源脚本。", code: .noSource) }
         defer { release(lease) }
         return try await resolveOnline(track, quality: quality, timeout: 35, lease: lease)
     }
@@ -671,7 +671,7 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
         await restore()
         let revision = lease?.defaultRevision ?? defaultRevision
         let ownLease = lease == nil ? reserveLease() : nil
-        guard let current = lease ?? ownLease else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入音源脚本。") }
+        guard let current = lease ?? ownLease else { throw PlayerIssue("请先在「洛雪音源」通过文件或链接导入音源脚本。", code: .noSource) }
         defer { if let ownLease { release(ownLease) } }
         let address = try await resolveOnline(track, quality: preferredQuality, timeout: resolveTimeout, lease: current)
         return PlaybackRoute(address: address, sourceID: current.sourceID, sourceName: current.name, fingerprint: current.fingerprint,
@@ -679,7 +679,7 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
     }
 
     func playbackRoute(for track: Track, sourceID: UUID, resolveTimeout: TimeInterval = 10) async throws -> PlaybackRoute {
-        guard let lease = reserveLease(for: sourceID) else { throw PlayerIssue("已保存的音源不存在。") }
+        guard let lease = reserveLease(for: sourceID) else { throw PlayerIssue("已保存的音源不存在。", code: .noSource) }
         defer { release(lease) }
         let revision = lease.defaultRevision
         let address = try await resolveOnline(track, quality: preferredQuality, timeout: resolveTimeout, lease: lease)
@@ -697,11 +697,11 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
         let deadline = ProcessInfo.processInfo.systemUptime + 35
         let slot = try await withTimeout(35) { try await self.runtime(for: lease) }
         guard let runtime = slot.runtime, runtime.supportedPlatforms.contains(platform) else {
-            throw PlayerIssue("当前音源不支持此歌曲来源的下载。")
+            throw PlayerIssue("当前音源不支持此歌曲来源的下载。", code: .unsupportedPlatform)
         }
         try Task.checkCancellation()
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
-        guard remaining > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。") }
+        guard remaining > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。", code: .resolveTimeout) }
         return try await runtime.downloadPlan(info, timeout: remaining)
     }
 
@@ -712,11 +712,11 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
         let deadline = ProcessInfo.processInfo.systemUptime + 35
         let slot = try await withTimeout(35) { try await self.runtime(for: lease) }
         guard let runtime = slot.runtime, runtime.supportedPlatforms.contains(platform) else {
-            throw PlayerIssue("当前音源不支持此歌曲来源的下载。")
+            throw PlayerIssue("当前音源不支持此歌曲来源的下载。", code: .unsupportedPlatform)
         }
         try Task.checkCancellation()
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
-        guard remaining > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。") }
+        guard remaining > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。", code: .resolveTimeout) }
         return try await runtime.resolveDownload(info, requestedQuality: requestedQuality, preferredQuality: preferredQuality,
                                                  timeout: remaining)
     }
@@ -729,15 +729,15 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         func remaining() throws -> TimeInterval {
             let time = deadline - ProcessInfo.processInfo.systemUptime
-            guard time > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。") }
+            guard time > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。", code: .resolveTimeout) }
             return time
         }
         try Task.checkCancellation()
         let slot = try await runtime(for: lease)
         guard slot.runtime?.supportedPlatforms.contains(platform) == true else {
-            throw PlayerIssue("当前音源不支持\(platform.title)播放。")
+            throw PlayerIssue("当前音源不支持\(platform.title)播放。", code: .unsupportedPlatform)
         }
-        guard let runtime = slot.runtime else { throw PlayerIssue("音源运行时尚未就绪。") }
+        guard let runtime = slot.runtime else { throw PlayerIssue("音源运行时尚未就绪。", code: .sourceNotReady) }
         return try await runtime.resolve(info, preferredQuality: quality, timeout: try remaining())
     }
 
@@ -746,7 +746,7 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
             group.addTask { try await operation() }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
-                throw PlayerIssue("音源初始化超时，请重试或更换脚本。")
+                throw PlayerIssue("音源初始化超时，请重试或更换脚本。", code: .initTimeout)
             }
             defer { group.cancelAll() }
             return try await group.next()!

@@ -143,17 +143,20 @@ enum WebDAVCompanionSmoke {
             return WebDAVClient(config, session: session)
         }
         let existing = try client("existing")
-        let remote = try await existing.read(resource: .companion)
+        let existingTarget = try await existing.prepareForWriting()
+        let remote = try await existing.read(resource: .companion, from: existingTarget)
         precondition(remote?.etag == "\"fixture\"")
-        try await existing.write(Data("{}".utf8), replacing: remote, resource: .companion)
+        try await existing.write(Data("{}".utf8), replacing: remote, resource: .companion, to: existingTarget)
         let missing = try client("missing")
-        let absent = try await missing.read(resource: .companion); precondition(absent == nil)
-        try await missing.write(Data("{}".utf8), replacing: nil, resource: .companion)
+        let missingTarget = try await missing.prepareForWriting()
+        let absent = try await missing.read(resource: .companion, from: missingTarget); precondition(absent == nil)
+        try await missing.write(Data("{}".utf8), replacing: nil, resource: .companion, to: missingTarget)
         for mode in ["weak", "race", "redirect", "oversize"] {
             let guarded = try client(mode)
+            let target = try await guarded.prepareForWriting()
             do {
-                let file = try await guarded.read(resource: .companion)
-                try await guarded.write(Data("{}".utf8), replacing: file, resource: .companion)
+                let file = try await guarded.read(resource: .companion, from: target)
+                try await guarded.write(Data("{}".utf8), replacing: file, resource: .companion, to: target)
                 preconditionFailure("弱 ETag、412、重定向或超限不得当成功")
             } catch is PlayerIssue { }
         }
@@ -176,19 +179,20 @@ enum WebDAVCompanionSmoke {
         let write = try online.prepareCompanionWrite([favorite])!
         let configuration = try WebDAVConfiguration(address: "https://webdav.invalid/server/", username: "fixture", password: "pass", autoSync: false)
         let bases = WebDAVCompanionBaselines(storageURL: directory.appendingPathComponent("bases.json"))
+        let target = WebDAVClient.Target(folder: URL(string: "https://webdav.invalid/server/AnhePlayer/")!, mode: .verified)
         let next = ["onlinePlaylists": WebDAVCompanion.fingerprints([playlist])]
-        let baseline = try bases.prepareWrite(next, for: configuration)
+        let baseline = try bases.prepareWrite(next, for: target, username: configuration.username)
         let failure = try WebDAVLocalWrite(url: directory.appendingPathComponent("missing/file"), data: Data()) { preconditionFailure("失败不能发布") }
         do { try WebDAVLocalWrite.apply([write, baseline, failure]); preconditionFailure("写入失败应回滚本机和基线") } catch is PlayerIssue { }
-        let stillEmpty = try bases.sections(for: configuration)
+        let stillEmpty = try bases.sections(for: target, username: configuration.username)
         precondition(online.items.isEmpty && stillEmpty.isEmpty && !fm.fileExists(atPath: onlineURL.path))
         try WebDAVLocalWrite.apply([write, baseline])
-        let persisted = try bases.sections(for: configuration)
+        let persisted = try bases.sections(for: target, username: configuration.username)
         precondition(online.items == [favorite] && persisted == next)
         let reopened = OnlinePlaylistFavorites(storageURL: onlineURL)
         precondition(reopened.items[0].sourceID == "0007" && reopened.items[0].bookmarkedAt == 100)
-        let other = try WebDAVConfiguration(address: "https://webdav.invalid/other/", username: "fixture", password: "pass", autoSync: false)
-        let otherBase = try bases.sections(for: other); precondition(otherBase.isEmpty)
+        let otherTarget = WebDAVClient.Target(folder: URL(string: "https://webdav.invalid/other/AnhePlayer/")!, mode: .verified)
+        let otherBase = try bases.sections(for: otherTarget, username: configuration.username); precondition(otherBase.isEmpty)
         let metadata = try String(contentsOf: directory.appendingPathComponent("bases.json"), encoding: .utf8)
         precondition(!metadata.contains("https:") && !metadata.contains("fixture") && !metadata.contains("pass"))
         let corrupt = Data("broken".utf8); try corrupt.write(to: onlineURL)
@@ -215,10 +219,17 @@ private final class WebDAVCompanionFixtureProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() { }
+    private static func path(of url: URL) -> String {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+    }
     override func startLoading() {
         let url = request.url!, mode = url.pathComponents[1], method = request.httpMethod!
+        let path = Self.path(of: url)
         var status = 200, headers: [String: String] = ["ETag": "\"fixture\""], data = Data(#"{"version":1,"sections":{}}"#.utf8)
-        if method == "GET" {
+        if method == "PROPFIND" {
+            status = mode == "missing" && path.hasSuffix("/AnhePlayer/") ? 404 : 207
+            data = Data()
+        } else if method == "GET" {
             precondition(url.lastPathComponent == "AnhePlayerSyncData.json")
             if mode == "missing" { status = 404 }
             if mode == "weak" { headers["ETag"] = "W/\"fixture\"" }
@@ -233,7 +244,10 @@ private final class WebDAVCompanionFixtureProtocol: URLProtocol {
                 precondition(request.value(forHTTPHeaderField: "If-Match") == "\"fixture\"" && request.value(forHTTPHeaderField: "If-None-Match") == nil)
             }
             status = mode == "race" ? 412 : 204; data = Data()
-        } else { precondition(method == "MKCOL" && mode == "missing"); status = 201; data = Data() }
+        } else if method == "MKCOL" {
+            precondition(mode == "missing" && path.hasSuffix("/AnhePlayer/"))
+            status = 201; data = Data()
+        } else { preconditionFailure("未预期的 WebDAV 方法") }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if !data.isEmpty { client?.urlProtocol(self, didLoad: data) }

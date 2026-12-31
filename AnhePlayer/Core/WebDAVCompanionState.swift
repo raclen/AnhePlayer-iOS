@@ -150,8 +150,17 @@ final class WebDAVCompanionBaselines {
     private struct Store: Codable { var version = 1; var servers: [String: Sections] = [:] }
     private let storageURL: URL?
     init(storageURL: URL? = nil) { self.storageURL = storageURL }
-    static func serverKey(_ configuration: WebDAVConfiguration) -> String {
-        WebDAVCompanion.stableHash(configuration.server.absoluteString + "\u{0}" + configuration.username)
+    static func serverKey(folder: URL, username: String) -> String {
+        let folderString = folder.absoluteString
+        let suffix = "/AnhePlayer/", component = "AnhePlayer/"
+        let base: String
+        if folderString.hasSuffix(suffix) {
+            // 物理目录的父地址与旧配置地址等价：单层沿用旧根键，旧双层沿用旧显式键，且不会串读。
+            base = String(folderString.dropLast(component.count))
+        } else {
+            base = "folder:" + folderString
+        }
+        return WebDAVCompanion.stableHash(base + "\u{0}" + username)
     }
     private func location() throws -> URL {
         if let storageURL { return storageURL }
@@ -167,13 +176,26 @@ final class WebDAVCompanionBaselines {
             return store
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return Store() }
     }
-    func sections(for configuration: WebDAVConfiguration) throws -> Sections {
-        try read().servers[Self.serverKey(configuration)] ?? [:]
-    }
-    func prepareWrite(_ sections: Sections, for configuration: WebDAVConfiguration) throws -> WebDAVLocalWrite {
-        var store = try read(); store.servers[Self.serverKey(configuration)] = sections
+    private func prepareStore(_ store: Store) throws -> WebDAVLocalWrite {
         let data = try JSONEncoder().encode(store)
         guard data.count <= WebDAVCompanion.byteLimit else { throw PlayerIssue("本机同步基线超过大小限制。") }
         return try WebDAVLocalWrite(url: location(), data: data, publish: {})
+    }
+    func sections(for target: WebDAVClient.Target, username: String) throws -> Sections {
+        try read().servers[Self.serverKey(folder: target.folder, username: username)] ?? [:]
+    }
+    func prepareWrite(_ sections: Sections, for target: WebDAVClient.Target, username: String) throws -> WebDAVLocalWrite {
+        var store = try read()
+        store.servers[Self.serverKey(folder: target.folder, username: username)] = sections
+        return try prepareStore(store)
+    }
+    /// 保存配置时尚未解析远端目录，同时清理单层与可能沿用的旧双层键，避免下次同步误用旧删除基线。
+    func prepareClearingDisabledSections(for configuration: WebDAVConfiguration, keeping: Set<String>) throws -> WebDAVLocalWrite {
+        var store = try read()
+        for folder in WebDAVClient.candidateFolders(for: configuration) {
+            let key = Self.serverKey(folder: folder, username: configuration.username)
+            store.servers[key] = (store.servers[key] ?? [:]).filter { keeping.contains($0.key) }
+        }
+        return try prepareStore(store)
     }
 }

@@ -392,10 +392,10 @@ struct MusicSearchView: View {
             }
             let count: Int
             switch target.criteria.kind { case .songs: count = tracks.count; case .playlists: count = playlistRows.count; case .artists: count = artistRows.count }
-            AppDiagnostics.shared.record(.search, .pageLoaded, count: count)
+            AppDiagnostics.shared.record(.search, .pageLoaded, count: count, platform: PlaybackLogPlatform(source: platform.rawValue))
         } catch {
             guard isCurrent(target) else { return }
-            AppDiagnostics.shared.record(.search, .pageFailed)
+            AppDiagnostics.shared.record(.search, .pageFailed, platform: PlaybackLogPlatform(source: platform.rawValue), reason: .classify(error))
             problem = (error as? PlayerIssue)?.message ?? "网络请求失败，请检查连接后重试。"
         }
         completed = target

@@ -2,11 +2,11 @@
 
 独立的原生 iPhone 客户端，最低 **iOS 16**。支持本地音乐（含 WMA 转码导入）、洛雪音源与 QMC 加密音频流、多平台在线搜索与歌手／歌单／榜单浏览、在线电台、音效、蓝牙／车机歌词，以及与安卓和桌面端互通的 WebDAV 备份与扩展同步。界面与导航结构对齐安卓版与 SaltUI 3.1.0 视觉体系。通过侧载安装，不依赖 App Store、CocoaPods 或第三方 Swift 包。
 
-当前版本：**0.1.41 (build 53)**（以 `AnhePlayer.xcodeproj` 中的 `MARKETING_VERSION` 为准；历史变更见 [CHANGELOG.md](CHANGELOG.md)）。
+当前版本：**0.1.42 (build 54)**（以 `AnhePlayer.xcodeproj` 中的 `MARKETING_VERSION` 为准；历史变更见 [CHANGELOG.md](CHANGELOG.md)）。
 
 ## 从 Windows 装到 iPhone
 
-1. 从 [GitHub Releases](https://github.com/raclen/AnhePlayer-iOS/releases/latest) 的 Assets 下载 `AnhePlayer-iOS-v<版本>-build<构建号>-unsigned.ipa`（例如 `AnhePlayer-iOS-v0.1.41-build53-unsigned.ipa`）。**这是待签名的 IPA，不是 Safari 直装包。**不要选择 `Source code (zip)`、FFmpeg 源码包或 Actions 外层 ZIP，也不要解压或重新打包 IPA。
+1. 从 [GitHub Releases](https://github.com/raclen/AnhePlayer-iOS/releases/latest) 的 Assets 下载 `AnhePlayer-iOS-v<版本>-build<构建号>-unsigned.ipa`（例如 `AnhePlayer-iOS-v0.1.42-build54-unsigned.ipa`）。**这是待签名的 IPA，不是 Safari 直装包。**不要选择 `Source code (zip)`、FFmpeg 源码包或 Actions 外层 ZIP，也不要解压或重新打包 IPA。
 2. 使用 [Sideloadly](https://sideloadly.io/) 的 Windows 版本，按其说明安装相应的 Apple 驱动，通过 USB 连接并信任 iPhone。选择设备和 IPA，在本机用自己的 Apple 账号签名安装。账号不用交给项目、GitHub 或聊天助手。
 3. iOS 提示时，在「设置 → 隐私与安全性 → 开发者模式」启用并重启；如仍提示未受信任，在「设置 → 通用 → VPN 与设备管理」信任自己的开发者身份。免费 Apple 账号的签名通常 **7 天**到期，需刷新签名，不必重新编译。也可使用已配置好的 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入同一个 IPA。
 
@@ -128,7 +128,8 @@
 
 ### 诊断、关于与离线试听
 
-- **日志与错误排查**：「设置 → 日志与错误排查」可复制本次进程的有界脱敏操作轨迹（固定页面、动作、计数和索引，不含原始异常、搜索词、歌曲 ID、路径、网络地址或凭据）。仅在点击复制时写入系统剪贴板（剪贴板本机 10 分钟后过期），不上传日志，也不充当系统崩溃堆栈报告。
+- **日志与错误排查**：复现后不要退出进程，进入「设置 → 日志与错误排查 → 复制完整日志」。保留最近 300 条，页面可仅看警告和错误，复制始终按时间正序包含全部保留记录。只在本机内存记录，不包含原始异常、搜索词、歌曲 ID、路径、网络地址或凭据；不自动上传，本机剪贴板 10 分钟后过期。这不是系统崩溃报告。
+- **读日志**：格式为 `[HH:mm:ss.SSS][D/I/W/E][模块] event=…`。按序号 `seq` 和启动后毫秒数 `t_ms` 看先后，`dropped` 是超出上限被淘汰的条数，索引从 0 开始。歌单导入和取流可按临时操作号 `op` 追踪，`elapsed_ms` 从操作开始累计。选择器显示后若没有 `picker_selected`，应用尚未记录到所选文件；若已出现 `preview_failed`，查看 `reason`。播放 `mode=prefetch` 表示发起的是预取，不一定影响当前播放。
 - **关于与检查更新**：「关于」显示安装包自身版本，并提供「检查更新」按钮。仅在用户手动点击时读取本仓 GitHub 正式 Release 元数据（排除草稿与预发布），要求存在已上传完成、大小大于 0、命名匹配 `AnhePlayer-iOS-<tag>-unsigned.ipa` 或 `AnhePlayer-iOS-<tag>-build<数字构建号>-unsigned.ipa` 的 IPA 资产后比对版本号；不提供自动检查、自动签名或直接安装。发现新版本后仍请到 GitHub Releases 页下载 IPA、核对 `SHA256SUMS.txt` 并自行签名侧载。
 - **离线试听**：「设置 → 播放随附音乐」会用随包附带的《晨光》（dawn.m4a）与《暮色》（dusk.m4a）两段原创 12 秒 AAC 曲目替换当前播放队列（页面有明确说明），无需网络或音源；两段音频也可用于无网双曲连播验收。
 

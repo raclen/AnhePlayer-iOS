@@ -61,19 +61,28 @@ private final class WebDAVFixtureProtocol: URLProtocol {
               request.value(forHTTPHeaderField: "Cookie") == nil else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
         }
-        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let path = (URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var status = 500, headers = ["Content-Type": "application/json"], body = Data()
-        switch (request.httpMethod ?? "", path) {
-        case ("PROPFIND", "dav") where request.value(forHTTPHeaderField: "Depth") == "0": status = 207
-        case ("GET", "dav/AnhePlayer/AnhePlayerBackup.json"), ("GET", "race/AnhePlayer/AnhePlayerBackup.json"):
-            status = 200; headers["ETag"] = "\"snapshot\""; body = Self.backup
-        case ("GET", "empty/AnhePlayer/AnhePlayerBackup.json"): status = 404
-        case ("GET", "weak/AnhePlayer/AnhePlayerBackup.json"): status = 200; headers["ETag"] = "W/\"old\""; body = Self.backup
-        case ("MKCOL", "empty/AnhePlayer"): status = 201
-        case ("PUT", "empty/AnhePlayer/AnhePlayerBackup.json") where request.value(forHTTPHeaderField: "If-None-Match") == "*": status = 201
-        case ("PUT", "dav/AnhePlayer/AnhePlayerBackup.json") where request.value(forHTTPHeaderField: "If-Match") == "\"snapshot\"": status = 204
-        case ("PUT", "race/AnhePlayer/AnhePlayerBackup.json") where request.value(forHTTPHeaderField: "If-Match") == "\"snapshot\"": status = 412
-        default: break
+        if request.httpMethod == "PROPFIND" {
+            guard request.value(forHTTPHeaderField: "Depth") == "0" else { preconditionFailure("PROPFIND 必须 Depth: 0") }
+            switch path {
+            case "dav", "dav/AnhePlayer", "race/AnhePlayer", "weak/AnhePlayer", "empty": status = 207
+            case "empty/AnhePlayer": status = 404
+            default: break
+            }
+        } else {
+            switch (request.httpMethod ?? "", path) {
+            case ("GET", "dav/AnhePlayer/AnhePlayerBackup.json"), ("GET", "race/AnhePlayer/AnhePlayerBackup.json"):
+                status = 200; headers["ETag"] = "\"snapshot\""; body = Self.backup
+            case ("GET", "empty/AnhePlayer/AnhePlayerBackup.json"): status = 404
+            case ("GET", "weak/AnhePlayer/AnhePlayerBackup.json"): status = 200; headers["ETag"] = "W/\"old\""; body = Self.backup
+            case ("MKCOL", "empty/AnhePlayer"): status = 201
+            case ("PUT", "empty/AnhePlayer/AnhePlayerBackup.json") where request.value(forHTTPHeaderField: "If-None-Match") == "*": status = 201
+            case ("PUT", "dav/AnhePlayer/AnhePlayerBackup.json") where request.value(forHTTPHeaderField: "If-Match") == "\"snapshot\"": status = 204
+            case ("PUT", "race/AnhePlayer/AnhePlayerBackup.json") where request.value(forHTTPHeaderField: "If-Match") == "\"snapshot\"": status = 412
+            default: break
+            }
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -472,6 +481,7 @@ enum ProtocolSmoke {
         try await ArtistSearchSmoke.run()
         try await QishuiBatchSmoke.run()
         try await WebDAVCompanionSmoke.run()
+        try await WebDAVDirectorySmoke.run()
         try await WebDAVSourceSmoke.run()
         try await DownloadQualitySmoke.run()
         try await OnlinePlaybackRecoverySmoke.run()
@@ -1143,7 +1153,8 @@ enum ProtocolSmoke {
         }
         let dav = try client("dav")
         try await dav.check()
-        guard let file = try await dav.read() else { preconditionFailure("应读取到安卓格式备份") }
+        let davTarget = try await dav.prepareForWriting()
+        guard let file = try await dav.read(from: davTarget) else { preconditionFailure("应读取到安卓格式备份") }
         precondition(file.etag == "\"snapshot\"")
         let remote = try WebDAVBackup.decode(file.data)
         let preview = remote.preview
@@ -1230,14 +1241,16 @@ enum ProtocolSmoke {
         let mergedFill = try WebDAVLocalState(playlists: [], favorites: [Track(source: "wy", sourceId: "0007", title: "本机标题", artist: "本机歌手", seconds: 12, sourceData: nil)], stations: []).importing(remoteSimple, replacing: false)
         precondition(mergedFill.favorites[0].sourceData?.songmid == "0007" && mergedFill.favorites[0].sourceData?.source == "wy"
                      && mergedFill.favorites[0].title == "本机标题")
-        try await dav.write(encoded, replacing: file)
+        try await dav.write(encoded, replacing: file, to: davTarget)
         let empty = try client("empty")
-        let absent = try await empty.read(); precondition(absent == nil)
-        try await empty.write(outbound, replacing: nil)
+        let emptyTarget = try await empty.prepareForWriting()
+        let absent = try await empty.read(from: emptyTarget); precondition(absent == nil)
+        try await empty.write(outbound, replacing: nil, to: emptyTarget)
         for (folder, expected) in [("race", "已变更"), ("weak", "ETag")] {
             let other = try client(folder)
-            guard let previous = try await other.read() else { preconditionFailure("测试服务器已有文件") }
-            do { try await other.write(outbound, replacing: previous); preconditionFailure("不应覆盖云端") }
+            let target = try await other.prepareForWriting()
+            guard let previous = try await other.read(from: target) else { preconditionFailure("测试服务器已有文件") }
+            do { try await other.write(outbound, replacing: previous, to: target); preconditionFailure("不应覆盖云端") }
             catch let error as PlayerIssue { precondition(error.message.contains(expected)) }
         }
 
@@ -1690,17 +1703,56 @@ enum ProtocolSmoke {
         precondition((try? AppRelease.version(in: preRelease)) == nil)
         let flaggedDraft = try releaseJSON(tag: "v0.2.10", assets: [asset("AnhePlayer-iOS-v0.2.10-build51-unsigned.ipa")], draft: true)
         precondition((try? AppRelease.version(in: flaggedDraft)) == nil)
-        let diagnostics = AppDiagnostics(capacity: 2, clock: { 30 })
-        diagnostics.record(.source, .importFile)
-        diagnostics.record(.player, .queueOpen, count: 3, index: 1)
-        diagnostics.record(.backup, .failure)
-        let system = OperatingSystemVersion(majorVersion: 16, minorVersion: 0, patchVersion: 1)
-        let report = diagnostics.report(version: "0.2.10", build: "20", system: system)
-        precondition(diagnostics.entries.count == 2 && !report.contains("导入文件") && report.contains("项数 3 · 索引 1"))
-        precondition(report.contains("iOS 16.0.1") && report.contains("WebDAV · 失败"))
+        checkRuntimeLog()
+        print("支持页：版本与 IPA 校验、诊断格式与错误分类、截断与清空通过")
+    }
+
+    @MainActor
+    private static func checkRuntimeLog() {
+        var now: TimeInterval = 30
+        let diagnostics = AppDiagnostics(capacity: 4, clock: { now })
+        let os = OperatingSystemVersion(majorVersion: 18, minorVersion: 7, patchVersion: 7)
+        diagnostics.record(.app, .launch)
+        now += 1
+        let picker = diagnostics.newTrace(.lx)
+        diagnostics.record(.playlistImport, .chooseFiles, trace: picker)
+        now += 0.125
+        diagnostics.record(.player, .queueRows, count: 3, index: 1)
+        let prefetch = diagnostics.newTrace(.prefetch)
+        now += 0.5
+        let untrusted = "untrusted-value\n[00:00:00.000][E][App]"
+        let issue = PlayerIssue(untrusted, code: .scriptFailure)
+        diagnostics.record(.player, .resolveFailed, trace: prefetch, platform: PlaybackLogPlatform(source: untrusted),
+                           reason: .classify(issue))
+        diagnostics.record(.playlistImport, .previewFailed, trace: picker,
+                           fileType: AppDiagnostics.FileType(rawValue: untrusted) ?? .other, reason: .badGzip)
+        let report = diagnostics.report(version: "0.1.40", build: "52", system: os)
+        let lines = report.components(separatedBy: "\n")
+        precondition(lines.count == 6 && lines[0].contains("AnhePlayer 0.1.40 (52) | iOS 18.7.7"))
+        precondition(lines[1].contains("entries=4 capacity=4 dropped=1 order=oldest_first index_base=0"))
+        precondition(!report.contains("event=launch") && !report.contains("untrusted-value"))
+        precondition(lines[2].range(of: #"^\[[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}\]\[I\]\[PlaylistImport\] event=picker_requested "#, options: .regularExpression) != nil)
+        precondition(lines[3].contains("[D][Player] event=queue_rows seq=3 t_ms=1125 count=3 index=1"))
+        precondition(lines[4].contains("[W][Player] event=resolve_failed") && lines[4].hasSuffix("op=2 mode=prefetch elapsed_ms=500 platform=unknown reason=script_failure"))
+        precondition(lines[5].contains("[E][PlaylistImport] event=preview_failed") && lines[5].hasSuffix("op=1 mode=lx elapsed_ms=625 type=other reason=invalid_gzip"))
+        precondition(!diagnostics.report(version: untrusted, build: untrusted, system: os).contains("untrusted-value"))
+        precondition(DiagnosticCode.classify(URLError(.timedOut)) == .timeout)
+        precondition(DiagnosticCode.classify(CocoaError(.fileReadNoPermission)) == .accessDenied)
+        precondition(DiagnosticCode.classify(CocoaError(.userCancelled)) == .cancelled)
+        precondition(DiagnosticCode.classify(URLError(.notConnectedToInternet)) == .offline)
+        precondition(DiagnosticCode.classify(CancellationError()) == .cancelled)
+        precondition(DiagnosticCode.classify(PlayerIssue(untrusted)) == .unknown)
+        precondition(DiagnosticCode.playback(.stallTimeout) == .stallTimeout)
+        diagnostics.record(.playlistImport, .previewFailed, trace: picker, reason: .cancelled)
+        precondition(diagnostics.entries.last?.line.contains("[I][PlaylistImport] event=cancelled") == true)
         diagnostics.clear()
-        precondition(diagnostics.entries.isEmpty)
-        print("支持页：正式版本与 IPA 校验、数值版本比较、有界诊断与清空通过")
+        precondition(diagnostics.entries.isEmpty && diagnostics.dropped == 0)
+        precondition(!diagnostics.report(version: "1", build: "2", system: os).contains("event="))
+        diagnostics.record(.playlistImport, .chooseFiles, trace: diagnostics.newTrace(.lx))
+        precondition(diagnostics.entries.count == 1 && diagnostics.entries[0].line.contains("seq=7 t_ms=1625 op=3 mode=lx elapsed_ms=0"))
+        let bounded = AppDiagnostics(capacity: 1_000)
+        for _ in 0...300 { bounded.record(.settings, .page) }
+        precondition(bounded.entries.count == 300 && bounded.dropped == 1)
     }
 
     @MainActor
@@ -1779,6 +1831,10 @@ enum ProtocolSmoke {
         let plainFile = temp.appendingPathComponent("旧版.json")
         try legacy.write(to: plainFile)
         let old = try LXPlaylistFile.read(from: plainFile)
+        do {
+            _ = try LXPlaylistFile.read(from: plainFile.appendingPathExtension("txt"))
+            preconditionFailure("选错文件时应在读取前拒绝")
+        } catch let issue as PlayerIssue { precondition(issue.diagnosticCode == .wrongExtension) }
         precondition(old.map(\.title) == ["旧版", "未命名歌单 2"] && old[1].tracks.isEmpty)
         precondition(old[0].tracks.map(\.id) == ["kw_0042", "wy_9876543210987654321"] && old[0].tracks[0].seconds == 0)
         precondition(old[0].tracks[1].sourceData?.meta.picUrl == nil && old[0].tracks[1].sourceData?.meta.qualitys.map(\.type) == ["320k"])
@@ -1787,22 +1843,22 @@ enum ProtocolSmoke {
         let combined = try LXPlaylistFile.parse(multiMember)
         precondition(combined[0].tracks == tracks)
 
-        func rejects(_ data: Data, containing text: String) throws {
+        func rejects(_ data: Data, containing text: String, code: DiagnosticCode = .invalidPlaylist) throws {
             do { _ = try LXPlaylistFile.parse(data); preconditionFailure("非法文件不应被接受") }
-            catch let issue as PlayerIssue { precondition(issue.message.contains(text)) }
+            catch let issue as PlayerIssue { precondition(issue.message.contains(text) && issue.diagnosticCode == code) }
         }
         try rejects(Data(#"{"type":"setting","data":{}}"#.utf8), containing: "不是设置或完整备份")
         try rejects(Data(#"{"type":"playListPart_v2","data":{"list":null}}"#.utf8), containing: "无法识别")
-        try rejects(Data([31, 139, 8]), containing: "无法解压")
+        try rejects(Data([31, 139, 8]), containing: "无法解压", code: .badGzip)
         var damaged = archive
         damaged[damaged.count - 8] ^= 1
-        try rejects(damaged, containing: "无法解压")
-        try rejects(archive + Data([0xff]), containing: "无法解压")
+        try rejects(damaged, containing: "无法解压", code: .badGzip)
+        try rejects(archive + Data([0xff]), containing: "无法解压", code: .badGzip)
         let oversize = Data(repeating: 0, count: 8 * 1024 * 1024 + 1)
-        try rejects(oversize, containing: "超过 8 MiB")
-        try rejects(try gzip(oversize), containing: "超过 8 MiB")
+        try rejects(oversize, containing: "超过 8 MiB", code: .tooLarge)
+        try rejects(try gzip(oversize), containing: "超过 8 MiB", code: .tooLarge)
         let rows = String(repeating: "null,", count: 20_000) + "null"
-        try rejects(Data(#"{"type":"playListPart","data":{"list":[\#(rows)]}}"#.utf8), containing: "20,000")
+        try rejects(Data(#"{"type":"playListPart","data":{"list":[\#(rows)]}}"#.utf8), containing: "20,000", code: .entryLimit)
 
         let storage = temp.appendingPathComponent("歌单.json")
         let playlists = LocalPlaylists(storageURL: storage)

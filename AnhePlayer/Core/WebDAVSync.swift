@@ -21,6 +21,7 @@ final class WebDAVSync: ObservableObject {
     private let baselines: WebDAVCompanionBaselines
     private var pendingRestore: WebDAVBackup?
     private var pendingCompanion: WebDAVCompanion.Document?
+    private var pendingTarget: WebDAVClient.Target?
     private var previewContent: WebDAVContentOptions?
     private var subscriptions = Set<AnyCancellable>()
     private var autoTask: Task<Void, Never>?
@@ -65,11 +66,10 @@ final class WebDAVSync: ObservableObject {
             let selection = selection ?? content
             guard !selection.isEmpty else { throw PlayerIssue("请至少开启一项同步内容。") }
             // 重新开启分区先取并集，不能把关闭期间的本机缺失误当删除。
-            var sections = try baselines.sections(for: candidate)
-            for section in WebDAVCompanion.Section.allCases where !selection.enabled.contains(section) || !content.enabled.contains(section) {
-                sections.removeValue(forKey: section.rawValue)
-            }
-            try WebDAVLocalWrite.apply([baselines.prepareWrite(sections, for: candidate)])
+            let keeping = Set(WebDAVCompanion.Section.allCases.filter {
+                selection.enabled.contains($0) && content.enabled.contains($0)
+            }.map(\.rawValue))
+            try WebDAVLocalWrite.apply([baselines.prepareClearingDisabledSections(for: candidate, keeping: keeping)])
             try WebDAVKeychain.save(candidate)
             try selection.save(preferences); content = selection
             if configuration != candidate { lastSync = nil }
@@ -105,18 +105,19 @@ final class WebDAVSync: ObservableObject {
 
     func backup() {
         run("正在备份…") { client in
-            let companion = try await self.companionPlan(client, backupOnly: true)
+            let target = try await client.prepareForWriting()
+            let companion = try await self.companionPlan(client, target: target, backupOnly: true)
             if self.content.songs {
-                let remote = try await client.read()
+                let remote = try await client.read(from: target)
                 let local = try self.snapshot().export()
                 if let remote {
                     let existing = try WebDAVBackup.decode(remote.data)
                     let combined = existing.merging(local)
-                    if combined.hasChanges { try await client.write(combined.document.encode(), replacing: remote) }
-                } else { try await client.write(local.encode(), replacing: nil) }
+                    if combined.hasChanges { try await client.write(combined.document.encode(), replacing: remote, to: target) }
+                } else { try await client.write(local.encode(), replacing: nil, to: target) }
             }
             if let companion, companion.plan.needsUpload {
-                try await client.write(companion.plan.document.encode(), replacing: companion.remote, resource: .companion)
+                try await client.write(companion.plan.document.encode(), replacing: companion.remote, resource: .companion, to: target)
             }
             // 单向备份没有应用云端并集，绝不推进用于判断删除的基线。
             self.companionSummary = companion?.plan.summary
@@ -128,8 +129,15 @@ final class WebDAVSync: ObservableObject {
         guard operation == nil, preview == nil, configuration != nil else { return }
         wantsPreview = true
         run("正在读取恢复预览…") { client in
-            let remote = self.content.songs ? try await client.read() : nil
-            let extended = self.content.enabled.isEmpty ? nil : try await client.read(resource: .companion)
+            let target = try await client.resolveForReading()
+            let remote: WebDAVClient.RemoteFile?
+            let extended: WebDAVClient.RemoteFile?
+            if let target {
+                remote = self.content.songs ? try await client.read(from: target) : nil
+                extended = self.content.enabled.isEmpty ? nil : try await client.read(resource: .companion, from: target)
+            } else {
+                remote = nil; extended = nil
+            }
             guard self.wantsPreview else { return "已关闭恢复预览，本机未修改。" }
             let document = try remote.map { try WebDAVBackup.decode($0.data) }
             let companion = try extended.map { try WebDAVCompanion.Document(data: $0.data) }
@@ -139,14 +147,14 @@ final class WebDAVSync: ObservableObject {
             guard document != nil || !plan.summary.sections.isEmpty else {
                 throw PlayerIssue("云端没有已选扩展分区，本机内容不会被清空。")
             }
-            self.pendingRestore = document; self.pendingCompanion = companion; self.previewContent = self.content
+            self.pendingRestore = document; self.pendingCompanion = companion; self.pendingTarget = target; self.previewContent = self.content
             self.preview = .init(backup: document?.preview, companion: plan.summary)
             return "请选择恢复方式，尚未修改本机。"
         }
     }
 
     func restore(replacing: Bool) {
-        guard let preview, let configuration, !replacing || preview.canReplace, operation == nil,
+        guard let preview, let configuration, let target = pendingTarget, !replacing || preview.canReplace, operation == nil,
               previewContent == content else { return }
         let backup = pendingRestore, companion = pendingCompanion
         perform("正在验证并恢复…") {
@@ -157,10 +165,10 @@ final class WebDAVSync: ObservableObject {
             guard !replacing || plan.summary.skipped == 0 else { throw PlayerIssue("存在未识别的扩展条目，不能覆盖本机；请使用合并恢复。") }
             var writes = try await self.companionWrites(plan.targets)
             if let backup, let local { writes += try self.localWrites(local.importing(backup, replacing: replacing)) }
-            var bases = try self.baselines.sections(for: configuration)
+            var bases = try self.baselines.sections(for: target, username: configuration.username)
             // 单向恢复不等于两端达成一致，下次同步必须先并集。
             for section in plan.targets.keys { bases.removeValue(forKey: section.rawValue) }
-            if !plan.targets.isEmpty { writes.append(try self.baselines.prepareWrite(bases, for: configuration)) }
+            if !plan.targets.isEmpty { writes.append(try self.baselines.prepareWrite(bases, for: target, username: configuration.username)) }
             let oldUnchanged = try local.map { try self.snapshot() == $0 } ?? true
             guard oldUnchanged, self.sameCompanion(extendedLocal, try self.companionSnapshot(sections: sections)) else {
                 throw PlayerIssue("验证期间本机内容有新变更，请重新读取预览；未覆盖本机。")
@@ -173,26 +181,27 @@ final class WebDAVSync: ObservableObject {
     }
 
     func discardPreview(schedule: Bool = true) {
-        wantsPreview = false; pendingRestore = nil; pendingCompanion = nil; preview = nil; previewContent = nil
+        wantsPreview = false; pendingRestore = nil; pendingCompanion = nil; pendingTarget = nil; preview = nil; previewContent = nil
         if schedule, needsLaterSync { scheduleAuto() }
     }
 
     func synchronize() {
         run("正在双向同步…", satisfiesAutoSync: true) { client in
-            let companion = try await self.companionPlan(client, backupOnly: false)
+            let target = try await client.prepareForWriting()
+            let companion = try await self.companionPlan(client, target: target, backupOnly: false)
             let writes = try await self.companionWrites(companion?.plan.targets ?? [:])
             var status = "已完成所选扩展内容同步。"
-            if self.content.songs { status = try await self.synchronizeSongs(client) }
+            if self.content.songs { status = try await self.synchronizeSongs(client, target: target) }
             if let companion {
                 if companion.plan.needsUpload {
-                    try await client.write(companion.plan.document.encode(), replacing: companion.remote, resource: .companion)
+                    try await client.write(companion.plan.document.encode(), replacing: companion.remote, resource: .companion, to: target)
                 }
                 guard self.sameCompanion(companion.local, try self.companionSnapshot()) else {
                     self.needsLaterSync = true
                     throw PlayerIssue("同步期间本机扩展内容有新变更，未覆盖本机或推进基线，请重新同步。")
                 }
                 guard let configuration = self.configuration else { throw PlayerIssue("WebDAV 配置已失效。") }
-                let baseline = try self.baselines.prepareWrite(companion.plan.bases, for: configuration)
+                let baseline = try self.baselines.prepareWrite(companion.plan.bases, for: target, username: configuration.username)
                 try self.applyWrites(writes + [baseline])
                 self.companionSummary = companion.plan.summary
             }
@@ -203,15 +212,15 @@ final class WebDAVSync: ObservableObject {
     }
 
     // 保持旧文件双向并集、不传播删除的行为，不复用扩展三路合并。
-    private func synchronizeSongs(_ client: WebDAVClient) async throws -> String {
-        let remote = try await client.read()
+    private func synchronizeSongs(_ client: WebDAVClient, target: WebDAVClient.Target) async throws -> String {
+        let remote = try await client.read(from: target)
         let local = try self.snapshot(), upload = local.export()
         let status: String
         if let remote {
             let existing = try WebDAVBackup.decode(remote.data)
             let combined = existing.merging(upload)
             let mergedLocal = try local.importing(combined.document, replacing: false)
-            if combined.hasChanges { try await client.write(combined.document.encode(), replacing: remote) }
+            if combined.hasChanges { try await client.write(combined.document.encode(), replacing: remote, to: target) }
             guard try self.snapshot() == local else {
                 self.needsLaterSync = true
                 throw PlayerIssue("同步期间本机内容有新变更，未覆盖本机，请重新同步。")
@@ -219,7 +228,7 @@ final class WebDAVSync: ObservableObject {
             try self.apply(mergedLocal)
             status = combined.hasChanges || mergedLocal != local ? "双向合并同步完成。" : "两端没有需要合并的新内容。"
         } else {
-            try await client.write(upload.encode(), replacing: nil)
+            try await client.write(upload.encode(), replacing: nil, to: target)
             status = "已创建云端备份。"
         }
         return status
@@ -259,13 +268,13 @@ final class WebDAVSync: ObservableObject {
         let plan: WebDAVCompanion.Plan
     }
 
-    private func companionPlan(_ client: WebDAVClient, backupOnly: Bool) async throws -> CompanionOperation? {
+    private func companionPlan(_ client: WebDAVClient, target: WebDAVClient.Target, backupOnly: Bool) async throws -> CompanionOperation? {
         guard !content.enabled.isEmpty else { return nil }
-        let remote = try await client.read(resource: .companion)
+        let remote = try await client.read(resource: .companion, from: target)
         let document = try remote.map { try WebDAVCompanion.Document(data: $0.data) }
         let local = try companionSnapshot()
         guard let configuration else { throw PlayerIssue("WebDAV 配置已失效。") }
-        let bases = try baselines.sections(for: configuration)
+        let bases = try baselines.sections(for: target, username: configuration.username)
         let plan = try WebDAVCompanion.plan(document: document, local: local, bases: bases, backupOnly: backupOnly)
         // 在任何远端写入前检查编码及总大小，不能上传一半才发现扩展超限。
         _ = try plan.document.encode()

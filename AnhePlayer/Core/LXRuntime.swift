@@ -69,7 +69,7 @@ final class LXRuntime {
                 // 即使用户导入的脚本同步卡住，也不要让界面无限等待。
                 let timeout = DispatchWorkItem { [weak self] in
                     let message = initialization?.timeoutMessage ?? "音源解析超时，请重试或更换脚本。"
-                    let error = PlayerIssue(message)
+                    let error = PlayerIssue(message, code: initialization == nil ? .resolveTimeout : .initTimeout)
                     once.send(.failure(error))
                     self?.queue.async { [weak self] in self?.finishOwner(id, .failure(error)) }
                 }
@@ -119,7 +119,7 @@ final class LXRuntime {
         _ = try await perform(id: "init", seconds: 15, initialization: progress) { runtime in
             runtime.initializationProgress = progress
             progress.update(.creatingEnvironment)
-            guard let js = JSContext() else { throw PlayerIssue("无法创建音源运行环境。") }
+            guard let js = JSContext() else { throw PlayerIssue("无法创建音源运行环境。", code: .initialize) }
             runtime.context = js
             // 顶层脚本执行完再确认 init，防止先发 inited 后抛错的脚本被持久化。
             let finish: @convention(block) (String, Bool, String) -> Void = { [weak runtime] id, ok, value in
@@ -132,9 +132,9 @@ final class LXRuntime {
                             runtime.pending.removeValue(forKey: id)?(.success(value))
                             runtime.initializationProgress = nil
                         } else {
-                            runtime.finishOwner(id, .failure(PlayerIssue("此音源没有注册歌曲解析回调。")))
+                            runtime.finishOwner(id, .failure(PlayerIssue("此音源没有注册歌曲解析回调。", code: .sourceNotReady)))
                         }
-                    } else { runtime.finishOwner(id, ok ? .success(value) : .failure(PlayerIssue(value))) }
+                    } else { runtime.finishOwner(id, ok ? .success(value) : .failure(PlayerIssue(value, code: .scriptFailure))) }
                 }
             }
             let http: @convention(block) (String, String, String, String) -> Void = { [weak runtime] id, url, options, owner in
@@ -177,10 +177,10 @@ final class LXRuntime {
                         "author": annotation("author", script), "homepage": annotation("homepage", script), "rawScript": script]
             progress.update(.installingBridge)
             runtime.bridge = js.evaluateScript(bootstrap)?.call(withArguments: [host, meta])
-            guard js.exception == nil, runtime.bridge?.isObject == true else { throw PlayerIssue("内置音源桥初始化失败。") }
+            guard js.exception == nil, runtime.bridge?.isObject == true else { throw PlayerIssue("内置音源桥初始化失败。", code: .initialize) }
             progress.update(.executingScript)
             js.evaluateScript(script)
-            guard js.exception == nil else { throw PlayerIssue("脚本加载时出错，请确认它是兼容的洛雪移动端音源。") }
+            guard js.exception == nil else { throw PlayerIssue("脚本加载时出错，请确认它是兼容的洛雪移动端音源。", code: .scriptFailure) }
             runtime.updateInitializationProgress()
             let declared = runtime.bridge?.invokeMethod("supportedPlatforms", withArguments: [])?.toArray() as? [String] ?? []
             runtime.supportedPlatforms = Set(declared.compactMap { raw in
@@ -255,7 +255,7 @@ final class LXRuntime {
             return
         }
         let message = owner == "init" ? "脚本在初始化回调中出错，请检查音源版本或兼容性。" : "音源回调出错，请重试或更换脚本。"
-        finishOwner(owner, .failure(PlayerIssue(message)))
+        finishOwner(owner, .failure(PlayerIssue(message, code: .scriptFailure)))
     }
 
     private func updateInitializationProgress() {

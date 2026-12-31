@@ -45,11 +45,26 @@ struct LibraryView: View {
             case .search: return .search
             case .sources: return .source
             case .backup: return .backup
-            case .settings, .playbackSettings, .audioEffects, .presentation, .extensions, .radioSettings, .diagnostics, .about: return .settings
-            case .charts, .popularPlaylists, .netease, .qq: return .discovery
-            case .radio, .radioList: return .radio
+            case .settings: return .settings
+            case .playbackSettings: return .playbackSettings
+            case .audioEffects: return .audioEffects
+            case .presentation: return .presentation
+            case .extensions: return .extensions
+            case .radioSettings: return .radioSettings
+            case .diagnostics: return .diagnostics
+            case .about: return .about
+            case .charts: return .charts
+            case .popularPlaylists: return .popularPlaylists
+            case .netease: return .netease
+            case .qq: return .qq
+            case .radio: return .radio
+            case .radioList: return .radioList
             case .downloads: return .downloads
-            case .localMusic, .collection, .playlists, .playlist: return .library
+            case .localMusic: return .library
+            case .collection(.favorites): return .favorites
+            case .collection(.recent): return .recent
+            case .playlists: return .playlists
+            case .playlist: return .playlist
             }
         }
 
@@ -121,7 +136,6 @@ struct LibraryView: View {
                         .navigationDestination(for: Destination.self) { destination in
                             page(for: destination)
                                 .navigationBarBackButtonHidden(destination.isRootModule)
-                                .onAppear { AppDiagnostics.shared.record(destination.diagnosticArea, .page) }
                                 .toolbar { drawerToolbar(for: destination) }
                                 .safeAreaInset(edge: .bottom, spacing: 0) {
                                     miniPlayerSpacer(showingRadio: destination.isRadioPage)
@@ -184,7 +198,9 @@ struct LibraryView: View {
         } message: {
             if let track = newPlaylistTrack { Text("创建后将加入《\(track.title)》。") }
         }
+        .onAppear { AppDiagnostics.shared.record(activeDestination.diagnosticArea, .page) }
         .onChange(of: activeDestination) { destination in
+            AppDiagnostics.shared.record(destination.diagnosticArea, .page)
             if drawer.visible { setDrawerOpen(false) }
             // App 内离开电台才停播；进入列表、锁屏或切到后台不走这里的退出分支。
             if !destination.isRadioPage { player.leaveRadio() }
@@ -1137,7 +1153,7 @@ private struct SourcesView: View {
         .navigationTitle("洛雪音源")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $choosing) {
-            SourceFilePicker { url in
+            SingleFileImportPicker { url in
                 choosing = false
                 if let url { importFile(url) }
             }
@@ -1146,7 +1162,7 @@ private struct SourcesView: View {
             get: { replaceTargetID.map { IdentifiableUUID(id: $0) } },
             set: { if $0 == nil { replaceTargetID = nil } }
         )) { target in
-            SourceFilePicker { url in
+            SingleFileImportPicker { url in
                 let targetID = target.id
                 replaceTargetID = nil
                 if let url {
@@ -1214,13 +1230,13 @@ private struct SourcesView: View {
     }
 }
 
-private struct SourceFilePicker: UIViewControllerRepresentable {
+struct SingleFileImportPicker: UIViewControllerRepresentable {
+    var contentTypes: [UTType] = [.item]
     let onSelection: (URL?) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // 由系统复制所选文档到 App；不依赖原文件的访问权限持续到异步验证阶段。
-        // 文件提供方可把 .js 标记为文本或其他类型，由导入逻辑统一检查扩展名。
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        // 音源和歌单都只读系统交付的副本，不要求提供方支持原位打开。实际格式由各自的导入逻辑检查。
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
         picker.allowsMultipleSelection = false
         picker.delegate = context.coordinator
         return picker
@@ -1231,14 +1247,20 @@ private struct SourceFilePicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onSelection: onSelection) }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onSelection: (URL?) -> Void
+        private var onSelection: ((URL?) -> Void)?
         init(onSelection: @escaping (URL?) -> Void) { self.onSelection = onSelection }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            onSelection(urls.first)
+            finish(urls.first)
         }
 
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onSelection(nil) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
+
+        private func finish(_ url: URL?) {
+            let callback = onSelection
+            onSelection = nil
+            callback?(url)
+        }
     }
 }
 
@@ -1363,7 +1385,7 @@ private struct SourceUpdateAlertSheet: View {
                 errorMessage = nil
             }
             .sheet(isPresented: $choosingFile) {
-                SourceFilePicker { url in
+                SingleFileImportPicker { url in
                     choosingFile = false
                     guard let url else { return }
                     replacing = true
