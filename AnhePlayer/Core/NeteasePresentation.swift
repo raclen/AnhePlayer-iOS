@@ -2,6 +2,7 @@ import Foundation
 
 struct SongPresentationTransport: Sendable {
     static let online = Self(session: Web.catalog)
+    static let nowPlayingArtwork = Self(session: Web.session(allowsRedirects: false, resourceTimeout: 12))
     // 离线保存只使用既有目录入口。重定向响应不能为其他地址授予保存权限。
     static let offline = Self(session: Web.session(allowsRedirects: false, resourceTimeout: 12), forOfflineStorage: true)
     let session: URLSession

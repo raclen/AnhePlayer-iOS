@@ -389,7 +389,14 @@ private final class OfflinePresentationFixture: URLProtocol {
             if query?.contains(.init(name: "id", value: "9007199254740993")) == true { headers["Cache-Control"] = "private, No-StOrE" }
             data = Data(#"{"code":200,"lrc":{"lyric":"[00:01.25]第一行\n[00:03.50]第二行"}}"#.utf8)
         case ("music.163.com", "/api/song/detail/"):
-            let image = query?.contains(.init(name: "ids", value: "[9007199254740993]")) == true ? "restricted" : "cover"
+            let ids = query?.first { $0.name == "ids" }?.value
+            let image: String
+            switch ids {
+            case "[9007199254740993]": image = "restricted"
+            case "[884]": preconditionFailure("曲目已有有效封面，无需查询详情")
+            case "[885]": image = "invalid"
+            default: image = "cover"
+            }
             data = Data(#"{"code":200,"songs":[{"album":{"picUrl":"https://p1.music.126.net/\#(image).png"}}]}"#.utf8)
         case ("p1.music.126.net", "/invalid.png"):
             headers["Content-Type"] = "image/png"
@@ -407,6 +414,13 @@ private final class OfflinePresentationFixture: URLProtocol {
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
+    override func stopLoading() {}
+}
+
+private final class NoNetworkPresentationFixture: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { preconditionFailure("离线资料、下载封面和电台不得发起封面请求") }
     override func stopLoading() {}
 }
 
@@ -575,6 +589,10 @@ enum ProtocolSmoke {
         let presentationConfig = URLSessionConfiguration.ephemeral; presentationConfig.protocolClasses = [OfflinePresentationFixture.self]
         let presentationSession = URLSession(configuration: presentationConfig); defer { presentationSession.invalidateAndCancel() }
         let transport = SongPresentationTransport(session: presentationSession, forOfflineStorage: true)
+        let rejectingConfig = URLSessionConfiguration.ephemeral; rejectingConfig.protocolClasses = [NoNetworkPresentationFixture.self]
+        let rejectingSession = URLSession(configuration: rejectingConfig); defer { rejectingSession.invalidateAndCancel() }
+        let rejecting = SongPresentationTransport(session: rejectingSession)
+        let local = LocalMusicFiles(directory: temp.appendingPathComponent("本地曲库", isDirectory: true))
         func url(_ path: String) -> URL { URL(string: "https://offline.fixture.invalid/\(path)?sig=do-not-persist")! }
         func withDuration(_ track: Track, _ seconds: Int) -> Track {
             .init(source: track.source, sourceId: track.sourceId, title: track.title, artist: track.artist, seconds: seconds, sourceData: track.sourceData)
@@ -684,6 +702,9 @@ enum ProtocolSmoke {
         let restricted = files.presentation(for: first)!
         precondition(restricted.lyrics() == nil && restricted.artwork() == nil && downloader.failure == nil)
         precondition(downloader.presentationMessage?.contains("音频不受影响") == true)
+        let missingDownloadedCover = await PlaybackSongPresentation(local: local, downloads: files)
+            .systemArtwork(for: first, allowsNetwork: true, using: rejecting)
+        precondition(missingDownloadedCover == nil, "只有音频的下载副本不能回退到在线封面")
         let unchangedAudio = try Data(contentsOf: firstAudio)
         precondition(unchangedAudio == originalBytes)
 
@@ -722,19 +743,17 @@ enum ProtocolSmoke {
         precondition(unavailable?.available == false && restarted.address(for: first) == nil)
         await downloader.reload(force: true)
         precondition(downloader.item(for: first)?.available == false && !downloader.start(first))
-        let local = LocalMusicFiles(directory: temp.appendingPathComponent("本地曲库", isDirectory: true))
-        // 使用拒绝这些主机的会话，若本地读取误发网络请求则此处抛错。
         let localPresentation = PlaybackSongPresentation(local: local, downloads: restarted)
-        let rejecting = SongPresentationTransport(session: session)
         let restoredLyrics = try await localPresentation.lyrics(for: second, offlineOnly: false, using: rejecting)
         let restoredCover = try await localPresentation.artwork(for: second, offlineOnly: true, using: rejecting)
         precondition(restoredLyrics.isOffline && restoredLyrics.lyrics?.activeIndex(at: 3.5) == 1 && restoredCover == coverBefore)
         let absentLyrics = try await localPresentation.lyrics(for: retried, offlineOnly: false, using: rejecting)
         let absentCover = try await localPresentation.artwork(for: cancelled, offlineOnly: true, using: rejecting)
         precondition(absentLyrics.isOffline && absentLyrics.lyrics == nil && absentCover == nil)
-        let systemCover = await localPresentation.systemArtwork(for: second)
-        let absentSystemCover = await localPresentation.systemArtwork(for: retried)
-        precondition(systemCover?.width == 640 && systemCover?.height == 640 && absentSystemCover == nil)
+        for allowsNetwork in [true, false] {
+            let systemCover = await localPresentation.systemArtwork(for: second, allowsNetwork: allowsNetwork, using: rejecting)
+            precondition(systemCover?.width == 640 && systemCover?.height == 640)
+        }
         let online = try await localPresentation.lyrics(for: first, offlineOnly: false, using: .init(session: presentationSession))
         precondition(!online.isOffline && online.lyrics == timed)
         let missingArtwork = Track(source: "wy", sourceId: "881", title: "缺封面", artist: "甲", seconds: 20, sourceData: nil)
@@ -749,6 +768,19 @@ enum ProtocolSmoke {
             let onlineCover = try await localPresentation.artwork(for: track, offlineOnly: false, using: imageTransport)
             precondition(offlineCover == nil && onlineCover.flatMap { SongArtworkImage.thumbnail($0) } != nil)
         }
+        let catalogArtwork = NeteaseCatalog.track(from: ["id": "884", "name": "目录封面",
+            "al": ["picUrl": "https://p1.music.126.net/restricted.png"]])!
+        for track in [catalogArtwork, missingArtwork, brokenArtwork] {
+            let cover = await localPresentation.systemArtwork(for: track, allowsNetwork: true, using: imageTransport)
+            let offline = await localPresentation.systemArtwork(for: track, allowsNetwork: false, using: rejecting)
+            precondition(cover?.width == 640 && cover?.height == 640 && offline == nil)
+            precondition(restarted.presentation(for: track) == nil)
+        }
+        let badArtwork = Track(source: "wy", sourceId: "885", title: "无有效封面", artist: "甲", seconds: 20, sourceData: nil)
+        let invalidCover = await localPresentation.systemArtwork(for: badArtwork, allowsNetwork: true, using: imageTransport)
+        let station = Track(source: "radio", sourceId: "fixture", title: "电台", artist: "", seconds: 0, sourceData: nil)
+        let radioCover = await localPresentation.systemArtwork(for: station, allowsNetwork: true, using: rejecting)
+        precondition(invalidCover == nil && radioCover == nil)
         let sample = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("AnhePlayer/Resources/dawn.m4a")
         let importReport = try await local.importFiles([sample])
         let imported = importReport.added[0]
@@ -782,7 +814,7 @@ enum ProtocolSmoke {
         precondition(LocalPlaylists(storageURL: playlistURL).lists[1].tracks == mixed)
         try restarted.remove(downloader.item(for: second)!.record)
         precondition(!fm.fileExists(atPath: lyricsFile.path) && !fm.fileExists(atPath: coverFile.path) && restarted.address(for: second) == nil)
-        let removedSystemCover = await localPresentation.systemArtwork(for: second)
+        let removedSystemCover = await localPresentation.systemArtwork(for: second, allowsNetwork: false, using: rejecting)
         precondition(removedSystemCover == nil)
         precondition(LocalPlaylists(storageURL: playlistURL).lists[0].tracks == restoredPlaylist)
 
@@ -957,7 +989,7 @@ enum ProtocolSmoke {
         let artworkImport = try await artworkLibrary.importFiles([withArtwork])
         guard let withCover = artworkImport.added.first else { preconditionFailure("带内嵌封面的测试音频未导入") }
         let presentation = PlaybackSongPresentation(local: artworkLibrary, downloads: .init(directory: temp.appendingPathComponent("空下载库")))
-        let embeddedImage = await presentation.systemArtwork(for: withCover.track)
+        let embeddedImage = await presentation.systemArtwork(for: withCover.track, allowsNetwork: false)
         precondition(embeddedImage?.width == 64 && embeddedImage?.height == 64, "系统封面应读到本地 MP3 的内嵌图片")
         try await checkEmbeddedSongLyrics(mp3: mp3, temp: temp)
 
@@ -2254,8 +2286,21 @@ enum ProtocolSmoke {
         precondition(state.accept("补齐封面", for: updated))
         precondition(state.select(entryID: nil) == nil && state.request == nil && state.artwork == nil)
         precondition(!state.accept("清空后迟到", for: updated))
+
+        let restored = state.select(entryID: first, onlineEligible: true)!
+        precondition(!restored.allowsNetwork)
+        let started = state.select(entryID: first, onlineEligible: true, wantsPlay: true)!
+        precondition(started.allowsNetwork && !state.accept("恢复时的旧结果", for: restored))
+        precondition(state.accept("在线封面", for: started))
+        precondition(state.select(entryID: first, onlineEligible: true) == nil && state.artwork == "在线封面")
+        let offline = state.select(entryID: first, wantsPlay: true)!
+        precondition(!offline.allowsNetwork && state.artwork == nil && !state.accept("迟到的在线封面", for: started))
+        let playingOnline = state.select(entryID: first, onlineEligible: true, wantsPlay: true)!
+        precondition(playingOnline.allowsNetwork)
+        let pausedNewEntry = state.select(entryID: duplicate, onlineEligible: true)!
+        precondition(!pausedNewEntry.allowsNetwork && !state.accept("换曲后迟到", for: playingOnline))
         precondition(SongArtworkImage.thumbnail(Data("not an image".utf8)) == nil)
-        print("系统封面请求：换曲清除、重复队列条目、迟到结果及补齐刷新通过")
+        print("系统封面请求：换曲清除、迟到结果、补齐刷新及在线播放边界通过")
     }
 
     private static func checkSongDetails() {

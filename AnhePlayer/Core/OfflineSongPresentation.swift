@@ -197,11 +197,11 @@ struct PlaybackSongPresentation: Sendable {
         return nil
     }
 
-    func systemArtwork(for track: Track) async -> CGImage? {
-        // 系统封面不触发在线请求，也不读取音源返回的媒体地址。
-        let data: Data?
-        if track.isLocal { data = try? await local.artwork(for: track) }
-        else { data = downloads.presentation(for: track)?.artwork() }
+    func systemArtwork(for track: Track, allowsNetwork: Bool,
+                       using transport: SongPresentationTransport = .nowPlayingArtwork) async -> CGImage? {
+        guard !track.isRadio, !Task.isCancelled else { return nil }
+        // 复用本地优先及原平台读图规则，不使用音源地址、手选候选或跨平台匹配。
+        let data = try? await artwork(for: track, offlineOnly: !allowsNetwork, using: transport)
         guard !Task.isCancelled, let data else { return nil }
         return SongArtworkImage.thumbnail(data)
     }
@@ -211,17 +211,23 @@ struct NowPlayingArtworkState<Artwork> {
     struct Request: Equatable, Sendable {
         let entryID: UUID
         let revision: UUID?
+        let allowsNetwork: Bool
         fileprivate let id = UUID()
     }
 
     private(set) var request: Request?
     private(set) var artwork: Artwork?
 
-    mutating func select(entryID: UUID?, revision: UUID? = nil) -> Request? {
+    mutating func select(entryID: UUID?, revision: UUID? = nil,
+                         onlineEligible: Bool = false, wantsPlay: Bool = false) -> Request? {
         let revision = entryID == nil ? nil : revision
-        guard request?.entryID != entryID || request?.revision != revision else { return nil }
+        // 恢复未播放的队列时不查在线封面；已开始播放的同一条目暂停时保留封面。
+        let allowsNetwork = entryID != nil && onlineEligible &&
+            (wantsPlay || (request?.entryID == entryID && request?.allowsNetwork == true))
+        guard request?.entryID != entryID || request?.revision != revision ||
+              (request?.allowsNetwork ?? false) != allowsNetwork else { return nil }
         artwork = nil
-        request = entryID.map { Request(entryID: $0, revision: revision) }
+        request = entryID.map { Request(entryID: $0, revision: revision, allowsNetwork: allowsNetwork) }
         return request
     }
 

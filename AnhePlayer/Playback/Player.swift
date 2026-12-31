@@ -1473,14 +1473,15 @@ final class Player: ObservableObject {
         }
         let previous = artworkState.request
         let revision = eligible.flatMap { $0.track.isLocal ? localArtworkVersions[$0.track.id] : artworkVersions[$0.track.id] }
-        let request = artworkState.select(entryID: eligible?.id, revision: revision)
+        let request = artworkState.select(entryID: eligible?.id, revision: revision,
+                                          onlineEligible: !offlineOnly && eligible?.track.isLocal == false, wantsPlay: wantsPlay)
         guard artworkState.request != previous else { return }
         artworkTask?.cancel(); artworkTask = nil
         guard let request, let track = eligible?.track else { return }
         let presentation = PlaybackSongPresentation(local: offlineFiles.local, downloads: offlineFiles.downloads)
         // 文件读取和缩略图解码独立于 AVQueuePlayer，不等待封面就能开始播放。
         artworkTask = Task.detached(priority: .utility) { [weak self] in
-            let image = await presentation.systemArtwork(for: track)
+            let image = await presentation.systemArtwork(for: track, allowsNetwork: request.allowsNetwork)
             guard !Task.isCancelled else { return }
             await self?.installNowPlayingArtwork(image, for: request)
         }
@@ -1492,7 +1493,17 @@ final class Player: ObservableObject {
         artworkTask = nil
         guard let image else { return }
         let cover = UIImage(cgImage: image)
-        let artwork = MPMediaItemArtwork(boundsSize: cover.size) { _ in cover }
+        let artwork = MPMediaItemArtwork(boundsSize: cover.size) { size in
+            // 系统界面可能请求不同尺寸；等比绘制，不拉伸横版或竖版封面。
+            guard (1...cover.size.width).contains(size.width), (1...cover.size.height).contains(size.height),
+                  size != cover.size else { return cover }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let bounds = CGRect(origin: .zero, size: size)
+            return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                cover.draw(in: AVMakeRect(aspectRatio: cover.size, insideRect: bounds))
+            }
+        }
         artworkState.accept(artwork, for: request)
         updateStatus()
     }
