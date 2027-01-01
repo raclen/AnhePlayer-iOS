@@ -806,6 +806,9 @@ struct SourceScript: Codable {
                     throw PlayerIssue("链接返回的是网页，请使用音源脚本的直接下载地址（如 GitHub 的 Raw 链接）。")
                 }
             }
+            guard !startsWithHTMLDocument(data) else {
+                throw PlayerIssue("链接返回的是网页，请使用音源脚本的直接下载地址（如 GitHub 的 Raw 链接）。")
+            }
             let filename = url.deletingPathExtension().lastPathComponent
             let fallbackName = filename.isEmpty || filename == "/" ? (url.host ?? "链接音源") : filename
             return try parse(data, fallbackName: fallbackName)
@@ -814,6 +817,15 @@ struct SourceScript: Codable {
         } catch {
             throw PlayerIssue("无法下载音源，请检查链接和网络后重试。")
         }
+    }
+
+    private static func startsWithHTMLDocument(_ data: Data) -> Bool {
+        guard var prefix = String(data: data.prefix(512), encoding: .utf8) else { return false }
+        prefix = prefix.replacingOccurrences(of: "\u{FEFF}", with: "", options: .anchored)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return prefix.hasPrefix("<!doctype html") || prefix.hasPrefix("<html") ||
+            prefix.hasPrefix("<head") || prefix.hasPrefix("<body")
     }
 
     private static func readData(at url: URL) throws -> Data {

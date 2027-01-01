@@ -1195,14 +1195,14 @@ private struct SourcesView: View {
             .tint(AnheTheme.accent)
         }
         .alert("从链接导入", isPresented: $showLinkPrompt) {
-            TextField("https://", text: $linkAddress)
+            TextField("https://m-api.ceseet.me/script", text: $linkAddress)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             Button("下载并验证", action: importLink)
             Button("取消", role: .cancel) { linkAddress = "" }
         } message: {
-            Text("粘贴可信音源脚本的 HTTPS 直链（如 GitHub Raw）。确认后会下载并执行脚本。")
+            Text("粘贴可信音源脚本的 HTTPS 直链，无需 .js 后缀（如 https://m-api.ceseet.me/script）。确认后会下载并执行脚本。")
         }
         .confirmationDialog(pendingRemoval == nil ? "清除损坏的音源数据？" : "移除这个音源？", isPresented: $confirmRemove, titleVisibility: .visible) {
             if let pendingRemoval {

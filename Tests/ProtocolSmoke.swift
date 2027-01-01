@@ -253,6 +253,8 @@ private final class FixtureProtocol: URLProtocol {
                 """.utf8))
         case ("fixture.invalid", "GET", "/page.js"):
             fixture = (200, "text/html", Data("<!doctype html><title>预览</title>".utf8))
+        case ("fixture.invalid", "GET", "/html-no-mime"):
+            fixture = (200, "application/octet-stream", Data("  \n<html><title>登录页</title>".utf8))
         case ("fixture.invalid", "GET", "/missing.js"):
             fixture = (404, "text/plain", Data())
         case ("fixture.invalid", "GET", "/invalid-encoding"):
@@ -3081,6 +3083,7 @@ enum ProtocolSmoke {
             ("http://fixture.invalid/download", "有效的 HTTPS"),
             ("https://user@fixture.invalid/download", "有效的 HTTPS"),
             ("https://fixture.invalid/page.js", "直接下载地址"),
+            ("https://fixture.invalid/html-no-mime", "直接下载地址"),
             ("https://fixture.invalid/missing.js", "HTTP 404"),
             ("https://fixture.invalid/invalid-encoding", "UTF-8"),
             ("https://fixture.invalid/oversize", "2 MB"),
