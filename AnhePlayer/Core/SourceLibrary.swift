@@ -59,6 +59,7 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
     private let bridgeURL: URL?
     private let downloadSession: URLSession
     private let preferences: UserDefaults
+    private let downloadSearch: DownloadSourceMatcher.Search
     private static let qualityKey = "preferred-playback-quality"
     private static let downloadQualityKey = "preferred-download-quality"
     private static let dismissedUpdateAlertsKey = "dismissed-source-update-alerts"
@@ -134,11 +135,15 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
     }
 
     init(storageURL: URL? = nil, bridgeURL: URL? = Bundle.main.url(forResource: "lx-bridge", withExtension: "js"),
-         downloadSession: URLSession = Web.sourceDownloads, preferences: UserDefaults = .standard) {
+         downloadSession: URLSession = Web.sourceDownloads, preferences: UserDefaults = .standard,
+         downloadSearch: @escaping DownloadSourceMatcher.Search = { query, target in
+             try await target.search(query, offset: 0).tracks
+         }) {
         self.storageURL = storageURL
         self.bridgeURL = bridgeURL
         self.downloadSession = downloadSession
         self.preferences = preferences
+        self.downloadSearch = downloadSearch
         preferredQuality = preferences.string(forKey: Self.qualityKey).flatMap(PlaybackQuality.init(rawValue:)) ?? .high
         downloadQuality = preferences.string(forKey: Self.downloadQualityKey).flatMap(PlaybackQuality.init(rawValue:)) ?? .high
     }
@@ -691,34 +696,91 @@ final class SourceLibrary: ObservableObject, WebDAVCompanionSourceStore {
         try await resolveOnline(track, quality: quality, timeout: 35, lease: lease)
     }
 
-    func downloadPlan(for track: Track, lease: SourceLease) async throws -> DownloadQualityPlan {
+    func downloadPlan(for track: Track, preferredQuality: PlaybackQuality? = nil, lease: SourceLease) async throws -> DownloadQualityPlan {
         guard let info = track.sourceData, info.source == track.source,
               let platform = MusicPlatform(rawValue: info.source) else { throw PlayerIssue("无法识别歌曲来源。") }
         let deadline = ProcessInfo.processInfo.systemUptime + 35
         let slot = try await withTimeout(35) { try await self.runtime(for: lease) }
-        guard let runtime = slot.runtime, runtime.supportedPlatforms.contains(platform) else {
+        guard let runtime = slot.runtime else {
+            throw PlayerIssue("音源运行时尚未就绪。", code: .sourceNotReady)
+        }
+        let preference = preferredQuality ?? downloadQuality
+        let automatic = DownloadFallbackPolicy.isAutomatic(original: track, requestedQuality: nil, preferredQuality: preference)
+        guard runtime.supportedPlatforms.contains(platform) else {
+            if automatic { return DownloadQualityPlan(options: [], selectionKnown: false) }
             throw PlayerIssue("当前音源不支持此歌曲来源的下载。", code: .unsupportedPlatform)
         }
         try Task.checkCancellation()
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
         guard remaining > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。", code: .resolveTimeout) }
-        return try await runtime.downloadPlan(info, timeout: remaining)
+        return try await runtime.downloadPlan(info, preferredQuality: automatic ? preference : nil, timeout: remaining)
     }
 
     func downloadResolution(for track: Track, requestedQuality: PlaybackQuality?, preferredQuality: PlaybackQuality,
-                            lease: SourceLease) async throws -> DownloadResolution {
+                            lease: SourceLease, refreshing previous: DownloadResolution? = nil) async throws -> DownloadResolution {
         guard let info = track.sourceData, info.source == track.source,
               let platform = MusicPlatform(rawValue: info.source) else { throw PlayerIssue("无法识别歌曲来源。") }
         let deadline = ProcessInfo.processInfo.systemUptime + 35
         let slot = try await withTimeout(35) { try await self.runtime(for: lease) }
-        guard let runtime = slot.runtime, runtime.supportedPlatforms.contains(platform) else {
-            throw PlayerIssue("当前音源不支持此歌曲来源的下载。", code: .unsupportedPlatform)
-        }
+        guard let runtime = slot.runtime else { throw PlayerIssue("音源运行时尚未就绪。", code: .sourceNotReady) }
         try Task.checkCancellation()
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
         guard remaining > 0 else { throw PlayerIssue("音源取流超时，请稍后重试。", code: .resolveTimeout) }
-        return try await runtime.resolveDownload(info, requestedQuality: requestedQuality, preferredQuality: preferredQuality,
-                                                 timeout: remaining)
+        // 过期重取沿用命中的曲目和实际请求档位，不能重新开启另一轮跨平台搜索。
+        if let previous, let matched = previous.matchedTrack, let matchedInfo = matched.sourceData {
+            var refreshed = try await runtime.resolveDownloadTarget(matchedInfo, target: .high, timeout: remaining)
+            guard DownloadFallbackPolicy.acceptsTarget(refreshed) else { throw PlayerIssue("同曲 320k 下载地址已失效。") }
+            refreshed.matchedTrack = matched
+            return refreshed
+        }
+        let automatic = previous == nil && DownloadFallbackPolicy.isAutomatic(
+            original: track, requestedQuality: requestedQuality, preferredQuality: preferredQuality)
+        guard automatic else {
+            guard runtime.supportedPlatforms.contains(platform) else {
+                throw PlayerIssue("当前音源不支持此歌曲来源的下载。", code: .unsupportedPlatform)
+            }
+            let preference = previous?.attemptedQuality.flatMap(PlaybackQuality.init(rawValue:)) ?? preferredQuality
+            return try await runtime.resolveDownload(info, requestedQuality: requestedQuality, preferredQuality: preference,
+                                                     timeout: remaining)
+        }
+
+        var originalResolution: DownloadResolution?
+        var originalFailure: Error?
+        do {
+            let resolution = try await runtime.resolveDownload(info, requestedQuality: nil, preferredQuality: .high, timeout: remaining)
+            try Task.checkCancellation()
+            if !DownloadFallbackPolicy.originalNeedsFallback(resolution) { return resolution }
+            originalResolution = resolution
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            originalFailure = error
+        }
+        try Task.checkCancellation()
+        let matcher = DownloadSourceMatcher(search: downloadSearch, resolve: { candidate, timeout in
+            guard let candidateInfo = candidate.sourceData, candidateInfo.source == candidate.source else {
+                throw PlayerIssue("匹配曲目缺少下载音源参数。")
+            }
+            return try await runtime.resolveDownloadTarget(candidateInfo, target: DownloadFallbackPolicy.target, timeout: timeout)
+        })
+        if let match = try await matcher.findAlternative(for: track, supportedPlatforms: runtime.download320Platforms) {
+            var resolution = match.resolution
+            resolution.matchedTrack = match.track
+            return resolution
+        }
+        try Task.checkCancellation()
+        if let originalResolution { return originalResolution }
+        // 原平台取址失败而不是已返回低档时，最后只在原曲与脚本都允许的范围内补试一次 128k。
+        if runtime.supportedPlatforms.contains(platform) {
+            do {
+                let lower = try await runtime.resolveDownloadTarget(info, target: .standard, timeout: DownloadFallbackPolicy.lookupBudget)
+                return DownloadResolution(address: lower.address, requestedQuality: nil,
+                                          attemptedQuality: lower.attemptedQuality, resolvedQuality: lower.resolvedQuality)
+            } catch is CancellationError { throw CancellationError() }
+            catch { try Task.checkCancellation() }
+        }
+        throw originalFailure ?? PlayerIssue("当前音源没有可用的下载地址。")
     }
 
     private func resolveOnline(_ track: Track, quality: PlaybackQuality, timeout: TimeInterval = 35,

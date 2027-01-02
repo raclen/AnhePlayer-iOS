@@ -34,16 +34,18 @@
     const entries = qualityEntries(musicInfo)
     return entries.size === 1 && entries.has('128k') && !detailedQuality(entries.get('128k'))
   }
-  function downloadOptions(musicInfo, qualities) {
+  function downloadOptions(musicInfo, qualities, automaticTarget = false) {
     const entries = qualityEntries(musicInfo)
     // 只有目录适配器明确标记的合成占位才可解除；旧记录或真实声明继续严格取交集。
     if (isSyntheticQuality(musicInfo)) entries.clear()
     const common = knownQualities.filter(type => entries.has(type) && (!qualities.length || qualities.includes(type)))
     // 目录已有声明时始终严格取交集；未知档位并不允许绕过已声明的不兼容档位。
-    if (entries.size && !common.length) fail('当前歌曲与音源没有共同音质。')
+    // 自动下载 320k 时，无交集留给原生端尝试跨平台；显式选质仍严格取交集。
+    if (entries.size && !common.length && !automaticTarget) fail('当前歌曲与音源没有共同音质。')
     const selectionKnown = entries.size > 1 || (entries.size === 1 &&
       ([...entries.keys()][0] !== '128k' || detailedQuality(entries.get('128k'))))
-    return { selectionKnown, options: common.map(quality => ({ quality,
+    const automatic = automaticTarget && (!common.length || (common.length === 1 && common[0] === '128k'))
+    return { selectionKnown: selectionKnown && !automatic, options: common.map(quality => ({ quality,
       size: typeof entries.get(quality)?.size === 'string' ? entries.get(quality).size.slice(0, 32) : null })) }
   }
   function downloadType(plan, qualities, preferred, requested) {
@@ -201,6 +203,13 @@
   return {
     ready() { return !!capabilities && typeof handler === 'function' },
     supportedPlatforms() { return capabilities ? [...capabilities.keys()] : [] },
+    downloadPlatforms(target) {
+      const preferred = knownQualities.includes(target) ? target : '320k'
+      return capabilities ? [...capabilities.keys()].filter(source => {
+        const qualities = capabilities.get(source)
+        return !qualities.length || qualities.includes(preferred)
+      }) : []
+    },
     initializationState() {
       if (!capabilities) return 'waiting-declaration'
       return typeof handler === 'function' ? 'ready' : 'waiting-handler'
@@ -226,20 +235,24 @@
         return cb.run(null, resp, resp.body)
       })
     },
-    downloadPlan(id, json) {
+    downloadPlan(id, json, automaticTarget) {
       try {
         if (!capabilities || !handler) fail('音源尚未就绪')
         const musicInfo = JSON.parse(json), source = musicInfo.source
         const scriptSource = isQishui(source) ? (capabilities.has('qs') ? 'qs' : 'qishui') : source
         const qualities = capabilities.get(scriptSource)
         if (!qualities) fail('当前音源不支持此歌曲来源。')
-        host.finish(id, true, JSON.stringify(downloadOptions(musicInfo, qualities)))
+        host.finish(id, true, JSON.stringify(downloadOptions(musicInfo, qualities, automaticTarget === '320k')))
       } catch (_) { host.finish(id, false, '无法选择下载音质：歌曲与音源没有共同档位，或音源尚未就绪。') }
     },
     resolveDownload(id, json, qualityPreference, requestedQuality) {
       return this.resolve(id, json, qualityPreference, true, requestedQuality)
     },
-    async resolve(id, json, qualityPreference, download = false, requestedQuality = '') {
+    // 跨平台候选沿用自己的目录参数。未知档位可请求目标，但不能当成音源报告或实测。
+    resolveDownloadTarget(id, json, target) {
+      return this.resolve(id, json, target, true, target, true)
+    },
+    async resolve(id, json, qualityPreference, download = false, requestedQuality = '', targetOnly = false) {
       const operation = { cancelled: false }
       resolutions.set(id, operation)
       try {
@@ -257,12 +270,18 @@
         }
         let type
         const plan = download ? downloadOptions(musicInfo, qualities) : null
+        if (download) {
+          if (targetOnly && !plan.options.length) {
+            // downloadOptions 已拒绝真实声明无交集的曲目；此处只剩未知档位或合成占位。
+            if (qualities.length && !qualities.includes(preferred)) fail('音源不支持目标下载音质。')
+            type = preferred
+          } else type = downloadType(plan, qualities, preferred, requestedQuality)
+        }
         if (qishui) {
           const { qishui: fields, ...common } = musicInfo
           const id = meta.songId
           // 只在脚本边界展开目录字段。汽水没有目录音质，只按脚本声明匹配。
-          type = download ? downloadType(plan, qualities, preferred, requestedQuality)
-            : qualities.length ? matchingQuality(qualities, preferred) ?? qualities[0] : preferred
+          if (!download) type = qualities.length ? matchingQuality(qualities, preferred) ?? qualities[0] : preferred
           musicInfo = { ...common, source: scriptSource, id, songId: id, albumName: meta.albumName,
             artists: fields?.artists ?? [], album: { name: meta.albumName } }
           if (meta.albumId != null) musicInfo.album.id = meta.albumId
@@ -283,8 +302,7 @@
           const allowed = qualities.length
             ? (available.length ? qualities.filter(quality => available.includes(quality)) : (syntheticQuality ? qualities : []))
             : available
-          type = download ? downloadType(plan, qualities, preferred, requestedQuality)
-            : matchingQuality(allowed, preferred)
+          if (!download) type = matchingQuality(allowed, preferred)
           if (musicInfo.lxFile) {
             const { lxFile, ...common } = musicInfo
             const fields = { albumName: meta.albumName, types: meta.qualitys, _types: meta._qualitys, typeUrl: {} }
@@ -305,7 +323,7 @@
         }
         if (!type) { host.finish(id, false, '当前歌曲与音源没有共同音质。'); return }
         const { downloadQualitySynthetic, ...scriptMeta } = musicInfo.meta
-        if ((download && downloadQualitySynthetic === true && !plan.selectionKnown) || (!download && syntheticQuality)) {
+        if (syntheticQuality) {
           scriptMeta.qualitys = []; scriptMeta._qualitys = {}
           if (musicInfo.types) musicInfo.types = []
           if (musicInfo._types) musicInfo._types = {}
@@ -329,10 +347,14 @@
         if (typeof url !== 'string' || url.length > 8192 || !/^https?:\/\//i.test(url)) {
           host.finish(id, false, '音源未返回有效的网络播放地址。'); return
         }
-        // attemptedQuality 仅为传入脚本的请求档位。只有脚本明确返回 quality 才标为报告结果。
+        // 报告档位优先 quality（PC），兼容 type（部分 LX）；未知值忽略，URL 永不充当实测。
+        // attemptedQuality 仅为传入脚本的请求档位。
         if (download) {
+          const reported = [payload?.quality, payload?.type]
+            .map(value => typeof value === 'string' && value.length <= 32 ? value.trim().toLowerCase() : '')
+            .find(value => knownQualities.includes(value)) ?? null
           const packet = { url, requestedQuality: requestedQuality || null,
-            attemptedQuality: type, resolvedQuality: knownQualities.includes(payload?.quality) ? payload.quality : null }
+            attemptedQuality: type, resolvedQuality: reported }
           if (ekey) packet.ekey = ekey
           host.finish(id, true, JSON.stringify(packet))
         } else {

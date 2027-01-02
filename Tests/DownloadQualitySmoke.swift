@@ -17,7 +17,8 @@ enum DownloadQualitySmoke {
       const url = 'https://fixture.invalid/media/' + id + '?type=' + info.type + '&source=original';
       return id === 'reported' ? {url, quality:'128k', token:'must-not-persist'} : url;
     });
-    lx.send('inited', {sources:{wy:{type:'music',actions:['musicUrl'],qualitys:['128k','320k','flac']}}});
+    lx.send('inited', {sources:{wy:{type:'music',actions:['musicUrl'],qualitys:['128k','320k','flac']},
+      tx:{type:'music',actions:['musicUrl'],qualitys:['128k','320k']},kw:{type:'music',actions:['musicUrl'],qualitys:['128k']}}});
     """
 
     @MainActor static func run() async throws {
@@ -86,7 +87,15 @@ enum DownloadQualitySmoke {
         DownloadQualityURLProtocol.reset(audio: try Data(contentsOf: root.appendingPathComponent("AnhePlayer/Resources/dawn.m4a")))
         let suite = "download-quality-\(UUID().uuidString)", preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
-        let sources = SourceLibrary(storageURL: temp.appendingPathComponent("source.json"), bridgeURL: bridge, preferences: preferences)
+        var searched: [MusicPlatform] = []
+        let sources = SourceLibrary(storageURL: temp.appendingPathComponent("source.json"), bridgeURL: bridge,
+                                    preferences: preferences, downloadSearch: { _, platform in
+            searched.append(platform)
+            let info = MusicInfo(id: "tx_match", songmid: "match", name: "reported", singer: "fixture", source: "tx", interval: "00:12",
+                                 meta: .init(songId: "match", albumName: "fixture", albumId: nil, qualitys: [], _qualitys: [:]))
+            return [Track(source: "tx", sourceId: "live", title: "reported (Live)", artist: "fixture", seconds: 12, sourceData: info),
+                    Track(source: "tx", sourceId: "match", title: "reported", artist: "fixture", seconds: 12, sourceData: info)]
+        })
         let scriptFile = temp.appendingPathComponent("fixture.js")
         try script.write(to: scriptFile, atomically: true, encoding: .utf8)
         await sources.importFile(scriptFile)
@@ -153,6 +162,18 @@ enum DownloadQualitySmoke {
         precondition(downloads.item(for: unknown)?.available == true && downloads.failure == nil)
         let scan = try files.scan()
         precondition(scan.items.count == 3)
+        precondition(searched.isEmpty, "手选与非 320k 偏好不应跨平台")
+        sources.setDownloadQuality(.high)
+        let original = track("reported", qualities: [])
+        let sourceBefore = sources.activeID
+        precondition(downloads.begin(original))
+        try await wait { downloads.job == nil }
+        let matched = downloads.item(for: original)?.record
+        precondition(matched?.track == original && matched?.qualityResult?.attemptedQuality == "320k")
+        precondition(matched?.qualityResult?.resolvedQuality == nil && sources.activeID == sourceBefore)
+        let links = DownloadQualityURLProtocol.mediaPaths.filter { $0.contains("/match?") }
+        precondition(links.count == 2 && links.allSatisfy { $0.contains("type=320k") }, "地址过期只刷新命中的同曲 320k")
+        precondition(searched == [.qq], "不搜索不支持目标档位的平台，也不重复匹配")
         print("DownloadQualitySmoke: plans, strict intersection, requested/reported/measured quality, lease, no-store, retry and owner cancellation passed")
     }
 }
@@ -178,9 +199,10 @@ private final class DownloadQualityURLProtocol: URLProtocol {
         let media = url.host == "fixture.invalid" && url.path.hasPrefix("/media/")
         if media { Self.paths.append(url.path + "?" + (url.query ?? "")) }
         let restricted = url.path.hasSuffix("/retry") && Self.paths.filter { $0.contains("/retry?") }.count == 1
+        let expired = url.path.hasSuffix("/match") && Self.paths.filter { $0.contains("/match?") }.count == 1
         let payload = media ? Self.audio : Data("{}".utf8)
         Self.lock.unlock()
-        let response = HTTPURLResponse(url: url, statusCode: media ? 200 : 404, httpVersion: "HTTP/1.1", headerFields: [
+        let response = HTTPURLResponse(url: url, statusCode: expired ? 403 : (media ? 200 : 404), httpVersion: "HTTP/1.1", headerFields: [
             "Content-Type": media ? "audio/mp4" : "application/json", "Content-Length": "\(payload.count)",
             "Cache-Control": restricted ? "no-store" : "private"
         ])!

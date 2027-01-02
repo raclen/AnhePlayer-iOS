@@ -505,7 +505,7 @@ final class OfflineDownloads: ObservableObject {
             }
             do {
                 try Task.checkCancellation()
-                let plan = try await self.sources.downloadPlan(for: track, lease: lease)
+                let plan = try await self.sources.downloadPlan(for: track, preferredQuality: preference, lease: lease)
                 try Task.checkCancellation()
                 if plan.requiresSelection {
                     self.selectionLease = lease; self.selectionPreference = preference
@@ -603,10 +603,11 @@ final class OfflineDownloads: ObservableObject {
 
     private func stageRefreshingOnce(_ track: Track, quality: PlaybackQuality?, preference: PlaybackQuality, lease: SourceLibrary.SourceLease,
                                      jobID: UUID) async throws -> OfflineDownloadFiles.Staged {
+        var previous: DownloadResolution?
         for attempt in 0..<2 {
             try Task.checkCancellation()
             let resolution = try await sources.downloadResolution(for: track, requestedQuality: quality,
-                                                                   preferredQuality: preference, lease: lease)
+                                                                   preferredQuality: preference, lease: lease, refreshing: previous)
             try Task.checkCancellation()
             do {
                 return try await files.stage(track, from: resolution.address.url, using: session, resolution: resolution) { [weak self] progress in
@@ -616,6 +617,7 @@ final class OfflineDownloads: ObservableObject {
                 try Task.checkCancellation()
                 if attempt > 0 { throw PlayerIssue("下载地址已失效，请点击重试。") }
                 // 保留同一个下载任务与音质；错误暂存文件已清理，重新取址仅一次。
+                previous = resolution
             }
         }
         throw PlayerIssue("无法取得有效的音频下载地址。")

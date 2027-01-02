@@ -1125,7 +1125,7 @@ private struct SourcesView: View {
                 AnheItemOuterTitle("音质偏好")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    AnheItemOuterTip("仅在新的播放取流或下载任务开始时应用，不会改变正在播放的歌曲或进行中的下载。")
+                    AnheItemOuterTip("音质设置只影响新播放和新下载，单曲手选优先。自动下载设为 320 kbps 时，原平台缺少该档位会尝试在其他平台寻找同曲。")
                     if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
                        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
                         Text("AnhePlayer \(version) (\(build))").font(AnheTypography.badge).foregroundStyle(AnheTheme.subText)

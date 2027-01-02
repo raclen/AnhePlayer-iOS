@@ -43,6 +43,8 @@ struct DownloadResolution: Sendable {
     let requestedQuality: String?
     let attemptedQuality: String?
     let resolvedQuality: String?
+    // 仅用于本次地址过期后的重取，不进入历史、下载记录或持久化曲目。
+    var matchedTrack: Track? = nil
 }
 
 struct DownloadAudioProperties: Codable, Equatable, Sendable {

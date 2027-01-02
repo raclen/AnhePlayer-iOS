@@ -99,6 +99,95 @@ function runtime(extra = {}) {
   return { bridge, ctx, finished, http, ticks, cancelled, run: code => vm.runInContext(code, ctx) }
 }
 
+test('默认 320k 自动下载只放宽低档与无交集，显式选质保持严格', async () => {
+  const r = runtime()
+  r.run(`lx.on('request', ({source, info}) => 'https://fixture.invalid/' + source + '/' + info.musicInfo.meta.songId + '?type=' + info.type);
+    lx.send('inited', {sources:{wy:{type:'music',actions:['musicUrl'],qualitys:['128k','320k','flac']}}})`)
+  const low = { ...info, meta: { ...info.meta, qualitys:[{type:'128k',size:'1024'}], _qualitys:{} } }
+  r.bridge.downloadPlan('auto-low', JSON.stringify(low), '320k')
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), {selectionKnown:false, options:[{quality:'128k',size:'1024'}]})
+  r.bridge.downloadPlan('manual-low', JSON.stringify(low))
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), {selectionKnown:true, options:[{quality:'128k',size:'1024'}]})
+  const none = { ...info, meta: { ...info.meta, qualitys:[{type:'flac24bit'}], _qualitys:{} } }
+  r.bridge.downloadPlan('auto-none', JSON.stringify(none), '320k')
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), {selectionKnown:false, options:[]})
+  r.bridge.downloadPlan('manual-none', JSON.stringify(none))
+  assert.deepEqual(r.finished.at(-1).slice(0, 2), ['manual-none', false])
+  const unknown = { ...info, meta: { ...info.meta, qualitys:[], _qualitys:{} } }
+  r.bridge.downloadPlan('auto-unknown', JSON.stringify(unknown), '320k')
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), {selectionKnown:false, options:[]})
+  await r.bridge.resolveDownload('auto-low-resolve', JSON.stringify(low), '320k', '')
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), {url:'https://fixture.invalid/wy/9007199254740993?type=128k',
+    requestedQuality:null, attemptedQuality:'128k', resolvedQuality:null})
+  await r.bridge.resolveDownload('auto-unknown-resolve', JSON.stringify(unknown), '320k', '')
+  assert.equal(JSON.parse(r.finished.at(-1)[2]).attemptedQuality, '320k')
+  await r.bridge.resolveDownload('manual-low-resolve', JSON.stringify(low), '320k', '128k')
+  assert.equal(JSON.parse(r.finished.at(-1)[2]).requestedQuality, '128k')
+  const before = r.finished.length
+  await r.bridge.resolveDownload('manual-high-resolve', JSON.stringify(low), '320k', '320k')
+  assert.equal(r.finished.length, before + 1)
+  assert.deepEqual(r.finished.at(-1).slice(0, 2), ['manual-high-resolve', false])
+})
+
+test('跨平台 320k 只请求目标档位，保留真实目录参数，不伪造报告', async () => {
+  const r = runtime()
+  r.run(`let reportMode = '';
+    lx.on('request', ({source, info}) => { globalThis.targetParams = info.musicInfo; const url = 'https://fixture.invalid/' + source + '/' + info.musicInfo.meta.songId + '?type=' + info.type;
+      if (reportMode === 'quality') return {url, quality:'128k', type:'320k'};
+      if (reportMode === 'type') return {url, quality:'unknown', type:'128k'};
+      if (reportMode === 'unknown') return {url, quality:'lossless', type:'hi', token:'ignored'};
+      return url });
+    lx.send('inited', {sources:{
+      wy:{type:'music',actions:['musicUrl'],qualitys:['128k','320k']},
+      tx:{type:'music',actions:['musicUrl'],qualitys:['128k','320k']},
+      kw:{type:'music',actions:['musicUrl'],qualitys:['128k']},
+      kg:{type:'music',actions:['musicUrl'],qualitys:[]}
+    }})`)
+  assert.deepEqual(Array.from(r.bridge.downloadPlatforms('320k')), ['wy','tx','kg'])
+  assert.deepEqual(Array.from(r.bridge.downloadPlatforms('128k')), ['wy','tx','kw','kg'])
+  const song = { ...info, source:'tx', id:'tx_42', songmid:'42', musicId:'42', types:[{type:'320k'}],
+    meta:{ ...info.meta, songId:'42', qualitys:[{type:'320k',size:'100'}], _qualitys:{'320k':{size:'100'}} } }
+  const original = JSON.stringify(song)
+  await r.bridge.resolveDownloadTarget('target', JSON.stringify(song), '320k')
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), {url:'https://fixture.invalid/tx/42?type=320k',
+    requestedQuality:'320k', attemptedQuality:'320k', resolvedQuality:null})
+  assert.equal(r.run('JSON.stringify(targetParams.meta.qualitys)'), JSON.stringify(song.meta.qualitys))
+  assert.equal(r.run('JSON.stringify(targetParams.meta._qualitys)'), JSON.stringify(song.meta._qualitys))
+  assert.equal(r.run('JSON.stringify(targetParams.types)'), JSON.stringify(song.types))
+  assert.equal(r.run('targetParams.meta.songId'), '42')
+  assert.equal(JSON.stringify(song), original)
+  r.run("reportMode = 'quality'")
+  await r.bridge.resolveDownloadTarget('reported-low', JSON.stringify(song), '320k')
+  assert.equal(JSON.parse(r.finished.at(-1)[2]).resolvedQuality, '128k')
+  r.run("reportMode = 'type'")
+  await r.bridge.resolveDownloadTarget('reported-type', JSON.stringify(song), '320k')
+  assert.equal(JSON.parse(r.finished.at(-1)[2]).resolvedQuality, '128k')
+  r.run("reportMode = 'unknown'")
+  await r.bridge.resolveDownloadTarget('reported-unknown', JSON.stringify(song), '320k')
+  assert.deepEqual(JSON.parse(r.finished.at(-1)[2]), {url:'https://fixture.invalid/tx/42?type=320k',
+    requestedQuality:'320k', attemptedQuality:'320k', resolvedQuality:null})
+  r.run("reportMode = ''")
+  const before = r.finished.length
+  await r.bridge.resolveDownloadTarget('not-declared', JSON.stringify({ ...song, source:'kw' }), '320k')
+  assert.equal(r.finished.length, before + 1)
+  assert.deepEqual(r.finished.at(-1).slice(0, 2), ['not-declared', false])
+})
+
+test('跨平台 320k 可试未知档位和合成占位，真实 128k 或无交集不能伪装成未知', async () => {
+  const r = runtime()
+  r.run("let calls = 0; lx.on('request', ({info}) => { calls++; return 'https://fixture.invalid/' + info.type }); lx.send('inited', {sources:{wy:{type:'music', actions:['musicUrl'], qualitys:['128k','320k']}}})")
+  for (const meta of [{ ...info.meta, qualitys:[], _qualitys:{} }, { ...info.meta, downloadQualitySynthetic:true }]) {
+    await r.bridge.resolveDownloadTarget('unknown', JSON.stringify({ ...info, meta }), '320k')
+    assert.equal(JSON.parse(r.finished.at(-1)[2]).attemptedQuality, '320k')
+  }
+  for (const type of ['128k', 'flac']) {
+    const meta = { ...info.meta, qualitys:[{type, size:'5000000'}], _qualitys:{} }
+    await r.bridge.resolveDownloadTarget('incompatible', JSON.stringify({ ...info, meta }), '320k')
+    assert.deepEqual(r.finished.at(-1).slice(0, 2), ['incompatible', false])
+  }
+  assert.equal(r.run('calls'), 2)
+})
+
 test('原生桥接口不可调用时立即失败，不执行用户脚本或等待初始化超时', () => {
   for (const name of ['finish', 'http', 'cancel', 'timer', 'md5', 'random', 'aes']) {
     for (const value of [undefined, null, {}, 'private-token']) {

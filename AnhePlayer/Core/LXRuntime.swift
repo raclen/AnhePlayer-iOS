@@ -18,6 +18,8 @@ final class LXRuntime {
     private var pending: [String: Reply] = [:]
     private var initializationProgress: InitializationProgress?
     private(set) var supportedPlatforms: Set<MusicPlatform> = []
+    // 仅记录同一脚本声明可请求 320k 下载的平台，供默认下载的跨平台同曲匹配。
+    private(set) var download320Platforms: Set<MusicPlatform> = []
 
     init(session: URLSession = Web.session()) { self.session = session }
 
@@ -186,6 +188,10 @@ final class LXRuntime {
             runtime.supportedPlatforms = Set(declared.compactMap { raw in
                 raw == "qishui" ? .qishui : MusicPlatform(rawValue: raw)
             })
+            let downloads = runtime.bridge?.invokeMethod("downloadPlatforms", withArguments: ["320k"])?.toArray() as? [String] ?? []
+            runtime.download320Platforms = Set(downloads.compactMap { raw in
+                raw == "qishui" ? .qishui : MusicPlatform(rawValue: raw)
+            })
         }
     }
 
@@ -201,11 +207,11 @@ final class LXRuntime {
         return try Web.playbackAddress(text)
     }
 
-    func downloadPlan(_ info: MusicInfo, timeout: TimeInterval = 35) async throws -> DownloadQualityPlan {
+    func downloadPlan(_ info: MusicInfo, preferredQuality: PlaybackQuality? = nil, timeout: TimeInterval = 35) async throws -> DownloadQualityPlan {
         let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
         let id = UUID().uuidString
         let text = try await perform(id: id, seconds: timeout) { runtime in
-            runtime.invoke("downloadPlan", [id, json], owner: id)
+            runtime.invoke("downloadPlan", [id, json, preferredQuality == .high ? "320k" : ""], owner: id)
         }
         try Task.checkCancellation()
         return try JSONDecoder().decode(DownloadQualityPlan.self, from: Data(text.utf8))
@@ -213,23 +219,39 @@ final class LXRuntime {
 
     func resolveDownload(_ info: MusicInfo, requestedQuality: PlaybackQuality?, preferredQuality: PlaybackQuality,
                          timeout: TimeInterval = 35) async throws -> DownloadResolution {
-        struct Packet: Decodable {
-            let url: String
-            let requestedQuality: String?
-            let attemptedQuality: String?
-            let resolvedQuality: String?
-            let ekey: String?
-        }
         let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
         let id = UUID().uuidString
         let text = try await perform(id: id, seconds: timeout) { runtime in
             runtime.invoke("resolveDownload", [id, json, preferredQuality.rawValue, requestedQuality?.rawValue ?? ""], owner: id)
         }
         try Task.checkCancellation()
-        let packet = try JSONDecoder().decode(Packet.self, from: Data(text.utf8))
-        func known(_ raw: String?) -> String? { raw.flatMap(PlaybackQuality.init(rawValue:))?.rawValue }
-        return DownloadResolution(address: try Web.playbackAddress(packet.url, explicitEkey: packet.ekey), requestedQuality: requestedQuality?.rawValue,
-                                  attemptedQuality: known(packet.attemptedQuality), resolvedQuality: known(packet.resolvedQuality))
+        return try downloadResolution(from: text, manualRequest: requestedQuality)
+    }
+
+    func resolveDownloadTarget(_ info: MusicInfo, target: PlaybackQuality, timeout: TimeInterval = 35) async throws -> DownloadResolution {
+        let json = String(decoding: try JSONEncoder().encode(info), as: UTF8.self)
+        let id = UUID().uuidString
+        let text = try await perform(id: id, seconds: timeout) { runtime in
+            runtime.invoke("resolveDownloadTarget", [id, json, target.rawValue], owner: id)
+        }
+        try Task.checkCancellation()
+        return try downloadResolution(from: text, manualRequest: target)
+    }
+
+    private struct DownloadPacket: Decodable {
+        let url: String
+        let requestedQuality: String?
+        let attemptedQuality: String?
+        let resolvedQuality: String?
+        let ekey: String?
+    }
+
+    private func downloadResolution(from text: String, manualRequest: PlaybackQuality?) throws -> DownloadResolution {
+        let packet = try JSONDecoder().decode(DownloadPacket.self, from: Data(text.utf8))
+        func knownQuality(_ raw: String?) -> String? { raw.flatMap(PlaybackQuality.init(rawValue:))?.rawValue }
+        return DownloadResolution(address: try Web.playbackAddress(packet.url, explicitEkey: packet.ekey),
+                                  requestedQuality: manualRequest?.rawValue ?? knownQuality(packet.requestedQuality),
+                                  attemptedQuality: knownQuality(packet.attemptedQuality), resolvedQuality: knownQuality(packet.resolvedQuality))
     }
 
     func close() {

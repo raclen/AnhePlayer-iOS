@@ -2,11 +2,11 @@
 
 独立的原生 iPhone 客户端，最低 **iOS 16**。支持本地音乐（含 WMA 转码导入）、洛雪音源与 QMC 加密音频流、多平台在线搜索与歌手／歌单／榜单浏览、在线电台、音效、蓝牙／车机歌词，以及与安卓和桌面端互通的 WebDAV 备份与扩展同步。界面与导航结构对齐安卓版与 SaltUI 3.1.0 视觉体系。通过侧载安装，不依赖 App Store、CocoaPods 或第三方 Swift 包。
 
-当前版本：**0.1.43 (build 55)**（以 `AnhePlayer.xcodeproj` 中的 `MARKETING_VERSION` 为准；历史变更见 [CHANGELOG.md](CHANGELOG.md)）。
+当前版本：**0.1.44 (build 56)**（以 `AnhePlayer.xcodeproj` 中的 `MARKETING_VERSION` 为准；历史变更见 [CHANGELOG.md](CHANGELOG.md)）。
 
 ## 从 Windows 装到 iPhone
 
-1. 从 [GitHub Releases](https://github.com/raclen/AnhePlayer-iOS/releases/latest) 的 Assets 下载 `AnhePlayer-iOS-v<版本>-build<构建号>-unsigned.ipa`（例如 `AnhePlayer-iOS-v0.1.43-build55-unsigned.ipa`）。**这是待签名的 IPA，不是 Safari 直装包。**不要选择 `Source code (zip)`、FFmpeg 源码包或 Actions 外层 ZIP，也不要解压或重新打包 IPA。
+1. 从 [GitHub Releases](https://github.com/raclen/AnhePlayer-iOS/releases/latest) 的 Assets 下载 `AnhePlayer-iOS-v<版本>-build<构建号>-unsigned.ipa`（例如 `AnhePlayer-iOS-v0.1.44-build56-unsigned.ipa`）。**这是待签名的 IPA，不是 Safari 直装包。**不要选择 `Source code (zip)`、FFmpeg 源码包或 Actions 外层 ZIP，也不要解压或重新打包 IPA。
 2. 使用 [Sideloadly](https://sideloadly.io/) 的 Windows 版本，按其说明安装相应的 Apple 驱动，通过 USB 连接并信任 iPhone。选择设备和 IPA，在本机用自己的 Apple 账号签名安装。账号不用交给项目、GitHub 或聊天助手。
 3. iOS 提示时，在「设置 → 隐私与安全性 → 开发者模式」启用并重启；如仍提示未受信任，在「设置 → 通用 → VPN 与设备管理」信任自己的开发者身份。免费 Apple 账号的签名通常 **7 天**到期，需刷新签名，不必重新编译。也可使用已配置好的 [AltStore Classic](https://faq.altstore.io/altstore-classic/your-altstore) 导入同一个 IPA。
 
@@ -41,7 +41,7 @@
 - **链接导入要求**：粘贴可信的 HTTPS 脚本直链（GitHub 请复制 **Raw** 地址而非预览页），点「下载并验证」。直链不必以 `.js` 结尾，但必须返回不超过 2 MB 的 UTF-8 洛雪脚本。导入成功后使用本机副本，不保存下载地址、重启不重新下载；如需更新，手动再次导入或用「音源更新提示」原位替换。
 - **管理多个音源**：最多保留 **20 个**已验证脚本（自 `0.1.36` 起由 8 个上调），新导入成功后启用并加入列表首位，旧脚本仍可切回。切换前会先验证候选脚本运行时，再原子保存并替换当前运行时。移除正在使用的脚本不会自动启用其他脚本。旧版保存的单个脚本可直接恢复。
 - **脚本更新提示与原位替换**（`0.1.36` 起）：脚本运行时若自报更新日志与可选更新链接，设置页的洛雪音源入口会显示「有更新」并弹出「音源更新提示」页。可选择浏览器「前往下载」或「复制下载链接」，再到 App 内「选择文件替换」原位更新该脚本（保留脚本身份，候选验证成功后才替换），也可勾选「不再提示此次更新」。App 不会自动下载并替换脚本文件。
-- **播放与下载音质**：在「洛雪音源」分别设置「默认播放音质」和「下载音质」，可选 128 kbps、320 kbps、FLAC 或 FLAC 24-bit，默认均为 320 kbps。修改只影响之后的新取流或新下载，不改变已预载歌曲或进行中的任务；不支持所选音质时使用曲目和音源共同支持的其他音质。
+- **播放与下载音质**：在「洛雪音源」分别设置「默认播放音质」和「下载音质」，可选 128 kbps、320 kbps、FLAC 或 FLAC 24-bit，默认均为 320 kbps。修改只影响之后的新取流或新下载，不改变已预载歌曲或进行中的任务。单曲手选优先。自动下载设为 320 kbps 时，原平台只有 128 kbps、返回低档或取址失败，会尝试在同一音源支持的其他平台寻找同版本的 320 kbps，找不到再回到原平台。下载仍归属原曲，音质以保存文件为准。
 
 ### 在线搜索、歌手与播放队列
 
